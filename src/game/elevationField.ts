@@ -70,8 +70,10 @@ function distanceToPromenadeMeters(lng: number, lat: number): number {
 }
 
 export class ElevationField {
+  private static readonly CACHE_MAX = 4096;
   private map: maplibregl.Map | null = null;
   private fallbackLookup: ((lng: number, lat: number) => number | null) | null = null;
+  private elevCache = new Map<number, number>();
 
   public attachMap(map: maplibregl.Map): void {
     this.map = map;
@@ -81,12 +83,30 @@ export class ElevationField {
     this.fallbackLookup = fn;
   }
 
+  public clearCache(): void {
+    this.elevCache.clear();
+  }
+
   public getTerrainY(lng: number, lat: number): number {
+    const klng = Math.round(lng * 60000);
+    const klat = Math.round(lat * 60000);
+    const key = (klng + 10800000) * 16777216 + (klat + 5400000);
+
+    const cached = this.elevCache.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+
     if (this.map) {
       try {
         const val = this.map.queryTerrainElevation([lng, lat]);
         if (val !== null && Number.isFinite(val)) {
-          return Math.max(0, val);
+          const elev = Math.max(0, val);
+          if (this.elevCache.size >= ElevationField.CACHE_MAX) {
+            this.elevCache.clear();
+          }
+          this.elevCache.set(key, elev);
+          return elev;
         }
       } catch {
         // Terrain source may not be ready yet; fall back to lookup.

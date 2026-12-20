@@ -1225,6 +1225,12 @@ export interface FacadeMaterialSet {
   roof: THREE.MeshLambertMaterial;
   slateRoof: THREE.MeshLambertMaterial;
   cornice: THREE.MeshLambertMaterial;
+  solidWalls: Record<BuildingStyle, THREE.MeshLambertMaterial>;
+  solidStorefront: THREE.MeshLambertMaterial;
+  solidStoopBase: THREE.MeshLambertMaterial;
+  solidRoof: THREE.MeshLambertMaterial;
+  solidSlateRoof: THREE.MeshLambertMaterial;
+  solidCornice: THREE.MeshLambertMaterial;
   cutawayUniforms: CutawayUniforms;
   dispose: () => void;
 }
@@ -1257,6 +1263,14 @@ export function createFacadeMaterials(): FacadeMaterialSet {
       cutawayUniforms,
     );
 
+  const makeSolidMat = (map?: THREE.CanvasTexture, color = '#ffffff') =>
+    new THREE.MeshLambertMaterial({
+      map,
+      color,
+      vertexColors: true,
+      side: THREE.DoubleSide,
+    });
+
   const materials: FacadeMaterialSet = {
     walls: {
       brownstone: makeMat(wallTextures.brownstone),
@@ -1279,6 +1293,24 @@ export function createFacadeMaterials(): FacadeMaterialSet {
       }),
       cutawayUniforms,
     ),
+    solidWalls: {
+      brownstone: makeSolidMat(wallTextures.brownstone),
+      limestone: makeSolidMat(wallTextures.limestone),
+      federal_brick: makeSolidMat(wallTextures.federal_brick),
+      clapboard: makeSolidMat(wallTextures.clapboard),
+      prewar_apt: makeSolidMat(wallTextures.prewar_apt),
+      industrial: makeSolidMat(wallTextures.industrial),
+      civic: makeSolidMat(wallTextures.civic),
+      modern: makeSolidMat(wallTextures.modern),
+    },
+    solidStorefront: makeSolidMat(storefrontTex),
+    solidStoopBase: makeSolidMat(stoopBaseTex),
+    solidRoof: makeSolidMat(roofTex),
+    solidSlateRoof: makeSolidMat(slateRoofTex),
+    solidCornice: new THREE.MeshLambertMaterial({
+      color: '#5c4b3f',
+      vertexColors: true,
+    }),
     cutawayUniforms,
     dispose: () => {
       Object.values(wallTextures).forEach((t) => t.dispose());
@@ -1292,6 +1324,12 @@ export function createFacadeMaterials(): FacadeMaterialSet {
       materials.roof.dispose();
       materials.slateRoof.dispose();
       materials.cornice.dispose();
+      Object.values(materials.solidWalls).forEach((m) => m.dispose());
+      materials.solidStorefront.dispose();
+      materials.solidStoopBase.dispose();
+      materials.solidRoof.dispose();
+      materials.solidSlateRoof.dispose();
+      materials.solidCornice.dispose();
     },
   };
 

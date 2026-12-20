@@ -598,6 +598,7 @@ export class BrooklynMap {
       maxPitch: 85,
       minZoom: 12.5,
       maxZoom: 23.0,
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
       canvasContextAttributes: { antialias: true },
       attributionControl: { compact: true },
       dragRotate: true,

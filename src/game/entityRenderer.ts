@@ -46,6 +46,8 @@ export class EntityRenderer {
   private radarCtx: CanvasRenderingContext2D;
   private trail: TrailPoint[] = [];
   private time = 0;
+  private lastRadarRenderAt = 0;
+  private radarInitialized = false;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -250,6 +252,13 @@ export class EntityRenderer {
     buildingStore: BuildingStore,
     hotSpotIds: ReadonlySet<string>,
   ): void {
+    const now = performance.now();
+    if (this.radarInitialized && now - this.lastRadarRenderAt < 33) {
+      return;
+    }
+    this.lastRadarRenderAt = now;
+    this.radarInitialized = true;
+
     const rCtx = this.radarCtx;
     const rw = this.radarCanvas.width;
     const rh = this.radarCanvas.height;
@@ -262,27 +271,29 @@ export class EntityRenderer {
     rCtx.fillRect(0, 0, rw, rh);
 
     const playerLocal = lngLatToLocal(local.lng, local.lat);
-    const nearbyBuildings = buildingStore.getNearbyBuildings(local.lng, local.lat, 380);
+    const nearbyBuildings = buildingStore.getNearbyBuildings(local.lng, local.lat, 260);
 
     rCtx.save();
     rCtx.translate(cx, cy);
     rCtx.rotate(-bearingRad);
 
-    // Draw real NYC DoITT building footprints on the GTA radar!
-    rCtx.fillStyle = 'rgba(122, 108, 96, 0.42)';
-    rCtx.strokeStyle = 'rgba(218, 200, 180, 0.25)';
-    rCtx.lineWidth = 0.7;
-    for (const b of nearbyBuildings) {
-      const poly = b.outerMeters;
-      if (poly.length < 3) continue;
+    // Draw real NYC DoITT building footprints on the GTA radar in a single batched path!
+    if (nearbyBuildings.length > 0) {
+      rCtx.fillStyle = 'rgba(122, 108, 96, 0.42)';
+      rCtx.strokeStyle = 'rgba(218, 200, 180, 0.25)';
+      rCtx.lineWidth = 0.7;
       rCtx.beginPath();
-      for (let i = 0; i < poly.length; i++) {
-        const px = (poly[i].x - playerLocal.x) / metersPerPixel;
-        const py = (poly[i].z - playerLocal.z) / metersPerPixel;
-        if (i === 0) rCtx.moveTo(px, py);
-        else rCtx.lineTo(px, py);
+      for (const b of nearbyBuildings) {
+        const poly = b.outerMeters;
+        if (poly.length < 3) continue;
+        for (let i = 0; i < poly.length; i++) {
+          const px = (poly[i].x - playerLocal.x) / metersPerPixel;
+          const py = (poly[i].z - playerLocal.z) / metersPerPixel;
+          if (i === 0) rCtx.moveTo(px, py);
+          else rCtx.lineTo(px, py);
+        }
+        rCtx.closePath();
       }
-      rCtx.closePath();
       rCtx.fill();
       rCtx.stroke();
     }

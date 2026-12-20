@@ -273,6 +273,7 @@ export class GameEngine {
     if (this.idleRegroundCount > 0 && now - this.lastIdleRegroundAt < 2000) return;
     this.idleRegroundCount += 1;
     this.lastIdleRegroundAt = now;
+    this.elevationField.clearCache();
     this.layer3D.regroundAll();
   };
 
@@ -415,6 +416,8 @@ export class GameEngine {
     this.spawnNpcsAround(this.lng, this.lat);
 
     this.running = true;
+    (window as unknown as { __gtsPerf?: () => unknown }).__gtsPerf = () =>
+      this.layer3D.getPerfStats();
     this.lastTs = performance.now();
     this.mp.connect(this.playerName, this.gearId, this.neighborhood, this.lng, this.lat, this.heading);
     this.sound.venueChime();
@@ -985,6 +988,7 @@ export class GameEngine {
       hotSpotIdSet,
       this.map.getCameraLocalPos(this.currentGroundY),
       this.map.cameraMode === 'third-person',
+      this.map.cameraMode,
     );
 
     this.renderer.render(

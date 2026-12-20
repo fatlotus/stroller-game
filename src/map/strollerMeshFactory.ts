@@ -360,6 +360,80 @@ function hashNpcSeed(str: string): number {
   return Math.abs(h >>> 0);
 }
 
+const _lambertMatCache = new Map<string, THREE.MeshLambertMaterial>();
+function lambertMat(color: string): THREE.MeshLambertMaterial {
+  let cached = _lambertMatCache.get(color);
+  if (!cached) {
+    cached = new THREE.MeshLambertMaterial({ color });
+    _lambertMatCache.set(color, cached);
+  }
+  return cached;
+}
+
+const _npcShadowMat = new THREE.MeshBasicMaterial({
+  color: '#080706',
+  transparent: true,
+  opacity: 0.34,
+  depthWrite: false,
+});
+
+const _npcShadowGeoCache = new Map<number, THREE.CircleGeometry>();
+function getNpcShadowGeo(radius: number): THREE.CircleGeometry {
+  let g = _npcShadowGeoCache.get(radius);
+  if (!g) {
+    g = new THREE.CircleGeometry(radius, 16);
+    _npcShadowGeoCache.set(radius, g);
+  }
+  return g;
+}
+
+const _npcStrollerWheelGeoCache = new Map<number, THREE.CylinderGeometry>();
+function getNpcStrollerWheelGeo(radius: number): THREE.CylinderGeometry {
+  let g = _npcStrollerWheelGeoCache.get(radius);
+  if (!g) {
+    g = new THREE.CylinderGeometry(radius, radius, 0.065, 12);
+    _npcStrollerWheelGeoCache.set(radius, g);
+  }
+  return g;
+}
+
+const _npcGeo = {
+  leg: null as THREE.BoxGeometry | null,
+  torso: null as THREE.BoxGeometry | null,
+  head: null as THREE.SphereGeometry | null,
+  hair: null as THREE.SphereGeometry | null,
+  arm: null as THREE.BoxGeometry | null,
+  tote: null as THREE.BoxGeometry | null,
+  toteStrap: null as THREE.BoxGeometry | null,
+  scarfCoffee: null as THREE.BoxGeometry | null,
+  scarfPed: null as THREE.BoxGeometry | null,
+  dogBody: null as THREE.BoxGeometry | null,
+  dogHead: null as THREE.SphereGeometry | null,
+  dogLeg: null as THREE.BoxGeometry | null,
+  leash: null as THREE.BufferGeometry | null,
+  bikeWheel: null as THREE.CylinderGeometry | null,
+  bikeFrame: null as THREE.BoxGeometry | null,
+  strollerStrut: null as THREE.CylinderGeometry | null,
+  strollerBassinet: null as THREE.BoxGeometry | null,
+  strollerCanopy: null as THREE.SphereGeometry | null,
+  strollerBaby: null as THREE.SphereGeometry | null,
+  strollerHandle: null as THREE.CylinderGeometry | null,
+  coffeeCup: null as THREE.CylinderGeometry | null,
+  coffeeLid: null as THREE.CylinderGeometry | null,
+  coffeeStraw: null as THREE.CylinderGeometry | null,
+  headband: null as THREE.CylinderGeometry | null,
+};
+
+let _leashLineMat: THREE.LineBasicMaterial | null = null;
+
+const _beaconGeo = {
+  disc: null as THREE.CircleGeometry | null,
+  ring: null as THREE.RingGeometry | null,
+  beam: null as THREE.CylinderGeometry | null,
+  gem: null as THREE.OctahedronGeometry | null,
+  awning: null as THREE.BoxGeometry | null,
+};
+
 export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
   const group = new THREE.Group();
   group.scale.setScalar(1.25);
@@ -367,20 +441,12 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
   const seed = hashNpcSeed(color);
   const skinTones = ['#dfb89a', '#c6936e', '#ecd0b6', '#8d5b3c', '#b77f56'];
   const hairTones = ['#2a1e16', '#3c2a1e', '#171514', '#5c3c24', '#85603c'];
-  const skinMat = mat(skinTones[seed % skinTones.length], 0.72);
-  const hairMat = mat(hairTones[(seed >> 2) % hairTones.length], 0.88);
-  const coatMat = mat(color, 0.82);
+  const skinMat = lambertMat(skinTones[seed % skinTones.length]);
+  const hairMat = lambertMat(hairTones[(seed >> 2) % hairTones.length]);
+  const coatMat = lambertMat(color);
 
   const shadowRadius = kind === 'stroller_parent' ? 0.88 : kind === 'bike' ? 0.72 : 0.55;
-  const shadow = new THREE.Mesh(
-    new THREE.CircleGeometry(shadowRadius, 16),
-    new THREE.MeshBasicMaterial({
-      color: '#080706',
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-    }),
-  );
+  const shadow = new THREE.Mesh(getNpcShadowGeo(shadowRadius), _npcShadowMat);
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.set(0, 0.03, kind === 'stroller_parent' ? -0.18 : 0);
   group.add(shadow);
@@ -394,8 +460,8 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
 
   const leftLeg = new THREE.Group();
   const rightLeg = new THREE.Group();
-  const legGeo = new THREE.BoxGeometry(0.155, 0.72, 0.16);
-  const legMat = mat(seed % 3 === 0 ? '#2b333d' : '#222426');
+  const legGeo = (_npcGeo.leg ??= new THREE.BoxGeometry(0.155, 0.72, 0.16));
+  const legMat = lambertMat(seed % 3 === 0 ? '#2b333d' : '#222426');
 
   leftLeg.position.set(-0.11, 0.72, 0);
   const ll = new THREE.Mesh(legGeo, legMat);
@@ -409,23 +475,29 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
 
   person.add(leftLeg, rightLeg);
 
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.62, 0.25), coatMat);
+  const torso = new THREE.Mesh(
+    (_npcGeo.torso ??= new THREE.BoxGeometry(0.42, 0.62, 0.25)),
+    coatMat,
+  );
   torso.position.y = 1.04;
   person.add(torso);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), skinMat);
+  const head = new THREE.Mesh(
+    (_npcGeo.head ??= new THREE.SphereGeometry(0.18, 12, 10)),
+    skinMat,
+  );
   head.position.y = 1.56;
   person.add(head);
 
   const hair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.192, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    (_npcGeo.hair ??= new THREE.SphereGeometry(0.192, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56)),
     hairMat,
   );
   hair.position.set(0, 1.58, 0.02);
   person.add(hair);
 
   // Arms for natural walking silhouettes
-  const armGeo = new THREE.BoxGeometry(0.11, 0.5, 0.11);
+  const armGeo = (_npcGeo.arm ??= new THREE.BoxGeometry(0.11, 0.5, 0.11));
   const leftArm = new THREE.Group();
   leftArm.position.set(-0.26, 1.28, 0);
   const laMesh = new THREE.Mesh(armGeo, coatMat);
@@ -446,12 +518,17 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
 
   const addCanvasTote = (side: -1 | 1) => {
     const toteColor = toteColors[(seed >> 1) % toteColors.length];
-    const toteMat = mat(toteColor, 0.9);
-    const tote = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.34, 0.28), toteMat);
+    const tote = new THREE.Mesh(
+      (_npcGeo.tote ??= new THREE.BoxGeometry(0.1, 0.34, 0.28)),
+      lambertMat(toteColor),
+    );
     tote.position.set(side * 0.28, 0.88, 0.02);
     tote.rotation.z = side * 0.08;
     person.add(tote);
-    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.28, 0.06), mat('#cbbca2', 0.9));
+    const strap = new THREE.Mesh(
+      (_npcGeo.toteStrap ??= new THREE.BoxGeometry(0.05, 0.28, 0.06)),
+      lambertMat('#cbbca2'),
+    );
     strap.position.set(side * 0.23, 1.18, 0.02);
     person.add(strap);
   };
@@ -461,41 +538,54 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
     const dog = new THREE.Group();
     dog.position.set(0.32, 0, -0.95);
     const dogFur = seed % 2 === 0 ? '#b98b5b' : '#4a3d33';
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.23, 0.48), mat(dogFur, 0.85));
+    const dogMat = lambertMat(dogFur);
+    const body = new THREE.Mesh(
+      (_npcGeo.dogBody ??= new THREE.BoxGeometry(0.24, 0.23, 0.48)),
+      dogMat,
+    );
     body.position.y = 0.29;
     dog.add(body);
-    const dogHead = new THREE.Mesh(new THREE.SphereGeometry(0.125, 8, 8), mat(dogFur, 0.85));
+    const dogHead = new THREE.Mesh(
+      (_npcGeo.dogHead ??= new THREE.SphereGeometry(0.125, 8, 8)),
+      dogMat,
+    );
     dogHead.position.set(0, 0.43, -0.25);
     dog.add(dogHead);
-    const dLegGeo = new THREE.BoxGeometry(0.06, 0.18, 0.06);
+    const dLegGeo = (_npcGeo.dogLeg ??= new THREE.BoxGeometry(0.06, 0.18, 0.06));
     for (const [lx, lz] of [
       [-0.08, -0.16],
       [0.08, -0.16],
       [-0.08, 0.16],
       [0.08, 0.16],
     ]) {
-      const dl = new THREE.Mesh(dLegGeo, mat(dogFur, 0.85));
+      const dl = new THREE.Mesh(dLegGeo, dogMat);
       dl.position.set(lx, 0.09, lz);
       dog.add(dl);
     }
     group.add(dog);
 
     rightArm.rotation.x = 0.52;
-    const leashPts = [new THREE.Vector3(0.26, 0.92, -0.2), new THREE.Vector3(0.32, 0.46, -1.08)];
+    const leashGeo = (_npcGeo.leash ??= new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0.26, 0.92, -0.2),
+      new THREE.Vector3(0.32, 0.46, -1.08),
+    ]));
     const leash = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(leashPts),
-      new THREE.LineBasicMaterial({ color: '#b54c3a' }),
+      leashGeo,
+      (_leashLineMat ??= new THREE.LineBasicMaterial({ color: '#b54c3a' })),
     );
     group.add(leash);
   } else if (kind === 'bike') {
-    const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.06, 12);
-    const wm = mat('#151515');
+    const wheelGeo = (_npcGeo.bikeWheel ??= new THREE.CylinderGeometry(0.32, 0.32, 0.06, 12));
+    const wm = lambertMat('#151515');
     const fw = new THREE.Mesh(wheelGeo, wm);
     fw.rotation.z = Math.PI / 2;
     fw.position.set(0, 0.32, -0.68);
     const rw = fw.clone();
     rw.position.z = 0.54;
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 1.15), mat('#d95d39', 0.4, 0.4));
+    const frame = new THREE.Mesh(
+      (_npcGeo.bikeFrame ??= new THREE.BoxGeometry(0.08, 0.14, 1.15)),
+      lambertMat('#d95d39'),
+    );
     frame.position.set(0, 0.56, -0.08);
     leftArm.rotation.x = 0.85;
     rightArm.rotation.x = 0.85;
@@ -513,14 +603,14 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
       { body: '#36495c', canopy: '#223140', accent: '#a8764a' },
     ];
     const pal = strollerPalettes[seed % strollerPalettes.length];
-    const wheelMat = mat('#151517', 0.85, 0.15);
-    const frameMat = mat('#222427', 0.45, 0.55);
-    const bodyMat = mat(pal.body, 0.78);
-    const canopyMat = mat(pal.canopy, 0.74);
-    const accentMat = mat(pal.accent, 0.5, 0.25);
+    const wheelMat = lambertMat('#151517');
+    const frameMat = lambertMat('#222427');
+    const bodyMat = lambertMat(pal.body);
+    const canopyMat = lambertMat(pal.canopy);
+    const accentMat = lambertMat(pal.accent);
 
     const addSwivelWheel = (x: number, r: number, z: number) => {
-      const w = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.065, 12), wheelMat);
+      const w = new THREE.Mesh(getNpcStrollerWheelGeo(r), wheelMat);
       w.rotation.z = Math.PI / 2;
       w.position.set(x, r, z);
       group.add(w);
@@ -534,7 +624,7 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
     addSwivelWheel(0.29, 0.17, -0.18);
 
     // Side rails leading up to handlebar
-    const strutGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.78, 6);
+    const strutGeo = (_npcGeo.strollerStrut ??= new THREE.CylinderGeometry(0.02, 0.02, 0.78, 6));
     for (const sx of [-0.27, 0.27]) {
       const strut = new THREE.Mesh(strutGeo, frameMat);
       strut.position.set(sx, 0.58, -0.09);
@@ -543,13 +633,16 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
     }
 
     // Compact bassinet body
-    const bassinet = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.32, 0.74), bodyMat);
+    const bassinet = new THREE.Mesh(
+      (_npcGeo.strollerBassinet ??= new THREE.BoxGeometry(0.54, 0.32, 0.74)),
+      bodyMat,
+    );
     bassinet.position.set(0, 0.64, -0.5);
     group.add(bassinet);
 
     // Arched hood canopy
     const canopy = new THREE.Mesh(
-      new THREE.SphereGeometry(0.29, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      (_npcGeo.strollerCanopy ??= new THREE.SphereGeometry(0.29, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52)),
       canopyMat,
     );
     canopy.scale.set(1, 0.9, 1.05);
@@ -557,20 +650,26 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
     group.add(canopy);
 
     // Baby peeking out
-    const baby = new THREE.Mesh(new THREE.SphereGeometry(0.095, 8, 8), mat('#f0dac8', 0.75));
+    const baby = new THREE.Mesh(
+      (_npcGeo.strollerBaby ??= new THREE.SphereGeometry(0.095, 8, 8)),
+      lambertMat('#f0dac8'),
+    );
     baby.position.set(0, 0.82, -0.62);
     group.add(baby);
 
     // Handlebar positioned right at parent's hands
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.56, 8), accentMat);
+    const handle = new THREE.Mesh(
+      (_npcGeo.strollerHandle ??= new THREE.CylinderGeometry(0.026, 0.026, 0.56, 8)),
+      accentMat,
+    );
     handle.rotation.z = Math.PI / 2;
     handle.position.set(0, 0.94, 0.08);
     group.add(handle);
   } else if (kind === 'coffee_walker') {
     // Scarf accent on coffee walkers for cozy Brooklyn vibe
     const scarf = new THREE.Mesh(
-      new THREE.BoxGeometry(0.35, 0.12, 0.29),
-      mat(scarfColors[seed % scarfColors.length], 0.88),
+      (_npcGeo.scarfCoffee ??= new THREE.BoxGeometry(0.35, 0.12, 0.29)),
+      lambertMat(scarfColors[seed % scarfColors.length]),
     );
     scarf.position.set(0, 1.33, 0);
     person.add(scarf);
@@ -582,22 +681,22 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
     rightArm.rotation.x = 0.82;
     const isMatcha = seed % 2 === 0;
     const cup = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.046, 0.036, 0.15, 10),
-      mat(isMatcha ? '#88b36d' : '#c9a684', 0.35),
+      (_npcGeo.coffeeCup ??= new THREE.CylinderGeometry(0.046, 0.036, 0.15, 10)),
+      lambertMat(isMatcha ? '#88b36d' : '#c9a684'),
     );
     cup.position.set(0, -0.44, -0.06);
     cup.rotation.x = -0.82;
 
     const lid = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05, 0.05, 0.022, 10),
-      mat('#f1ede6', 0.4),
+      (_npcGeo.coffeeLid ??= new THREE.CylinderGeometry(0.05, 0.05, 0.022, 10)),
+      lambertMat('#f1ede6'),
     );
     lid.position.set(0, 0.082, 0);
     cup.add(lid);
 
     const straw = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.008, 0.008, 0.1, 6),
-      mat('#3d6a49', 0.45),
+      (_npcGeo.coffeeStraw ??= new THREE.CylinderGeometry(0.008, 0.008, 0.1, 6)),
+      lambertMat('#3d6a49'),
     );
     straw.position.set(0.008, 0.125, -0.008);
     straw.rotation.x = 0.22;
@@ -610,8 +709,8 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
       addCanvasTote(seed % 4 === 0 ? -1 : 1);
     } else {
       const scarf = new THREE.Mesh(
-        new THREE.BoxGeometry(0.34, 0.11, 0.28),
-        mat(scarfColors[seed % scarfColors.length], 0.86),
+        (_npcGeo.scarfPed ??= new THREE.BoxGeometry(0.34, 0.11, 0.28)),
+        lambertMat(scarfColors[seed % scarfColors.length]),
       );
       scarf.position.set(0, 1.33, 0);
       person.add(scarf);
@@ -619,8 +718,8 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
   } else if (kind === 'jogger') {
     // Headband accent for joggers
     const band = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.188, 0.188, 0.05, 12),
-      mat(scarfColors[seed % scarfColors.length], 0.78),
+      (_npcGeo.headband ??= new THREE.CylinderGeometry(0.188, 0.188, 0.05, 12)),
+      lambertMat(scarfColors[seed % scarfColors.length]),
     );
     band.position.set(0, 1.63, 0);
     person.add(band);
@@ -671,14 +770,14 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
 
   // Ground entry disc
   const discMat = basicMat(isHotSpot ? '#f3c969' : color, 0.36);
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(3.4, 28), discMat);
+  const disc = new THREE.Mesh((_beaconGeo.disc ??= new THREE.CircleGeometry(3.4, 28)), discMat);
   disc.rotation.x = -Math.PI / 2;
   disc.position.y = 0.08;
   group.add(disc);
 
   // Outer ground ring
   const ringMat = basicMat(isHotSpot ? '#f3c969' : color, 0.85);
-  const ring = new THREE.Mesh(new THREE.RingGeometry(3.2, 3.7, 28), ringMat);
+  const ring = new THREE.Mesh((_beaconGeo.ring ??= new THREE.RingGeometry(3.2, 3.7, 28)), ringMat);
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.1;
   group.add(ring);
@@ -692,7 +791,10 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
-  const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 2.2, 24, 18, 1, true), beamMat);
+  const beam = new THREE.Mesh(
+    (_beaconGeo.beam ??= new THREE.CylinderGeometry(1.4, 2.2, 24, 18, 1, true)),
+    beamMat,
+  );
   beam.position.y = 12;
   group.add(beam);
 
@@ -704,14 +806,14 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
     roughness: 0.25,
     metalness: 0.4,
   });
-  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(1.15, 0), gemMat);
+  const gem = new THREE.Mesh((_beaconGeo.gem ??= new THREE.OctahedronGeometry(1.15, 0)), gemMat);
   gem.position.y = 5.4;
   group.add(gem);
 
   // Storefront sidewalk awning canopy
   const awning = new THREE.Mesh(
-    new THREE.BoxGeometry(5.2, 0.35, 2.2),
-    mat(color, 0.72),
+    (_beaconGeo.awning ??= new THREE.BoxGeometry(5.2, 0.35, 2.2)),
+    lambertMat(color),
   );
   awning.position.set(0, 3.3, -1.6);
   awning.rotation.x = 0.22;

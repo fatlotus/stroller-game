@@ -18,21 +18,21 @@ export const ORIGIN_METER_SCALE = ORIGIN_MERC.meterInMercatorCoordinateUnits();
  * aligned with Three.js right-handed space after the MapLibre CustomLayer +90deg X rotation.
  */
 export function lngLatToLocal(lng: number, lat: number): { x: number; z: number } {
-  const m = maplibregl.MercatorCoordinate.fromLngLat([lng, lat], 0);
+  const mx = (180 + lng) / 360;
+  const my =
+    (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))) / 360;
   return {
-    x: (m.x - ORIGIN_MERC.x) / ORIGIN_METER_SCALE,
-    z: (m.y - ORIGIN_MERC.y) / ORIGIN_METER_SCALE,
+    x: (mx - ORIGIN_MERC.x) / ORIGIN_METER_SCALE,
+    z: (my - ORIGIN_MERC.y) / ORIGIN_METER_SCALE,
   };
 }
 
 export function localToLngLat(x: number, z: number): { lng: number; lat: number } {
-  const mc = new maplibregl.MercatorCoordinate(
-    ORIGIN_MERC.x + x * ORIGIN_METER_SCALE,
-    ORIGIN_MERC.y + z * ORIGIN_METER_SCALE,
-    0,
-  );
-  const ll = mc.toLngLat();
-  return { lng: ll.lng, lat: ll.lat };
+  const mx = ORIGIN_MERC.x + x * ORIGIN_METER_SCALE;
+  const my = ORIGIN_MERC.y + z * ORIGIN_METER_SCALE;
+  const lng = mx * 360 - 180;
+  const lat = (360 / Math.PI) * Math.atan(Math.exp(((180 - my * 360) * Math.PI) / 180)) - 90;
+  return { lng, lat };
 }
 
 export interface Point2D {
@@ -59,6 +59,7 @@ export interface StoredBuilding {
   maxZ: number;
   centroidX: number;
   centroidZ: number;
+  lastQueryStamp?: number;
 }
 
 export interface CollisionResult {
@@ -132,7 +133,10 @@ function closestPointOnSegment(
 }
 
 export class BuildingStore {
+  private static readonly GRID_CELL_SIZE = 100;
   private buildings = new Map<string, StoredBuilding>();
+  private spatialGrid = new Map<number, StoredBuilding[]>();
+  private queryStamp = 0;
   private tileBuildings = new Map<string, StoredBuilding[]>();
   private loadedTiles = new Set<string>();
   private loadedZones = new Set<string>();
@@ -142,6 +146,38 @@ export class BuildingStore {
 
   constructor(onTilesUpdated: (tileKey: string, buildings: StoredBuilding[]) => void) {
     this.onTilesUpdated = onTilesUpdated;
+  }
+
+  private cellKey(gx: number, gz: number): number {
+    return ((gx + 32768) << 16) | ((gz + 32768) & 0xffff);
+  }
+
+  private forEachBuildingInBounds(
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+    cb: (b: StoredBuilding) => boolean | void,
+  ): void {
+    const cellSize = BuildingStore.GRID_CELL_SIZE;
+    const minGx = Math.floor(minX / cellSize);
+    const maxGx = Math.floor(maxX / cellSize);
+    const minGz = Math.floor(minZ / cellSize);
+    const maxGz = Math.floor(maxZ / cellSize);
+    const stamp = ++this.queryStamp;
+
+    for (let gx = minGx; gx <= maxGx; gx++) {
+      for (let gz = minGz; gz <= maxGz; gz++) {
+        const bucket = this.spatialGrid.get(this.cellKey(gx, gz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const b = bucket[i];
+          if (b.lastQueryStamp === stamp) continue;
+          b.lastQueryStamp = stamp;
+          if (cb(b) === true) return;
+        }
+      }
+    }
   }
 
   public getTileKey(lng: number, lat: number): string {
@@ -243,6 +279,22 @@ export class BuildingStore {
         centroidZ: sumZ / outerMeters.length,
       };
       this.buildings.set(stored.id, stored);
+      const cellSize = BuildingStore.GRID_CELL_SIZE;
+      const minGx = Math.floor(minX / cellSize);
+      const maxGx = Math.floor(maxX / cellSize);
+      const minGz = Math.floor(minZ / cellSize);
+      const maxGz = Math.floor(maxZ / cellSize);
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        for (let gz = minGz; gz <= maxGz; gz++) {
+          const key = this.cellKey(gx, gz);
+          let bucket = this.spatialGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.spatialGrid.set(key, bucket);
+          }
+          bucket.push(stored);
+        }
+      }
       created.push(stored);
     }
 
@@ -325,74 +377,80 @@ export class BuildingStore {
     for (let pass = 0; pass < 3; pass++) {
       let moved = false;
 
-      for (const b of this.buildings.values()) {
-        if (
-          px + radiusMeters < b.minX ||
-          px - radiusMeters > b.maxX ||
-          pz + radiusMeters < b.minZ ||
-          pz - radiusMeters > b.maxZ
-        ) {
-          continue;
-        }
-
-        const poly = b.outerMeters;
-        let minDistSq = Infinity;
-        let closestX = px;
-        let closestZ = pz;
-
-        for (let i = 0; i < poly.length; i++) {
-          const a = poly[i];
-          const c = poly[(i + 1) % poly.length];
-          const cp = closestPointOnSegment(px, pz, a.x, a.z, c.x, c.z);
-          if (cp.distSq < minDistSq) {
-            minDistSq = cp.distSq;
-            closestX = cp.x;
-            closestZ = cp.z;
+      this.forEachBuildingInBounds(
+        px - radiusMeters,
+        px + radiusMeters,
+        pz - radiusMeters,
+        pz + radiusMeters,
+        (b) => {
+          if (
+            px + radiusMeters < b.minX ||
+            px - radiusMeters > b.maxX ||
+            pz + radiusMeters < b.minZ ||
+            pz - radiusMeters > b.maxZ
+          ) {
+            return;
           }
-        }
 
-        const inside = pointInPolygon(px, pz, poly);
-        if (inside) {
-          // Push outward past the nearest edge
-          let dx = closestX - px;
-          let dz = closestZ - pz;
-          let len = Math.hypot(dx, dz);
-          if (len < 1e-5) {
-            dx = px - b.centroidX;
-            dz = pz - b.centroidZ;
-            len = Math.hypot(dx, dz) || 1;
+          const poly = b.outerMeters;
+          let minDistSq = Infinity;
+          let closestX = px;
+          let closestZ = pz;
+
+          for (let i = 0; i < poly.length; i++) {
+            const a = poly[i];
+            const c = poly[(i + 1) % poly.length];
+            const cp = closestPointOnSegment(px, pz, a.x, a.z, c.x, c.z);
+            if (cp.distSq < minDistSq) {
+              minDistSq = cp.distSq;
+              closestX = cp.x;
+              closestZ = cp.z;
+            }
           }
-          const nx = dx / len;
-          const nz = dz / len;
-          px = closestX + nx * (radiusMeters + 0.2);
-          pz = closestZ + nz * (radiusMeters + 0.2);
-          outNx = nx;
-          outNz = nz;
-          collided = true;
-          moved = true;
-        } else if (minDistSq < radiusMeters * radiusMeters) {
-          const dist = Math.sqrt(minDistSq);
-          let nx = 0;
-          let nz = -1;
-          if (dist > 1e-5) {
-            nx = (px - closestX) / dist;
-            nz = (pz - closestZ) / dist;
-          } else {
-            const dx = px - b.centroidX;
-            const dz = pz - b.centroidZ;
-            const len = Math.hypot(dx, dz) || 1;
-            nx = dx / len;
-            nz = dz / len;
+
+          const inside = pointInPolygon(px, pz, poly);
+          if (inside) {
+            // Push outward past the nearest edge
+            let dx = closestX - px;
+            let dz = closestZ - pz;
+            let len = Math.hypot(dx, dz);
+            if (len < 1e-5) {
+              dx = px - b.centroidX;
+              dz = pz - b.centroidZ;
+              len = Math.hypot(dx, dz) || 1;
+            }
+            const nx = dx / len;
+            const nz = dz / len;
+            px = closestX + nx * (radiusMeters + 0.2);
+            pz = closestZ + nz * (radiusMeters + 0.2);
+            outNx = nx;
+            outNz = nz;
+            collided = true;
+            moved = true;
+          } else if (minDistSq < radiusMeters * radiusMeters) {
+            const dist = Math.sqrt(minDistSq);
+            let nx = 0;
+            let nz = -1;
+            if (dist > 1e-5) {
+              nx = (px - closestX) / dist;
+              nz = (pz - closestZ) / dist;
+            } else {
+              const dx = px - b.centroidX;
+              const dz = pz - b.centroidZ;
+              const len = Math.hypot(dx, dz) || 1;
+              nx = dx / len;
+              nz = dz / len;
+            }
+            const push = radiusMeters - dist + 0.03;
+            px += nx * push;
+            pz += nz * push;
+            outNx = nx;
+            outNz = nz;
+            collided = true;
+            moved = true;
           }
-          const push = radiusMeters - dist + 0.03;
-          px += nx * push;
-          pz += nz * push;
-          outNx = nx;
-          outNz = nz;
-          collided = true;
-          moved = true;
-        }
-      }
+        },
+      );
 
       if (!moved) break;
     }
@@ -412,18 +470,28 @@ export class BuildingStore {
 
   public isInsideAnyBuilding(lng: number, lat: number, marginMeters = 0.5): boolean {
     const { x: px, z: pz } = lngLatToLocal(lng, lat);
-    for (const b of this.buildings.values()) {
-      if (
-        px + marginMeters < b.minX ||
-        px - marginMeters > b.maxX ||
-        pz + marginMeters < b.minZ ||
-        pz - marginMeters > b.maxZ
-      ) {
-        continue;
-      }
-      if (pointInPolygon(px, pz, b.outerMeters)) return true;
-    }
-    return false;
+    let inside = false;
+    this.forEachBuildingInBounds(
+      px - marginMeters,
+      px + marginMeters,
+      pz - marginMeters,
+      pz + marginMeters,
+      (b) => {
+        if (
+          px + marginMeters < b.minX ||
+          px - marginMeters > b.maxX ||
+          pz + marginMeters < b.minZ ||
+          pz - marginMeters > b.maxZ
+        ) {
+          return;
+        }
+        if (pointInPolygon(px, pz, b.outerMeters)) {
+          inside = true;
+          return true;
+        }
+      },
+    );
+    return inside;
   }
 
   public findSafeStreetPoint(
@@ -442,17 +510,23 @@ export class BuildingStore {
   ): StoredBuilding[] {
     const { x: px, z: pz } = lngLatToLocal(lng, lat);
     const out: StoredBuilding[] = [];
-    for (const b of this.buildings.values()) {
-      if (
-        b.maxX < px - maxDistMeters ||
-        b.minX > px + maxDistMeters ||
-        b.maxZ < pz - maxDistMeters ||
-        b.minZ > pz + maxDistMeters
-      ) {
-        continue;
-      }
-      out.push(b);
-    }
+    this.forEachBuildingInBounds(
+      px - maxDistMeters,
+      px + maxDistMeters,
+      pz - maxDistMeters,
+      pz + maxDistMeters,
+      (b) => {
+        if (
+          b.maxX < px - maxDistMeters ||
+          b.minX > px + maxDistMeters ||
+          b.maxZ < pz - maxDistMeters ||
+          b.minZ > pz + maxDistMeters
+        ) {
+          return;
+        }
+        out.push(b);
+      },
+    );
     return out;
   }
 
@@ -468,39 +542,45 @@ export class BuildingStore {
     let bestCentroidDistSq = Infinity;
     let bestElev: number | null = null;
 
-    for (const b of this.buildings.values()) {
-      if (b.groundElev === undefined) continue;
-      if (
-        b.maxX < px - maxDist ||
-        b.minX > px + maxDist ||
-        b.maxZ < pz - maxDist ||
-        b.minZ > pz + maxDist
-      ) {
-        continue;
-      }
-      const cx = Math.max(b.minX, Math.min(px, b.maxX));
-      const cz = Math.max(b.minZ, Math.min(pz, b.maxZ));
-      const dx = px - cx;
-      const dz = pz - cz;
-      const distSq = dx * dx + dz * dz;
-      if (distSq > maxDistSq) continue;
-
-      if (distSq < bestDistSq || bestElev === null) {
-        bestDistSq = distSq;
-        const cdx = px - b.centroidX;
-        const cdz = pz - b.centroidZ;
-        bestCentroidDistSq = cdx * cdx + cdz * cdz;
-        bestElev = b.groundElev;
-      } else if (distSq === bestDistSq) {
-        const cdx = px - b.centroidX;
-        const cdz = pz - b.centroidZ;
-        const cDistSq = cdx * cdx + cdz * cdz;
-        if (cDistSq < bestCentroidDistSq) {
-          bestCentroidDistSq = cDistSq;
-          bestElev = b.groundElev;
+    this.forEachBuildingInBounds(
+      px - maxDist,
+      px + maxDist,
+      pz - maxDist,
+      pz + maxDist,
+      (b) => {
+        if (b.groundElev === undefined) return;
+        if (
+          b.maxX < px - maxDist ||
+          b.minX > px + maxDist ||
+          b.maxZ < pz - maxDist ||
+          b.minZ > pz + maxDist
+        ) {
+          return;
         }
-      }
-    }
+        const cx = Math.max(b.minX, Math.min(px, b.maxX));
+        const cz = Math.max(b.minZ, Math.min(pz, b.maxZ));
+        const dx = px - cx;
+        const dz = pz - cz;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > maxDistSq) return;
+
+        if (distSq < bestDistSq || bestElev === null) {
+          bestDistSq = distSq;
+          const cdx = px - b.centroidX;
+          const cdz = pz - b.centroidZ;
+          bestCentroidDistSq = cdx * cdx + cdz * cdz;
+          bestElev = b.groundElev;
+        } else if (distSq === bestDistSq) {
+          const cdx = px - b.centroidX;
+          const cdz = pz - b.centroidZ;
+          const cDistSq = cdx * cdx + cdz * cdz;
+          if (cDistSq < bestCentroidDistSq) {
+            bestCentroidDistSq = cDistSq;
+            bestElev = b.groundElev;
+          }
+        }
+      },
+    );
 
     return bestElev;
   }
@@ -526,36 +606,42 @@ export class BuildingStore {
     const pad = maxDistMeters + 4;
     let nearest = maxDistMeters;
 
-    for (const b of this.buildings.values()) {
-      if (
-        b.maxX < px - pad ||
-        b.minX > px + pad ||
-        b.maxZ < pz - pad ||
-        b.minZ > pz + pad
-      ) {
-        continue;
-      }
-
-      const poly = b.outerMeters;
-      for (let i = 0; i < poly.length; i++) {
-        const a = poly[i];
-        const c = poly[(i + 1) % poly.length];
-        const sx = c.x - a.x;
-        const sz = c.z - a.z;
-        const denom = dx * sz - dz * sx;
-        if (Math.abs(denom) < 1e-8) continue;
-
-        const rx = a.x - px;
-        const rz = a.z - pz;
-        const t = (rx * sz - rz * sx) / denom;
-        if (t < 0 || t >= nearest) continue;
-
-        const u = (rx * dz - rz * dx) / denom;
-        if (u >= 0 && u <= 1) {
-          nearest = t;
+    this.forEachBuildingInBounds(
+      px - pad,
+      px + pad,
+      pz - pad,
+      pz + pad,
+      (b) => {
+        if (
+          b.maxX < px - pad ||
+          b.minX > px + pad ||
+          b.maxZ < pz - pad ||
+          b.minZ > pz + pad
+        ) {
+          return;
         }
-      }
-    }
+
+        const poly = b.outerMeters;
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i];
+          const c = poly[(i + 1) % poly.length];
+          const sx = c.x - a.x;
+          const sz = c.z - a.z;
+          const denom = dx * sz - dz * sx;
+          if (Math.abs(denom) < 1e-8) continue;
+
+          const rx = a.x - px;
+          const rz = a.z - pz;
+          const t = (rx * sz - rz * sx) / denom;
+          if (t < 0 || t >= nearest) continue;
+
+          const u = (rx * dz - rz * dx) / denom;
+          if (u >= 0 && u <= 1) {
+            nearest = t;
+          }
+        }
+      },
+    );
 
     return nearest;
   }
