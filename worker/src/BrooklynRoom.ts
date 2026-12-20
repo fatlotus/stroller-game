@@ -1,0 +1,505 @@
+import { DurableObject } from 'cloudflare:workers';
+import { VENUES, VENUE_BY_ID } from '../../shared/brooklynData';
+import type {
+  ClientMessage,
+  FeedEvent,
+  GearId,
+  HotspotState,
+  LeaderboardEntry,
+  NeighborhoodId,
+  RemotePlayer,
+  ServerMessage,
+} from '../../shared/types';
+
+export interface Env {
+  BROOKLYN_ROOM: DurableObjectNamespace<BrooklynRoom>;
+  ASSETS?: Fetcher;
+}
+
+interface SocketAttachment {
+  playerId: string;
+  name: string;
+  gearId: GearId;
+  neighborhood: NeighborhoodId;
+  joinedAt: number;
+}
+
+const HOTSPOT_DURATION_MS = 60_000;
+const PLAYER_STALE_MS = 25_000;
+const MAX_FEED_ITEMS = 12;
+const MAX_LEADERBOARD = 20;
+const PLAYDATE_BONUS = 150;
+const PLAYDATE_COOLDOWN_MS = 30_000;
+
+const DEFAULT_SEED_LEADERBOARD: LeaderboardEntry[] = [
+  {
+    name: 'Chloe_Heights',
+    score: 2840,
+    gearId: 'uppababy',
+    neighborhood: 'brooklyn-heights',
+    venuesVisited: 7,
+    burpsLanded: 6,
+    updatedAt: Date.now() - 1000 * 60 * 12,
+  },
+  {
+    name: 'SlopeDad_Theo',
+    score: 2390,
+    gearId: 'bugaboo',
+    neighborhood: 'park-slope',
+    venuesVisited: 6,
+    burpsLanded: 5,
+    updatedAt: Date.now() - 1000 * 60 * 24,
+  },
+  {
+    name: 'Miso_Wythe',
+    score: 1960,
+    gearId: 'artipoppe',
+    neighborhood: 'williamsburg',
+    venuesVisited: 5,
+    burpsLanded: 4,
+    updatedAt: Date.now() - 1000 * 60 * 39,
+  },
+];
+
+function sanitizeName(raw: string): string {
+  const cleaned = raw.replace(/[^\w\s-]/g, '').trim().slice(0, 20);
+  return cleaned || `Parent_${Math.floor(100 + Math.random() * 899)}`;
+}
+
+function makeEvent(kind: FeedEvent['kind'], text: string): FeedEvent {
+  return {
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    kind,
+    text,
+    timestamp: Date.now(),
+  };
+}
+
+export class BrooklynRoom extends DurableObject<Env> {
+  private players = new Map<string, RemotePlayer>();
+  private feed: FeedEvent[] = [];
+  private hotspot: HotspotState = { venueId: VENUES[0].id, expiresAt: 0 };
+  private leaderboard: LeaderboardEntry[] = [];
+  private initialized = false;
+  private lastBroadcastAt = 0;
+  private playdateCooldowns = new Map<string, number>();
+
+  private async ensureInitialized(): Promise<void> {
+    if (this.initialized) return;
+    const storedBoard = await this.ctx.storage.get<LeaderboardEntry[]>('leaderboard');
+    this.leaderboard =
+      storedBoard && storedBoard.length > 0 ? storedBoard : [...DEFAULT_SEED_LEADERBOARD];
+
+    const storedHotspot = await this.ctx.storage.get<HotspotState>('hotspot');
+    if (storedHotspot && storedHotspot.expiresAt > Date.now() && VENUE_BY_ID[storedHotspot.venueId]) {
+      this.hotspot = storedHotspot;
+    } else {
+      await this.rotateHotspot(false);
+    }
+
+    // Rehydrate active sockets after hibernation wakeup
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.readAttachment(ws);
+      if (att && !this.players.has(att.playerId)) {
+        this.players.set(att.playerId, {
+          id: att.playerId,
+          name: att.name,
+          gearId: att.gearId,
+          lng: -73.9936,
+          lat: 40.6958,
+          heading: 0,
+          speed: 0,
+          score: 0,
+          angryStars: 0,
+          statusText: 'Cruising',
+          inVenueId: null,
+          neighborhood: att.neighborhood,
+          lastSeen: Date.now(),
+        });
+      }
+    }
+
+    this.initialized = true;
+    await this.scheduleAlarm();
+  }
+
+  private async scheduleAlarm(): Promise<void> {
+    try {
+      const next = Math.max(Date.now() + 5_000, this.hotspot.expiresAt);
+      await this.ctx.storage.setAlarm(next);
+    } catch {
+      // Alarms may be disabled in constrained dev contexts; lazy check still rotates hotspots.
+    }
+  }
+
+  private async rotateHotspot(broadcast = true): Promise<void> {
+    const candidates = VENUES.filter((v) => v.id !== this.hotspot.venueId);
+    const pick = candidates[Math.floor(Math.random() * candidates.length)] ?? VENUES[0];
+    this.hotspot = {
+      venueId: pick.id,
+      expiresAt: Date.now() + HOTSPOT_DURATION_MS,
+    };
+    await this.ctx.storage.put('hotspot', this.hotspot);
+
+    const evt = makeEvent('hotspot', `HOT SPOT: 2x points at ${pick.name}!`);
+    this.pushFeed(evt);
+
+    if (broadcast) {
+      this.broadcast({
+        type: 'hotspot',
+        hotspot: this.hotspot,
+        venueName: pick.name,
+      });
+      this.broadcast({ type: 'event', event: evt });
+      await this.scheduleAlarm();
+    }
+  }
+
+  private readAttachment(ws: WebSocket): SocketAttachment | null {
+    try {
+      const data = ws.deserializeAttachment();
+      if (data && typeof data === 'object' && 'playerId' in data) {
+        return data as SocketAttachment;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  private pushFeed(evt: FeedEvent): void {
+    this.feed.unshift(evt);
+    if (this.feed.length > MAX_FEED_ITEMS) {
+      this.feed.length = MAX_FEED_ITEMS;
+    }
+  }
+
+  private pruneStalePlayers(): void {
+    const cutoff = Date.now() - PLAYER_STALE_MS;
+    for (const [id, p] of this.players.entries()) {
+      if (p.lastSeen < cutoff) {
+        this.players.delete(id);
+      }
+    }
+  }
+
+  private send(ws: WebSocket, msg: ServerMessage): void {
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      // Socket closed between lookup and send
+    }
+  }
+
+  private broadcast(msg: ServerMessage, excludePlayerId?: string): void {
+    const payload = JSON.stringify(msg);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.readAttachment(ws);
+      if (excludePlayerId && att?.playerId === excludePlayerId) continue;
+      try {
+        ws.send(payload);
+      } catch {
+        // Ignore dead sockets; webSocketClose/Error handles cleanup
+      }
+    }
+  }
+
+  private sendToPlayer(playerId: string, msg: ServerMessage): void {
+    const payload = JSON.stringify(msg);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.readAttachment(ws);
+      if (att?.playerId === playerId) {
+        try {
+          ws.send(payload);
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }
+
+  private async upsertLeaderboard(entry: Omit<LeaderboardEntry, 'updatedAt'>): Promise<LeaderboardEntry[]> {
+    const cleanName = sanitizeName(entry.name);
+    const nextEntry: LeaderboardEntry = {
+      name: cleanName,
+      score: Math.max(0, Math.min(999_999, Math.round(entry.score))),
+      gearId: entry.gearId,
+      neighborhood: entry.neighborhood,
+      venuesVisited: Math.max(0, Math.round(entry.venuesVisited || 0)),
+      burpsLanded: Math.max(0, Math.round(entry.burpsLanded || 0)),
+      updatedAt: Date.now(),
+    };
+
+    const existingIdx = this.leaderboard.findIndex(
+      (item) => item.name.toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (existingIdx >= 0) {
+      if (nextEntry.score >= this.leaderboard[existingIdx].score) {
+        this.leaderboard[existingIdx] = nextEntry;
+      } else {
+        this.leaderboard[existingIdx] = {
+          ...this.leaderboard[existingIdx],
+          venuesVisited: Math.max(this.leaderboard[existingIdx].venuesVisited, nextEntry.venuesVisited),
+          burpsLanded: Math.max(this.leaderboard[existingIdx].burpsLanded, nextEntry.burpsLanded),
+        };
+      }
+    } else {
+      this.leaderboard.push(nextEntry);
+    }
+
+    this.leaderboard.sort((a, b) => b.score - a.score);
+    this.leaderboard = this.leaderboard.slice(0, MAX_LEADERBOARD);
+    await this.ctx.storage.put('leaderboard', this.leaderboard);
+    return this.leaderboard;
+  }
+
+  async alarm(): Promise<void> {
+    await this.ensureInitialized();
+    if (Date.now() >= this.hotspot.expiresAt) {
+      await this.rotateHotspot(true);
+    } else {
+      await this.scheduleAlarm();
+    }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    await this.ensureInitialized();
+    if (Date.now() >= this.hotspot.expiresAt) {
+      await this.rotateHotspot(true);
+    }
+    this.pruneStalePlayers();
+
+    const url = new URL(request.url);
+
+    if (request.headers.get('Upgrade') === 'websocket') {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+
+      const playerId = crypto.randomUUID().slice(0, 8);
+      const name = sanitizeName(url.searchParams.get('name') ?? 'BrooklynParent');
+      const gearParam = (url.searchParams.get('gear') ?? 'uppababy') as GearId;
+      const nbParam = (url.searchParams.get('neighborhood') ?? 'brooklyn-heights') as NeighborhoodId;
+
+      const att: SocketAttachment = {
+        playerId,
+        name,
+        gearId: gearParam,
+        neighborhood: nbParam,
+        joinedAt: Date.now(),
+      };
+
+      this.ctx.acceptWebSocket(server);
+      server.serializeAttachment(att);
+
+      const welcome: ServerMessage = {
+        type: 'welcome',
+        playerId,
+        players: Array.from(this.players.values()),
+        hotspot: this.hotspot,
+        leaderboard: this.leaderboard,
+        feed: this.feed,
+      };
+      this.send(server, welcome);
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (url.pathname === '/internal/stats') {
+      return Response.json({
+        playersOnline: this.players.size,
+        hotSpotVenueId: this.hotspot.venueId,
+        hotSpotExpiresAt: this.hotspot.expiresAt,
+      });
+    }
+
+    if (url.pathname === '/internal/leaderboard') {
+      return Response.json({ leaderboard: this.leaderboard });
+    }
+
+    if (url.pathname === '/internal/score' && request.method === 'POST') {
+      const body = (await request.json()) as Omit<LeaderboardEntry, 'updatedAt'>;
+      const leaderboard = await this.upsertLeaderboard(body);
+      this.broadcast({ type: 'leaderboard', leaderboard });
+      return Response.json({ ok: true, leaderboard });
+    }
+
+    return new Response('Not found', { status: 404 });
+  }
+
+  async webSocketMessage(ws: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
+    await this.ensureInitialized();
+    if (Date.now() >= this.hotspot.expiresAt) {
+      await this.rotateHotspot(true);
+    }
+
+    if (typeof rawMessage !== 'string') return;
+    let msg: ClientMessage;
+    try {
+      msg = JSON.parse(rawMessage) as ClientMessage;
+    } catch {
+      return;
+    }
+
+    const att = this.readAttachment(ws);
+    if (!att) return;
+
+    if (msg.type === 'join') {
+      const cleanName = sanitizeName(msg.name || att.name);
+      const updatedAtt: SocketAttachment = {
+        ...att,
+        name: cleanName,
+        gearId: msg.gearId,
+        neighborhood: msg.neighborhood,
+      };
+      ws.serializeAttachment(updatedAtt);
+
+      const player: RemotePlayer = {
+        id: att.playerId,
+        name: cleanName,
+        gearId: msg.gearId,
+        lng: msg.lng,
+        lat: msg.lat,
+        heading: msg.heading,
+        speed: 0,
+        score: 0,
+        angryStars: 0,
+        statusText: 'Out for a stroll',
+        inVenueId: null,
+        neighborhood: msg.neighborhood,
+        lastSeen: Date.now(),
+      };
+      this.players.set(att.playerId, player);
+
+      const joinEvt = makeEvent('join', `${cleanName} rolled into Brooklyn!`);
+      this.pushFeed(joinEvt);
+      this.broadcast({ type: 'event', event: joinEvt });
+      this.broadcast({
+        type: 'snapshot',
+        players: Array.from(this.players.values()),
+        serverTime: Date.now(),
+      });
+      return;
+    }
+
+    if (msg.type === 'state') {
+      const existing = this.players.get(att.playerId);
+      const player: RemotePlayer = {
+        id: att.playerId,
+        name: att.name,
+        gearId: msg.gearId,
+        lng: msg.lng,
+        lat: msg.lat,
+        heading: msg.heading,
+        speed: msg.speed,
+        score: Math.max(0, Math.round(msg.score)),
+        angryStars: Math.max(0, Math.min(4, Math.round(msg.angryStars))),
+        statusText: String(msg.statusText || '').slice(0, 32),
+        inVenueId: msg.inVenueId,
+        neighborhood: msg.neighborhood,
+        lastSeen: Date.now(),
+      };
+      this.players.set(att.playerId, player);
+
+      if (att.gearId !== msg.gearId || att.neighborhood !== msg.neighborhood) {
+        ws.serializeAttachment({
+          ...att,
+          gearId: msg.gearId,
+          neighborhood: msg.neighborhood,
+        });
+      }
+
+      // Check Playdate Bonus if sharing a venue with another online parent
+      if (msg.inVenueId && existing?.inVenueId !== msg.inVenueId) {
+        this.checkPlaydateBonus(player, msg.inVenueId);
+      }
+
+      const now = Date.now();
+      if (now - this.lastBroadcastAt >= 75) {
+        this.lastBroadcastAt = now;
+        this.pruneStalePlayers();
+        this.broadcast({
+          type: 'snapshot',
+          players: Array.from(this.players.values()),
+          serverTime: now,
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'action_event') {
+      const text = String(msg.text || '').trim().slice(0, 110);
+      if (!text) return;
+      const evt = makeEvent(msg.kind, text);
+      this.pushFeed(evt);
+      this.broadcast({ type: 'event', event: evt });
+
+      const actor = this.players.get(att.playerId);
+      if (actor && msg.venueId) {
+        this.checkPlaydateBonus(actor, msg.venueId);
+      }
+      return;
+    }
+
+    if (msg.type === 'score_submit') {
+      const leaderboard = await this.upsertLeaderboard({
+        ...msg.entry,
+        name: att.name,
+      });
+      this.broadcast({ type: 'leaderboard', leaderboard });
+    }
+  }
+
+  private checkPlaydateBonus(actor: RemotePlayer, venueId: string): void {
+    const venue = VENUE_BY_ID[venueId];
+    if (!venue) return;
+    const now = Date.now();
+
+    for (const other of this.players.values()) {
+      if (other.id === actor.id) continue;
+      if (other.inVenueId !== venueId) continue;
+
+      const pairKey = [actor.id, other.id].sort().join(':') + `:${venueId}`;
+      const last = this.playdateCooldowns.get(pairKey) ?? 0;
+      if (now - last < PLAYDATE_COOLDOWN_MS) continue;
+
+      this.playdateCooldowns.set(pairKey, now);
+
+      this.sendToPlayer(actor.id, {
+        type: 'playdate_bonus',
+        partnerName: other.name,
+        venueId,
+        bonus: PLAYDATE_BONUS,
+      });
+      this.sendToPlayer(other.id, {
+        type: 'playdate_bonus',
+        partnerName: actor.name,
+        venueId,
+        bonus: PLAYDATE_BONUS,
+      });
+
+      const evt = makeEvent(
+        'playdate',
+        `PLAYDATE: ${actor.name} & ${other.name} met at ${venue.name} (+${PLAYDATE_BONUS})!`,
+      );
+      this.pushFeed(evt);
+      this.broadcast({ type: 'event', event: evt });
+      break;
+    }
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    const att = this.readAttachment(ws);
+    if (att) {
+      this.players.delete(att.playerId);
+      this.broadcast({
+        type: 'snapshot',
+        players: Array.from(this.players.values()),
+        serverTime: Date.now(),
+      });
+    }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.webSocketClose(ws);
+  }
+}
