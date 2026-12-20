@@ -1,0 +1,353 @@
+import {
+  METERS_PER_DEG_LAT,
+  METERS_PER_DEG_LNG,
+  VENUES,
+  VENUE_CATEGORY_META,
+  distanceMeters,
+} from '../../shared/brooklynData';
+import type { GearId, RemotePlayer, Venue } from '../../shared/types';
+import type { BrooklynMap } from '../map/brooklynMap';
+import { lngLatToLocal, type BuildingStore } from './buildingStore';
+
+export interface AmbientNpc {
+  id: number;
+  lng: number;
+  lat: number;
+  heading: number;
+  speed: number;
+  kind: 'pedestrian' | 'dogwalker' | 'jogger' | 'bike' | 'stroller_parent' | 'coffee_walker';
+  color: string;
+}
+
+export interface LocalRenderState {
+  lng: number;
+  lat: number;
+  heading: number;
+  speed: number;
+  gearId: GearId;
+  name: string;
+  angryLevel: number;
+  boosting: boolean;
+  wakePhase: string;
+  hotSpotVenueId: string | null;
+  nearestVenueId: string | null;
+  inVenueId: string | null;
+}
+
+interface TrailPoint {
+  lng: number;
+  lat: number;
+  life: number;
+}
+
+export class EntityRenderer {
+  private ctx: CanvasRenderingContext2D;
+  private radarCtx: CanvasRenderingContext2D;
+  private trail: TrailPoint[] = [];
+  private time = 0;
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly radarCanvas: HTMLCanvasElement,
+  ) {
+    const ctx = canvas.getContext('2d');
+    const rCtx = radarCanvas.getContext('2d');
+    if (!ctx || !rCtx) {
+      throw new Error('Could not acquire 2D rendering contexts');
+    }
+    this.ctx = ctx;
+    this.radarCtx = rCtx;
+    this.resize();
+  }
+
+  public resize(): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.canvas.width = Math.floor(w * dpr);
+    this.canvas.height = Math.floor(h * dpr);
+    this.canvas.style.width = `${w}px`;
+    this.canvas.style.height = `${h}px`;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  /**
+   * 2D HUD overlay strictly for projected labels, nap zZz, boost spark streaks,
+   * and the GTA radar minimap (3D geometry renders inside Brooklyn3DLayer!).
+   */
+  public render(
+    dt: number,
+    mapEngine: BrooklynMap,
+    local: LocalRenderState,
+    remotes: RemotePlayer[],
+    buildingStore: BuildingStore,
+  ): void {
+    this.time += dt;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle espresso boost speed streaks on ground behind stroller
+    if (local.boosting && local.speed > 3) {
+      this.trail.push({ lng: local.lng, lat: local.lat, life: 0.35 });
+      if (this.trail.length > 14) this.trail.shift();
+    }
+    for (let i = this.trail.length - 1; i >= 0; i--) {
+      this.trail[i].life -= dt;
+      if (this.trail[i].life <= 0) this.trail.splice(i, 1);
+    }
+
+    if (this.trail.length > 1) {
+      ctx.save();
+      for (const tp of this.trail) {
+        const pt = mapEngine.project(tp.lng, tp.lat);
+        const alpha = Math.max(0, tp.life / 0.35) * 0.35;
+        ctx.fillStyle = `rgba(229, 169, 60, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 4 + tp.life * 9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Distance-culled floating venue tags (keeps third-person skyline clean!)
+    for (const venue of VENUES) {
+      const dist = distanceMeters(local.lng, local.lat, venue.lng, venue.lat);
+      const isHotSpot = venue.id === local.hotSpotVenueId;
+      const isNearest = venue.id === local.nearestVenueId;
+      if (!isHotSpot && !isNearest && dist > 185) continue;
+
+      const pt = mapEngine.project(venue.lng, venue.lat);
+      if (pt.x < -80 || pt.x > w + 80 || pt.y < 10 || pt.y > h - 60) continue;
+      if (pt.x > w - 260 && pt.y < 250 && !isHotSpot && !isNearest) continue;
+
+      this.drawVenueLabel(ctx, venue, pt.x, pt.y - 34, isHotSpot, isNearest, Math.round(dist));
+    }
+
+    // Remote multiplayer parent floating badges
+    for (const rp of remotes) {
+      const dist = distanceMeters(local.lng, local.lat, rp.lng, rp.lat);
+      if (dist > 320) continue;
+      const pt = mapEngine.project(rp.lng, rp.lat);
+      if (pt.x < -80 || pt.x > w + 80 || pt.y < -40 || pt.y > h + 40) continue;
+      this.drawPlayerBadge(ctx, pt.x, pt.y - 54, rp.name, rp.angryStars, rp.statusText);
+    }
+
+    // Local golden nap indicator
+    if (local.wakePhase === 'nap') {
+      const selfPt = mapEngine.project(local.lng, local.lat);
+      ctx.save();
+      ctx.font = '700 13px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#f3c969';
+      const bob = Math.sin(this.time * 3) * 4;
+      ctx.fillText('zZz', selfPt.x + 24, selfPt.y - 52 + bob);
+      ctx.restore();
+    }
+
+    // GTA Radar Minimap with REAL NYC building footprints!
+    const bearingRad = (mapEngine.getBearing() * Math.PI) / 180;
+    this.renderRadar(local, remotes, bearingRad, buildingStore);
+  }
+
+  private drawVenueLabel(
+    ctx: CanvasRenderingContext2D,
+    venue: Venue,
+    x: number,
+    y: number,
+    isHotSpot: boolean,
+    isNearest: boolean,
+    distM: number,
+  ): void {
+    const meta = VENUE_CATEGORY_META[venue.category];
+    ctx.save();
+    const labelText = isHotSpot
+      ? `2X ${venue.name} · ${distM}m`
+      : isNearest
+        ? `${venue.name}`
+        : `${venue.name} · ${distM}m`;
+
+    ctx.font = isHotSpot || isNearest
+      ? '700 11px "Inter", sans-serif'
+      : '600 10px "Inter", sans-serif';
+    const textW = ctx.measureText(labelText).width;
+    const pillW = textW + 16;
+    const pillH = 20;
+
+    ctx.fillStyle = isHotSpot ? 'rgba(229, 169, 60, 0.94)' : 'rgba(14, 12, 11, 0.84)';
+    ctx.strokeStyle = isHotSpot ? '#17130f' : meta.color;
+    ctx.lineWidth = 1.4;
+    this.roundRect(ctx, x - pillW / 2, y - pillH / 2, pillW, pillH, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isHotSpot ? '#16120e' : '#f6f0e4';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(labelText, x, y + 0.5);
+    ctx.restore();
+  }
+
+  private drawPlayerBadge(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    name: string,
+    angryStars: number,
+    statusText: string,
+  ): void {
+    ctx.save();
+    ctx.font = '700 10px "JetBrains Mono", monospace';
+    const starSuffix = angryStars > 0 ? ` ${'★'.repeat(angryStars)}` : '';
+    const text = `${name}${starSuffix}`;
+    const w = ctx.measureText(text).width + 12;
+
+    ctx.fillStyle = 'rgba(14, 12, 11, 0.88)';
+    ctx.strokeStyle = '#68b5e8';
+    ctx.lineWidth = 1.3;
+    this.roundRect(ctx, x - w / 2, y - 9, w, 18, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#f6f0e4';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y);
+
+    if (statusText) {
+      ctx.font = '500 9px "Inter", sans-serif';
+      ctx.fillStyle = 'rgba(246, 240, 228, 0.84)';
+      ctx.fillText(statusText, x, y + 15);
+    }
+    ctx.restore();
+  }
+
+  private renderRadar(
+    local: LocalRenderState,
+    remotes: RemotePlayer[],
+    bearingRad: number,
+    buildingStore: BuildingStore,
+  ): void {
+    const rCtx = this.radarCtx;
+    const rw = this.radarCanvas.width;
+    const rh = this.radarCanvas.height;
+    const cx = rw / 2;
+    const cy = rh / 2;
+    const metersPerPixel = 2.6; // tighter tactical street-level radar scale!
+
+    rCtx.clearRect(0, 0, rw, rh);
+    rCtx.fillStyle = '#181614';
+    rCtx.fillRect(0, 0, rw, rh);
+
+    const playerLocal = lngLatToLocal(local.lng, local.lat);
+    const nearbyBuildings = buildingStore.getNearbyBuildings(local.lng, local.lat, 380);
+
+    rCtx.save();
+    rCtx.translate(cx, cy);
+    rCtx.rotate(-bearingRad);
+
+    // Draw real NYC DoITT building footprints on the GTA radar!
+    rCtx.fillStyle = 'rgba(122, 108, 96, 0.42)';
+    rCtx.strokeStyle = 'rgba(218, 200, 180, 0.25)';
+    rCtx.lineWidth = 0.7;
+    for (const b of nearbyBuildings) {
+      const poly = b.outerMeters;
+      if (poly.length < 3) continue;
+      rCtx.beginPath();
+      for (let i = 0; i < poly.length; i++) {
+        const px = (poly[i].x - playerLocal.x) / metersPerPixel;
+        const py = (poly[i].z - playerLocal.z) / metersPerPixel;
+        if (i === 0) rCtx.moveTo(px, py);
+        else rCtx.lineTo(px, py);
+      }
+      rCtx.closePath();
+      rCtx.fill();
+      rCtx.stroke();
+    }
+
+    // Venues
+    for (const v of VENUES) {
+      const dx = ((v.lng - local.lng) * METERS_PER_DEG_LNG) / metersPerPixel;
+      const dy = (-(v.lat - local.lat) * METERS_PER_DEG_LAT) / metersPerPixel;
+      const clampedX = Math.max(-cx + 10, Math.min(cx - 10, dx));
+      const clampedY = Math.max(-cy + 10, Math.min(cy - 10, dy));
+      const isHotSpot = v.id === local.hotSpotVenueId;
+      const meta = VENUE_CATEGORY_META[v.category];
+
+      if (isHotSpot) {
+        const pulse = (Math.sin(this.time * 6) + 1) * 0.5;
+        rCtx.fillStyle = `rgba(229, 169, 60, ${0.3 + pulse * 0.4})`;
+        rCtx.beginPath();
+        rCtx.arc(clampedX, clampedY, 7 + pulse * 3, 0, Math.PI * 2);
+        rCtx.fill();
+      }
+
+      rCtx.fillStyle = isHotSpot ? '#f3c969' : meta.color;
+      rCtx.beginPath();
+      rCtx.arc(clampedX, clampedY, isHotSpot ? 4.5 : 3.2, 0, Math.PI * 2);
+      rCtx.fill();
+    }
+
+    // Remote multiplayer parents (cyan blips)
+    for (const rp of remotes) {
+      const dx = ((rp.lng - local.lng) * METERS_PER_DEG_LNG) / metersPerPixel;
+      const dy = (-(rp.lat - local.lat) * METERS_PER_DEG_LAT) / metersPerPixel;
+      if (Math.abs(dx) > cx - 6 || Math.abs(dy) > cy - 6) continue;
+      rCtx.fillStyle = '#68b5e8';
+      rCtx.beginPath();
+      rCtx.arc(dx, dy, 4, 0, Math.PI * 2);
+      rCtx.fill();
+      rCtx.strokeStyle = '#0f0d0c';
+      rCtx.lineWidth = 1;
+      rCtx.stroke();
+    }
+
+    rCtx.restore();
+
+    // Local player directional GTA arrow at center
+    rCtx.save();
+    rCtx.translate(cx, cy);
+    rCtx.rotate(local.heading - bearingRad);
+    rCtx.fillStyle = '#f6f0e4';
+    rCtx.strokeStyle = '#14110f';
+    rCtx.lineWidth = 1.5;
+    rCtx.beginPath();
+    rCtx.moveTo(0, -8);
+    rCtx.lineTo(6, 7);
+    rCtx.lineTo(0, 4);
+    rCtx.lineTo(-6, 7);
+    rCtx.closePath();
+    rCtx.fill();
+    rCtx.stroke();
+    rCtx.restore();
+
+    // Flashing red border overlay when angry stars >= 3
+    if (local.angryLevel >= 3) {
+      const flash = Math.sin(this.time * 10) > 0;
+      if (flash) {
+        rCtx.strokeStyle = '#e63946';
+        rCtx.lineWidth = 5;
+        rCtx.strokeRect(2, 2, rw - 4, rh - 4);
+      }
+    }
+  }
+
+  private roundRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number,
+  ): void {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+}

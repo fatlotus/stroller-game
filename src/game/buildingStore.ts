@@ -1,0 +1,508 @@
+import maplibregl from 'maplibre-gl';
+import type { BuildingRecord, BuildingStyle, RoofShape } from '../../shared/types';
+
+export const BROOKLYN_ORIGIN = {
+  lng: -73.9785,
+  lat: 40.695,
+};
+
+// Precompute Mercator origin & exact meter scale at Brooklyn latitude
+const ORIGIN_MERC = maplibregl.MercatorCoordinate.fromLngLat(
+  [BROOKLYN_ORIGIN.lng, BROOKLYN_ORIGIN.lat],
+  0,
+);
+export const ORIGIN_METER_SCALE = ORIGIN_MERC.meterInMercatorCoordinateUnits();
+
+/**
+ * Convert geographic (lng, lat) into local Brooklyn meters (x = East, z = South)
+ * aligned with Three.js right-handed space after the MapLibre CustomLayer +90deg X rotation.
+ */
+export function lngLatToLocal(lng: number, lat: number): { x: number; z: number } {
+  const m = maplibregl.MercatorCoordinate.fromLngLat([lng, lat], 0);
+  return {
+    x: (m.x - ORIGIN_MERC.x) / ORIGIN_METER_SCALE,
+    z: (m.y - ORIGIN_MERC.y) / ORIGIN_METER_SCALE,
+  };
+}
+
+export function localToLngLat(x: number, z: number): { lng: number; lat: number } {
+  const mc = new maplibregl.MercatorCoordinate(
+    ORIGIN_MERC.x + x * ORIGIN_METER_SCALE,
+    ORIGIN_MERC.y + z * ORIGIN_METER_SCALE,
+    0,
+  );
+  const ll = mc.toLngLat();
+  return { lng: ll.lng, lat: ll.lat };
+}
+
+export interface Point2D {
+  x: number;
+  z: number;
+}
+
+export interface StoredBuilding {
+  id: string;
+  height: number;
+  year: number;
+  floors: number;
+  style: BuildingStyle;
+  roofShape: RoofShape;
+  storefront: boolean;
+  name: string | null;
+  tileKey: string;
+  outerMeters: Point2D[];
+  holesMeters: Point2D[][];
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  centroidX: number;
+  centroidZ: number;
+}
+
+export interface CollisionResult {
+  lng: number;
+  lat: number;
+  collided: boolean;
+  normalX: number;
+  normalZ: number;
+}
+
+const TILE_DEG = 0.0036;
+const MAX_CONCURRENT = 2;
+
+function signedArea(pts: Point2D[]): number {
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    sum += a.x * b.z - b.x * a.z;
+  }
+  return sum * 0.5;
+}
+
+function stripClosingPoint(ring: number[][]): number[][] {
+  if (ring.length > 2) {
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    if (Math.abs(first[0] - last[0]) < 1e-8 && Math.abs(first[1] - last[1]) < 1e-8) {
+      return ring.slice(0, -1);
+    }
+  }
+  return ring;
+}
+
+function pointInPolygon(px: number, pz: number, poly: Point2D[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const zi = poly[i].z;
+    const xj = poly[j].x;
+    const zj = poly[j].z;
+    const intersect =
+      zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function closestPointOnSegment(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): { x: number; z: number; distSq: number } {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-10) {
+    const ex = px - ax;
+    const ez = pz - az;
+    return { x: ax, z: az, distSq: ex * ex + ez * ez };
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq));
+  const cx = ax + t * dx;
+  const cz = az + t * dz;
+  const ex = px - cx;
+  const ez = pz - cz;
+  return { x: cx, z: cz, distSq: ex * ex + ez * ez };
+}
+
+export class BuildingStore {
+  private buildings = new Map<string, StoredBuilding>();
+  private tileBuildings = new Map<string, StoredBuilding[]>();
+  private loadedTiles = new Set<string>();
+  private loadedZones = new Set<string>();
+  private pendingQueue: string[] = [];
+  private inFlight = 0;
+  private onTilesUpdated: (tileKey: string, buildings: StoredBuilding[]) => void;
+
+  constructor(onTilesUpdated: (tileKey: string, buildings: StoredBuilding[]) => void) {
+    this.onTilesUpdated = onTilesUpdated;
+  }
+
+  public getTileKey(lng: number, lat: number): string {
+    const tx = Math.floor(lng / TILE_DEG);
+    const ty = Math.floor(lat / TILE_DEG);
+    return `${tx}:${ty}`;
+  }
+
+  public getAllLoadedTiles(): Map<string, StoredBuilding[]> {
+    return this.tileBuildings;
+  }
+
+  public isPointInsideLoadedArea(lng: number, lat: number): boolean {
+    return this.loadedTiles.has(this.getTileKey(lng, lat));
+  }
+
+  public async loadStaticZone(neighborhoodId: 'brooklyn-heights' | 'park-slope' | 'williamsburg'): Promise<void> {
+    if (this.loadedZones.has(neighborhoodId)) return;
+    this.loadedZones.add(neighborhoodId);
+
+    const fileMap = {
+      'brooklyn-heights': '/assets/buildings_bh.json',
+      'park-slope': '/assets/buildings_ps.json',
+      williamsburg: '/assets/buildings_wb.json',
+    } as const;
+    const url = fileMap[neighborhoodId];
+    const zoneKey = `zone:${neighborhoodId}`;
+
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const data = (await res.json()) as { buildings?: BuildingRecord[] };
+      const records = data.buildings ?? [];
+      this.ingestRecords(zoneKey, records);
+    } catch {
+      this.loadedZones.delete(neighborhoodId);
+    }
+  }
+
+  private ingestRecords(tileKey: string, records: BuildingRecord[]): void {
+    const created: StoredBuilding[] = [];
+
+    for (const rec of records) {
+      if (this.buildings.has(rec.id)) continue;
+      if (!rec.rings || rec.rings.length === 0) continue;
+
+      const rawOuter = stripClosingPoint(rec.rings[0]);
+      if (rawOuter.length < 3) continue;
+
+      let outerMeters = rawOuter.map(([lng, lat]) => lngLatToLocal(lng, lat));
+      if (signedArea(outerMeters) < 0) {
+        outerMeters = outerMeters.reverse();
+      }
+
+      const holesMeters = rec.rings
+        .slice(1)
+        .map((h) => {
+          const clean = stripClosingPoint(h).map(([lng, lat]) => lngLatToLocal(lng, lat));
+          return signedArea(clean) > 0 ? clean.reverse() : clean;
+        })
+        .filter((h) => h.length >= 3);
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      let sumX = 0;
+      let sumZ = 0;
+      for (const p of outerMeters) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+        sumX += p.x;
+        sumZ += p.z;
+      }
+
+      const stored: StoredBuilding = {
+        id: rec.id,
+        height: rec.height,
+        year: rec.year,
+        floors: rec.floors ?? Math.max(1, Math.round(rec.height / 3.4)),
+        style: rec.style,
+        roofShape: rec.roofShape ?? 'flat',
+        storefront: rec.storefront ?? false,
+        name: rec.name,
+        tileKey,
+        outerMeters,
+        holesMeters,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+        centroidX: sumX / outerMeters.length,
+        centroidZ: sumZ / outerMeters.length,
+      };
+      this.buildings.set(stored.id, stored);
+      created.push(stored);
+    }
+
+    if (created.length > 0) {
+      this.tileBuildings.set(tileKey, created);
+      this.onTilesUpdated(tileKey, created);
+    }
+  }
+
+  public ensureLoadedAround(lng: number, lat: number): void {
+    const cx = Math.floor(lng / TILE_DEG);
+    const cy = Math.floor(lat / TILE_DEG);
+
+    // Prioritize center tile first, then surrounding 3x3 ring
+    const offsets: Array<[number, number]> = [[0, 0]];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        offsets.push([dx, dy]);
+      }
+    }
+
+    for (const [dx, dy] of offsets) {
+      const key = `${cx + dx}:${cy + dy}`;
+      if (this.loadedTiles.has(key) || this.pendingQueue.includes(key)) continue;
+      this.loadedTiles.add(key);
+      this.pendingQueue.push(key);
+    }
+
+    this.pumpQueue();
+  }
+
+  private pumpQueue(): void {
+    while (this.inFlight < MAX_CONCURRENT && this.pendingQueue.length > 0) {
+      const key = this.pendingQueue.shift()!;
+      this.inFlight++;
+      this.fetchTile(key).finally(() => {
+        this.inFlight--;
+        this.pumpQueue();
+      });
+    }
+  }
+
+  private async fetchTile(tileKey: string): Promise<void> {
+    const [txStr, tyStr] = tileKey.split(':');
+    const tx = parseInt(txStr, 10);
+    const ty = parseInt(tyStr, 10);
+    const minLng = tx * TILE_DEG;
+    const minLat = ty * TILE_DEG;
+    const maxLng = minLng + TILE_DEG;
+    const maxLat = minLat + TILE_DEG;
+
+    try {
+      const params = new URLSearchParams({
+        minLng: minLng.toFixed(5),
+        minLat: minLat.toFixed(5),
+        maxLng: maxLng.toFixed(5),
+        maxLat: maxLat.toFixed(5),
+      });
+      const res = await fetch(`/api/buildings?${params.toString()}`);
+      if (!res.ok) {
+        return; // Keep tile marked so static zones stay quiet without retry spam
+      }
+      const data = (await res.json()) as { buildings?: BuildingRecord[] };
+      this.ingestRecords(tileKey, data.buildings ?? []);
+    } catch {
+      // Static neighborhood bundle remains active
+    }
+  }
+
+  /**
+   * Solid circle-vs-polygon collision resolution with wall sliding normals.
+   */
+  public resolveCollision(lng: number, lat: number, radiusMeters: number): CollisionResult {
+    let { x: px, z: pz } = lngLatToLocal(lng, lat);
+    let collided = false;
+    let outNx = 0;
+    let outNz = 0;
+
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+
+      for (const b of this.buildings.values()) {
+        if (
+          px + radiusMeters < b.minX ||
+          px - radiusMeters > b.maxX ||
+          pz + radiusMeters < b.minZ ||
+          pz - radiusMeters > b.maxZ
+        ) {
+          continue;
+        }
+
+        const poly = b.outerMeters;
+        let minDistSq = Infinity;
+        let closestX = px;
+        let closestZ = pz;
+
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i];
+          const c = poly[(i + 1) % poly.length];
+          const cp = closestPointOnSegment(px, pz, a.x, a.z, c.x, c.z);
+          if (cp.distSq < minDistSq) {
+            minDistSq = cp.distSq;
+            closestX = cp.x;
+            closestZ = cp.z;
+          }
+        }
+
+        const inside = pointInPolygon(px, pz, poly);
+        if (inside) {
+          // Push outward past the nearest edge
+          let dx = closestX - px;
+          let dz = closestZ - pz;
+          let len = Math.hypot(dx, dz);
+          if (len < 1e-5) {
+            dx = px - b.centroidX;
+            dz = pz - b.centroidZ;
+            len = Math.hypot(dx, dz) || 1;
+          }
+          const nx = dx / len;
+          const nz = dz / len;
+          px = closestX + nx * (radiusMeters + 0.2);
+          pz = closestZ + nz * (radiusMeters + 0.2);
+          outNx = nx;
+          outNz = nz;
+          collided = true;
+          moved = true;
+        } else if (minDistSq < radiusMeters * radiusMeters) {
+          const dist = Math.sqrt(minDistSq);
+          let nx = 0;
+          let nz = -1;
+          if (dist > 1e-5) {
+            nx = (px - closestX) / dist;
+            nz = (pz - closestZ) / dist;
+          } else {
+            const dx = px - b.centroidX;
+            const dz = pz - b.centroidZ;
+            const len = Math.hypot(dx, dz) || 1;
+            nx = dx / len;
+            nz = dz / len;
+          }
+          const push = radiusMeters - dist + 0.03;
+          px += nx * push;
+          pz += nz * push;
+          outNx = nx;
+          outNz = nz;
+          collided = true;
+          moved = true;
+        }
+      }
+
+      if (!moved) break;
+    }
+
+    if (!collided) {
+      return { lng, lat, collided: false, normalX: 0, normalZ: 0 };
+    }
+    const ll = localToLngLat(px, pz);
+    return {
+      lng: ll.lng,
+      lat: ll.lat,
+      collided: true,
+      normalX: outNx,
+      normalZ: outNz,
+    };
+  }
+
+  public isInsideAnyBuilding(lng: number, lat: number, marginMeters = 0.5): boolean {
+    const { x: px, z: pz } = lngLatToLocal(lng, lat);
+    for (const b of this.buildings.values()) {
+      if (
+        px + marginMeters < b.minX ||
+        px - marginMeters > b.maxX ||
+        pz + marginMeters < b.minZ ||
+        pz - marginMeters > b.maxZ
+      ) {
+        continue;
+      }
+      if (pointInPolygon(px, pz, b.outerMeters)) return true;
+    }
+    return false;
+  }
+
+  public findSafeStreetPoint(
+    lng: number,
+    lat: number,
+    radiusMeters = 2.4,
+  ): { lng: number; lat: number } {
+    const res = this.resolveCollision(lng, lat, radiusMeters);
+    return { lng: res.lng, lat: res.lat };
+  }
+
+  public getNearbyBuildings(
+    lng: number,
+    lat: number,
+    maxDistMeters: number,
+  ): StoredBuilding[] {
+    const { x: px, z: pz } = lngLatToLocal(lng, lat);
+    const out: StoredBuilding[] = [];
+    for (const b of this.buildings.values()) {
+      if (
+        b.maxX < px - maxDistMeters ||
+        b.minX > px + maxDistMeters ||
+        b.maxZ < pz - maxDistMeters ||
+        b.minZ > pz + maxDistMeters
+      ) {
+        continue;
+      }
+      out.push(b);
+    }
+    return out;
+  }
+
+  /**
+   * Cast a 2D ray from (lng, lat) along local direction (dirXEast, dirZSouth)
+   * against outer building edges within maxDistMeters.
+   * Returns nearest hit distance in [0, maxDistMeters], or maxDistMeters if unobstructed.
+   */
+  public raycastBack(
+    lng: number,
+    lat: number,
+    dirXEast: number,
+    dirZSouth: number,
+    maxDistMeters: number,
+  ): number {
+    const dirLen = Math.hypot(dirXEast, dirZSouth);
+    if (dirLen < 1e-8 || maxDistMeters <= 0) return maxDistMeters;
+    const dx = dirXEast / dirLen;
+    const dz = dirZSouth / dirLen;
+
+    const { x: px, z: pz } = lngLatToLocal(lng, lat);
+    const pad = maxDistMeters + 4;
+    let nearest = maxDistMeters;
+
+    for (const b of this.buildings.values()) {
+      if (
+        b.maxX < px - pad ||
+        b.minX > px + pad ||
+        b.maxZ < pz - pad ||
+        b.minZ > pz + pad
+      ) {
+        continue;
+      }
+
+      const poly = b.outerMeters;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const c = poly[(i + 1) % poly.length];
+        const sx = c.x - a.x;
+        const sz = c.z - a.z;
+        const denom = dx * sz - dz * sx;
+        if (Math.abs(denom) < 1e-8) continue;
+
+        const rx = a.x - px;
+        const rz = a.z - pz;
+        const t = (rx * sz - rz * sx) / denom;
+        if (t < 0 || t >= nearest) continue;
+
+        const u = (rx * dz - rz * dx) / denom;
+        if (u >= 0 && u <= 1) {
+          nearest = t;
+        }
+      }
+    }
+
+    return nearest;
+  }
+}
