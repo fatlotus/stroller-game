@@ -790,7 +790,12 @@ export class BrooklynMap {
       renderWorldCopies: false,
       canvasContextAttributes: { antialias: true, powerPreference: 'high-performance' },
       attributionControl: { compact: true },
-      dragRotate: true,
+      dragPan: false,
+      dragRotate: false,
+      doubleClickZoom: false,
+      touchPitch: false,
+      touchZoomRotate: false,
+      scrollZoom: true,
       keyboard: false,
     });
 

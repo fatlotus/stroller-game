@@ -29,7 +29,12 @@ import { WATERFRONT_PIER_ZONES, getWaterfrontSubZone } from '../map/brooklynWate
 import { MultiplayerClient } from '../network/multiplayerClient';
 import { BuildingStore } from './buildingStore';
 import { ElevationField } from './elevationField';
-import { EntityRenderer, type AmbientNpc, type LocalRenderState } from './entityRenderer';
+import {
+  EntityRenderer,
+  type AmbientNpc,
+  type LocalRenderState,
+  type PointerSteerIndicator,
+} from './entityRenderer';
 
 export interface HudSnapshot {
   name: string;
@@ -311,6 +316,7 @@ export class GameEngine {
     hotSpotVenueIds: this.hotSpotIdSet,
     nearestVenueId: null,
     inVenueId: null,
+    pointerSteer: null,
   };
 
   private readonly statePayloadScratch: PlayerStatePayload = {
@@ -329,6 +335,21 @@ export class GameEngine {
   // Input state
   private keys = new Set<string>();
   private touchDirs = new Set<string>();
+  private readonly mapContainer: HTMLElement;
+  private activePointers = new Set<number>();
+  private pointerSteerActive = false;
+  private pointerSteerId: number | null = null;
+  private pointerSteerX = 0;
+  private pointerSteerY = 0;
+  private readonly pointerSteerVisual: PointerSteerIndicator = {
+    active: false,
+    anchorX: 0,
+    anchorY: 0,
+    targetX: 0,
+    targetY: 0,
+    reversing: false,
+    strength: 0,
+  };
 
   constructor(
     mapContainer: HTMLElement,
@@ -337,6 +358,7 @@ export class GameEngine {
     initialNeighborhood: NeighborhoodId,
     private readonly ui: GameUiCallbacks,
   ) {
+    this.mapContainer = mapContainer;
     this.neighborhood = initialNeighborhood;
     const hood = NEIGHBORHOOD_BY_ID[initialNeighborhood];
     this.lng = hood.lng;
@@ -586,7 +608,11 @@ export class GameEngine {
     this.lastTs = performance.now();
     this.mp.connect(this.playerName, this.gearId, this.neighborhood, this.lng, this.lat, this.heading);
     this.sound.venueChime();
-    this.ui.onToast(`Rolled out in ${hood.name} on ${GEAR_BY_ID[gearId].shortName}!`, 'gold');
+    const isTouch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const rollMsg = isTouch
+      ? `Rolled out in ${hood.name} on ${GEAR_BY_ID[gearId].shortName}! Tap & hold anywhere to steer!`
+      : `Rolled out in ${hood.name} on ${GEAR_BY_ID[gearId].shortName}!`;
+    this.ui.onToast(rollMsg, 'gold');
 
     this.loop(this.lastTs);
   }
@@ -594,8 +620,11 @@ export class GameEngine {
   public setModalOpen(open: boolean): void {
     const prevVenueId = this.inVenueId;
     this.modalOpen = open;
-    if (open && this.activeMinigame !== 'none') {
-      this.cancelMinigame();
+    if (open) {
+      this.clearPointerSteer();
+      if (this.activeMinigame !== 'none') {
+        this.cancelMinigame();
+      }
     }
     this.map.setModalPaused(open);
     this.layer3D.setModalPaused(open);
@@ -902,6 +931,7 @@ export class GameEngine {
       return;
     }
     this.sound.unlock();
+    this.clearPointerSteer();
     this.activeMinigame = 'feed';
     this.feedCursor = 0.14;
     this.feedProgress = 0;
@@ -927,6 +957,7 @@ export class GameEngine {
       this.burpCloseTimer = null;
     }
     this.sound.unlock();
+    this.clearPointerSteer();
     this.activeMinigame = 'burp';
     this.burpCursor = 0.14;
     this.burpDir = 1;
@@ -1063,6 +1094,7 @@ export class GameEngine {
   }
 
   private triggerMeltdown(): void {
+    this.clearPointerSteer();
     this.cancelMinigame();
     this.ui.onCloseModals();
 
@@ -1160,13 +1192,108 @@ export class GameEngine {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
+    this.mapContainer.addEventListener('pointerdown', this.handlePointerDown);
+    this.mapContainer.addEventListener('pointermove', this.handlePointerMove);
+    this.mapContainer.addEventListener('pointerup', this.handlePointerUp);
+    this.mapContainer.addEventListener('pointercancel', this.handlePointerUp);
+    this.mapContainer.addEventListener('lostpointercapture', this.handlePointerUp);
+    this.mapContainer.addEventListener('contextmenu', this.handleContextMenu);
+  }
+
+  private clearPointerSteer(): void {
+    this.pointerSteerActive = false;
+    this.pointerSteerId = null;
+    this.pointerSteerVisual.active = false;
+    this.pointerSteerVisual.strength = 0;
+    this.pointerSteerVisual.reversing = false;
+  }
+
+  private getPlayerScreenAnchor(): { x: number; y: number } {
+    const w = this.mapContainer.clientWidth || window.innerWidth;
+    const h = this.mapContainer.clientHeight || window.innerHeight;
+    if (this.map.cameraMode === 'overhead') {
+      return { x: w * 0.5, y: h * 0.5 };
+    }
+    const proj =
+      this.fastProjectWorldToScreen(this.lng, this.lat, 0.8) ??
+      this.map.project(this.lng, this.lat);
+    if (!proj || !Number.isFinite(proj.x) || !Number.isFinite(proj.y)) {
+      return { x: w * 0.5, y: h * 0.68 };
+    }
+    return {
+      x: Math.max(w * 0.25, Math.min(w * 0.75, proj.x)),
+      y: Math.max(h * 0.35, Math.min(h * 0.82, proj.y)),
+    };
   }
 
   private handleResize = (): void => {
     this.map.resize();
     this.renderer.resize();
+  };
+
+  private handleWindowBlur = (): void => {
+    this.keys.clear();
+    this.touchDirs.clear();
+    this.activePointers.clear();
+    this.clearPointerSteer();
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    if (this.running && !this.modalOpen) {
+      e.preventDefault();
+    }
+  };
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    if (!this.running || this.modalOpen || this.activeMinigame !== 'none') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target;
+    if (
+      target instanceof Element &&
+      target.closest('.maplibregl-ctrl-attrib, a, button')
+    ) {
+      return;
+    }
+
+    this.activePointers.add(e.pointerId);
+    if (this.activePointers.size > 1) {
+      this.clearPointerSteer();
+      return;
+    }
+
+    this.sound.unlock();
+    if (e.pointerType !== 'mouse') {
+      e.preventDefault();
+    }
+    try {
+      this.mapContainer.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events without an active browser pointer ID
+    }
+    this.pointerSteerActive = true;
+    this.pointerSteerId = e.pointerId;
+    this.pointerSteerX = e.clientX;
+    this.pointerSteerY = e.clientY;
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (!this.pointerSteerActive || e.pointerId !== this.pointerSteerId) return;
+    if (e.pointerType !== 'mouse') {
+      e.preventDefault();
+    }
+    this.pointerSteerX = e.clientX;
+    this.pointerSteerY = e.clientY;
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+    if (e.pointerId === this.pointerSteerId) {
+      this.clearPointerSteer();
+    }
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -1310,6 +1437,7 @@ export class GameEngine {
       localRender.hotSpotVenueIds = this.hotSpotIdSet;
       localRender.nearestVenueId = this.nearestVenue?.id ?? null;
       localRender.inVenueId = this.inVenueId;
+      localRender.pointerSteer = this.pointerSteerVisual.active ? this.pointerSteerVisual : null;
 
       this.renderer.render(
         dt,
@@ -1337,6 +1465,7 @@ export class GameEngine {
     this.currentPitchRad += (slope.pitchRad - this.currentPitchRad) * pitchLerp;
 
     if (this.modalOpen || this.activeMinigame !== 'none') {
+      this.clearPointerSteer();
       this.speed *= Math.max(0, 1 - dt * 6);
       return;
     }
@@ -1347,7 +1476,47 @@ export class GameEngine {
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchDirs.has('left');
     const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchDirs.has('right');
     const shift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchDirs.has('boost');
-    const hasDriveInput = up || down || left || right;
+    const hasDiscreteDrive = up || down || left || right;
+
+    // Tap-and-hold directional steering vector relative to projected stroller screen anchor
+    let hasPointerSteer = false;
+    let pointerReversing = false;
+    let pointerThrottle = 0;
+    let pointerScreenAngle = 0;
+    if (this.pointerSteerActive) {
+      const anchor = this.getPlayerScreenAnchor();
+      const dx = this.pointerSteerX - anchor.x;
+      const dy = this.pointerSteerY - anchor.y;
+      const dist = Math.hypot(dx, dy);
+      const DEADZONE_PX = 18;
+      const FULL_DIST_PX = 95;
+      pointerScreenAngle = Math.atan2(dx, -dy);
+
+      const isOverhead = this.map.cameraMode === 'overhead';
+      const reverseThresholdRad = (118 * Math.PI) / 180;
+      const rawStrength =
+        dist <= DEADZONE_PX ? 0 : Math.min(1, (dist - DEADZONE_PX) / (FULL_DIST_PX - DEADZONE_PX));
+      if (rawStrength > 0) {
+        hasPointerSteer = true;
+        pointerThrottle = 0.38 + 0.62 * rawStrength;
+        pointerReversing = !isOverhead && Math.abs(pointerScreenAngle) > reverseThresholdRad;
+      }
+
+      this.pointerSteerVisual.active = true;
+      this.pointerSteerVisual.anchorX = anchor.x;
+      this.pointerSteerVisual.anchorY = anchor.y;
+      this.pointerSteerVisual.targetX = this.pointerSteerX;
+      this.pointerSteerVisual.targetY = this.pointerSteerY;
+      this.pointerSteerVisual.reversing = pointerReversing;
+      this.pointerSteerVisual.strength = rawStrength;
+    } else {
+      this.pointerSteerVisual.active = false;
+      this.pointerSteerVisual.strength = 0;
+      this.pointerSteerVisual.reversing = false;
+    }
+
+    const usePointerSteer = !hasDiscreteDrive && hasPointerSteer;
+    const hasDriveInput = hasDiscreteDrive || hasPointerSteer;
 
     if (this.map.isFlying()) {
       if (hasDriveInput && performance.now() - this.flyStartedAt > 450) {
@@ -1367,7 +1536,8 @@ export class GameEngine {
       this.pendingTeleportAnchor = null;
     }
 
-    const boosting = shift && this.energy > 3 && up;
+    const forwardDrive = up || (usePointerSteer && !pointerReversing && pointerThrottle > 0);
+    const boosting = shift && this.energy > 3 && forwardDrive;
     if (boosting) {
       this.energy = Math.max(0, this.energy - dt * 22);
     } else {
@@ -1381,20 +1551,77 @@ export class GameEngine {
     const baseMaxSpd = gear.maxSpeed * streetScale * (boosting ? 1.48 : 1.0) * angryDampen;
     const maxSpd = baseMaxSpd * gradeFactor;
 
-    if (up) {
-      this.speed = Math.min(maxSpd, this.speed + gear.accel * streetScale * (boosting ? 1.4 : 1) * dt);
-    } else if (down) {
-      this.speed = Math.max(-baseMaxSpd * 0.45, this.speed - gear.accel * streetScale * 1.1 * dt);
+    if (hasDiscreteDrive) {
+      if (up) {
+        this.speed = Math.min(maxSpd, this.speed + gear.accel * streetScale * (boosting ? 1.4 : 1) * dt);
+      } else if (down) {
+        this.speed = Math.max(-baseMaxSpd * 0.45, this.speed - gear.accel * streetScale * 1.1 * dt);
+      } else {
+        const drag = Math.min(1, dt * 4.4);
+        this.speed *= 1 - drag;
+        if (Math.abs(this.speed) < 0.12) this.speed = 0;
+      }
+
+      const turnSign = this.speed >= -0.2 ? 1 : -1;
+      const turnInput = (right ? 1 : 0) - (left ? 1 : 0);
+      if (turnInput !== 0) {
+        this.heading += turnInput * gear.turnRate * dt * turnSign;
+      }
+    } else if (usePointerSteer) {
+      const accelStep = gear.accel * streetScale * (boosting ? 1.4 : 1) * dt;
+      if (this.map.cameraMode === 'overhead') {
+        const mapBearingRad = (this.map.getBearing() * Math.PI) / 180;
+        const targetHeading = mapBearingRad + pointerScreenAngle;
+        const diff =
+          ((targetHeading - this.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+        const maxStep = gear.turnRate * 1.85 * dt;
+        this.heading += Math.max(-maxStep, Math.min(maxStep, diff));
+
+        const alignFactor = Math.max(0.28, Math.cos(Math.min(Math.abs(diff), Math.PI * 0.5)));
+        const targetSpd = maxSpd * pointerThrottle * alignFactor;
+        if (this.speed < targetSpd) {
+          this.speed = Math.min(targetSpd, this.speed + accelStep);
+        } else {
+          this.speed = Math.max(targetSpd, this.speed - gear.accel * streetScale * 1.2 * dt);
+        }
+      } else if (!pointerReversing) {
+        const absAngle = Math.abs(pointerScreenAngle);
+        const STRAIGHT_DEADZONE = 0.14;
+        const FULL_STEER_RAD = (78 * Math.PI) / 180;
+        let steerRatio = 0;
+        if (absAngle > STRAIGHT_DEADZONE) {
+          const u = Math.min(1, (absAngle - STRAIGHT_DEADZONE) / (FULL_STEER_RAD - STRAIGHT_DEADZONE));
+          steerRatio = Math.sign(pointerScreenAngle) * Math.pow(u, 1.15);
+        }
+        if (steerRatio !== 0) {
+          this.heading += steerRatio * gear.turnRate * 1.1 * dt;
+        }
+        const cornerFactor = 1 - 0.38 * Math.min(1, Math.abs(steerRatio));
+        const targetSpd = maxSpd * pointerThrottle * cornerFactor;
+        if (this.speed < targetSpd) {
+          this.speed = Math.min(targetSpd, this.speed + accelStep);
+        } else {
+          this.speed = Math.max(targetSpd, this.speed - gear.accel * streetScale * 1.2 * dt);
+        }
+      } else {
+        // Reverse sector (> 118° behind stroller): back up smoothly without spinning the camera
+        const targetSpd = -baseMaxSpd * 0.45 * pointerThrottle;
+        const revAccel = gear.accel * streetScale * 1.1 * dt;
+        if (this.speed > targetSpd) {
+          this.speed = Math.max(targetSpd, this.speed - revAccel);
+        } else {
+          this.speed = Math.min(targetSpd, this.speed + revAccel);
+        }
+        const sinAngle = Math.sin(pointerScreenAngle);
+        if (Math.abs(sinAngle) > 0.22) {
+          const revTurn = Math.sign(sinAngle) * (Math.abs(sinAngle) - 0.22) / 0.78;
+          this.heading -= revTurn * gear.turnRate * 0.55 * dt;
+        }
+      }
     } else {
       const drag = Math.min(1, dt * 4.4);
       this.speed *= 1 - drag;
       if (Math.abs(this.speed) < 0.12) this.speed = 0;
-    }
-
-    const turnSign = this.speed >= -0.2 ? 1 : -1;
-    const turnInput = (right ? 1 : 0) - (left ? 1 : 0);
-    if (turnInput !== 0) {
-      this.heading += turnInput * gear.turnRate * dt * turnSign;
     }
 
     if (this.speed !== 0) {
@@ -1789,8 +2016,16 @@ export class GameEngine {
     }
     this.map.map.off('idle', this.handleMapIdle);
     window.removeEventListener('resize', this.handleResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    this.mapContainer.removeEventListener('pointerdown', this.handlePointerDown);
+    this.mapContainer.removeEventListener('pointermove', this.handlePointerMove);
+    this.mapContainer.removeEventListener('pointerup', this.handlePointerUp);
+    this.mapContainer.removeEventListener('pointercancel', this.handlePointerUp);
+    this.mapContainer.removeEventListener('lostpointercapture', this.handlePointerUp);
+    this.mapContainer.removeEventListener('contextmenu', this.handleContextMenu);
     this.mp.disconnect();
   }
 }

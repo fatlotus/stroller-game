@@ -41,17 +41,21 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-obsidian);
   color: var(--text-primary);
   font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .app-shell {
   position: relative;
-  width: 100vw;
+  width: 100%;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -60,6 +64,7 @@ body {
   inset: 0;
   z-index: 1;
   background: #1a1816;
+  touch-action: none;
 }
 
 /* Override MapLibre default attribution placement */
@@ -408,6 +413,12 @@ kbd {
 
 .hud-root button,
 .hud-root input,
+.hud-root .hud-card,
+.hud-root .stars-row,
+.hud-root .radar-frame,
+.hud-root .minigame-card,
+.hud-root .touch-pad,
+.hud-root .burp-callout,
 .modal-overlay {
   pointer-events: auto;
 }
@@ -437,8 +448,8 @@ kbd {
 /* Top-Left */
 .hud-top-left {
   position: absolute;
-  top: 16px;
-  left: 16px;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  left: calc(16px + env(safe-area-inset-left, 0px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -531,6 +542,14 @@ kbd {
   transform-origin: center center;
   transition: transform 0.09s linear;
   flex-shrink: 0;
+  overflow: visible;
+}
+
+.hotspot-arrow svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
 }
 
 #hotspot-name {
@@ -552,8 +571,8 @@ kbd {
 /* Top-Right */
 .hud-top-right {
   position: absolute;
-  top: 16px;
-  right: 16px;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -778,8 +797,8 @@ kbd {
 /* Bottom-Left: Feed + Radar + Fast Travel */
 .hud-bottom-left {
   position: absolute;
-  bottom: 16px;
-  left: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  left: calc(16px + env(safe-area-inset-left, 0px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -916,7 +935,7 @@ kbd {
 /* Bottom-Center: Prompts, Mini-games & Quick Dock */
 .hud-bottom-center {
   position: absolute;
-  bottom: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -1198,8 +1217,8 @@ kbd {
 /* Bottom-Right Touch Pad */
 .touch-pad {
   position: absolute;
-  bottom: 34px;
-  right: 16px;
+  bottom: calc(34px + env(safe-area-inset-bottom, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1213,15 +1232,31 @@ kbd {
 }
 
 .pad-btn {
-  width: 38px;
-  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--surface);
   color: var(--text-primary);
   font-size: 13px;
+  line-height: 1;
+  appearance: none;
+  -webkit-appearance: none;
+  overflow: visible;
   cursor: pointer;
   touch-action: none;
+}
+
+.pad-btn svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+  pointer-events: none;
+  flex-shrink: 0;
 }
 
 .pad-btn:active,
@@ -1769,14 +1804,14 @@ kbd {
     display: none;
   }
   .hud-top-left {
-    top: 10px;
-    left: 10px;
+    top: calc(10px + env(safe-area-inset-top, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
     gap: 5px;
     max-width: calc(50vw - 14px);
   }
   .hud-top-right {
-    top: 10px;
-    right: 10px;
+    top: calc(10px + env(safe-area-inset-top, 0px));
+    right: calc(10px + env(safe-area-inset-right, 0px));
     gap: 5px;
     max-width: calc(50vw - 14px);
   }
@@ -1833,8 +1868,8 @@ kbd {
     gap: 3px;
   }
   .hud-bottom-left {
-    bottom: 32px;
-    left: 10px;
+    bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
     width: 172px;
     gap: 5px;
   }
@@ -1855,8 +1890,8 @@ kbd {
   }
   .mp-feed {
     position: fixed;
-    top: 126px;
-    left: 10px;
+    top: calc(126px + env(safe-area-inset-top, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
     width: 185px;
     max-height: 84px;
     z-index: 12;
@@ -1868,7 +1903,7 @@ kbd {
   .hud-bottom-center {
     width: min(420px, calc(100vw - 24px));
     min-width: 0;
-    bottom: 204px;
+    bottom: calc(204px + env(safe-area-inset-bottom, 0px));
     gap: 6px;
   }
   .dock-btn {
@@ -1877,8 +1912,8 @@ kbd {
   }
   .touch-pad {
     display: flex;
-    bottom: 34px;
-    right: 12px;
+    bottom: calc(34px + env(safe-area-inset-bottom, 0px));
+    right: calc(12px + env(safe-area-inset-right, 0px));
     opacity: 0.92;
   }
 }
@@ -1913,12 +1948,18 @@ kbd {
     font-size: 15px;
   }
   .hotspot-card {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    white-space: normal;
     padding: 4px 7px;
     font-size: 10px;
     gap: 4px;
   }
   #hotspot-name {
-    max-width: 64px;
+    order: 10;
+    flex: 1 0 100%;
+    max-width: 100%;
+    white-space: nowrap;
   }
   .hud-top-right {
     max-width: 174px;
@@ -1947,8 +1988,8 @@ kbd {
   }
   .hud-bottom-left {
     width: 156px;
-    bottom: 32px;
-    left: 10px;
+    bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
   }
   #radar-frame {
     width: 156px;
@@ -1958,19 +1999,19 @@ kbd {
     height: 102px;
   }
   .hud-bottom-center {
-    bottom: 218px;
+    bottom: calc(218px + env(safe-area-inset-bottom, 0px));
     width: calc(100vw - 20px);
   }
   .mp-feed {
-    top: 122px;
+    top: calc(136px + env(safe-area-inset-top, 0px));
     width: 184px;
     max-height: 112px;
   }
   .toast-layer {
-    top: 218px;
+    top: calc(218px + env(safe-area-inset-top, 0px));
   }
   .meltdown-warning {
-    top: 274px;
+    top: calc(274px + env(safe-area-inset-top, 0px));
     font-size: 22px;
     padding: 7px 14px;
   }
@@ -1981,8 +2022,8 @@ kbd {
     display: none;
   }
   .hud-top-left {
-    top: 6px;
-    left: 8px;
+    top: calc(6px + env(safe-area-inset-top, 0px));
+    left: calc(8px + env(safe-area-inset-left, 0px));
     gap: 4px;
     max-width: 280px;
   }
@@ -2013,8 +2054,8 @@ kbd {
     max-width: 110px;
   }
   .hud-top-right {
-    top: 6px;
-    right: 8px;
+    top: calc(6px + env(safe-area-inset-top, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
     gap: 3px;
     max-width: 240px;
   }
@@ -2056,8 +2097,8 @@ kbd {
     font-size: 9px;
   }
   .hud-bottom-left {
-    bottom: 24px;
-    left: 8px;
+    bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+    left: calc(8px + env(safe-area-inset-left, 0px));
     width: 144px;
     gap: 3px;
   }
@@ -2078,8 +2119,8 @@ kbd {
   }
   .mp-feed {
     position: fixed;
-    top: 62px;
-    left: 8px;
+    top: calc(62px + env(safe-area-inset-top, 0px));
+    left: calc(8px + env(safe-area-inset-left, 0px));
     width: 180px;
     max-height: 44px;
     z-index: 12;
@@ -2089,7 +2130,7 @@ kbd {
     font-size: 9px;
   }
   .hud-bottom-center {
-    bottom: 10px;
+    bottom: calc(34px + env(safe-area-inset-bottom, 0px));
     width: min(320px, calc(100vw - 310px));
     min-width: 210px;
     gap: 4px;
@@ -2111,8 +2152,8 @@ kbd {
   }
   .touch-pad {
     display: flex;
-    bottom: 26px;
-    right: 8px;
+    bottom: calc(36px + env(safe-area-inset-bottom, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
     gap: 3px;
     opacity: 0.9;
   }
@@ -2120,15 +2161,19 @@ kbd {
     gap: 3px;
   }
   .pad-btn {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     font-size: 11px;
   }
+  .pad-btn svg {
+    width: 13px;
+    height: 13px;
+  }
   .toast-layer {
-    top: 44px;
+    top: calc(44px + env(safe-area-inset-top, 0px));
   }
   .meltdown-warning {
-    top: 96px;
+    top: calc(96px + env(safe-area-inset-top, 0px));
     font-size: 20px;
     padding: 5px 12px;
   }

@@ -18,6 +18,16 @@ export interface AmbientNpc {
   color: string;
 }
 
+export interface PointerSteerIndicator {
+  active: boolean;
+  anchorX: number;
+  anchorY: number;
+  targetX: number;
+  targetY: number;
+  reversing: boolean;
+  strength: number;
+}
+
 export interface LocalRenderState {
   lng: number;
   lat: number;
@@ -32,6 +42,7 @@ export interface LocalRenderState {
   hotSpotVenueIds?: ReadonlySet<string> | string[];
   nearestVenueId: string | null;
   inVenueId: string | null;
+  pointerSteer?: PointerSteerIndicator | null;
 }
 
 interface TrailPoint {
@@ -45,6 +56,8 @@ export class EntityRenderer {
   private radarCtx: CanvasRenderingContext2D;
   private trail: TrailPoint[] = [];
   private time = 0;
+  private viewW = 1280;
+  private viewH = 720;
   private lastRadarRenderAt = 0;
   private radarInitialized = false;
   private readonly venueLocals = VENUES.map((venue) => ({
@@ -88,8 +101,11 @@ export class EntityRenderer {
 
   public resize(): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const parent = this.canvas.parentElement;
+    const w = parent?.clientWidth || window.innerWidth;
+    const h = parent?.clientHeight || window.innerHeight;
+    this.viewW = w;
+    this.viewH = h;
     this.canvas.width = Math.floor(w * dpr);
     this.canvas.height = Math.floor(h * dpr);
     this.canvas.style.width = `${w}px`;
@@ -111,8 +127,8 @@ export class EntityRenderer {
     fastProject?: (lng: number, lat: number, yOffset?: number) => { x: number; y: number } | null,
   ): void {
     this.time += dt;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.viewW;
+    const h = this.viewH;
     const ctx = this.ctx;
 
     // Subtle espresso boost speed streaks on ground behind stroller
@@ -154,7 +170,10 @@ export class EntityRenderer {
     let hsKey = local.hotSpotVenueId ?? '';
     for (const id of hotSpotIds) hsKey += `,${id}`;
 
-    const isAnimatedOverlay = this.trail.length > 0 || local.wakePhase === 'nap';
+    const isAnimatedOverlay =
+      this.trail.length > 0 ||
+      local.wakePhase === 'nap' ||
+      Boolean(local.pointerSteer?.active);
     const overlayKey = isAnimatedOverlay
       ? ''
       : `${w}x${h}|${Math.round(local.lng * 1e5)},${Math.round(local.lat * 1e5)}|${Math.round(camCenter.lng * 1e6)},${Math.round(camCenter.lat * 1e6)}|${bearingDeg.toFixed(2)},${pitchDeg.toFixed(2)},${zoom.toFixed(3)}|${mapEngine.cameraMode}|${fastProject ? 1 : 0}:${fastProjectReady ? 1 : 0}|${mapEngine.isFlying() ? 1 : 0}|${local.nearestVenueId ?? ''}|${hsKey}|${remoteKey}`;
@@ -367,6 +386,10 @@ export class EntityRenderer {
           ctx.restore();
         }
       }
+
+      if (local.pointerSteer?.active) {
+        this.drawPointerSteerIndicator(ctx, local.pointerSteer);
+      }
     }
 
     // GTA Radar Minimap with REAL NYC building footprints!
@@ -481,6 +504,85 @@ export class EntityRenderer {
     ctx.restore();
   }
 
+  private drawPointerSteerIndicator(
+    ctx: CanvasRenderingContext2D,
+    steer: PointerSteerIndicator,
+  ): void {
+    const dx = steer.targetX - steer.anchorX;
+    const dy = steer.targetY - steer.anchorY;
+    const dist = Math.hypot(dx, dy);
+    const angle = Math.atan2(dy, dx);
+    const strokeHex = steer.reversing ? '#d95d39' : '#e5a93c';
+    const fillRgba = steer.reversing
+      ? 'rgba(217, 93, 57, 0.16)'
+      : 'rgba(229, 169, 60, 0.14)';
+    const lineRgba = steer.reversing
+      ? 'rgba(217, 93, 57, 0.72)'
+      : 'rgba(229, 169, 60, 0.72)';
+
+    ctx.save();
+
+    // Subtle translucent anchor ring near the stroller
+    ctx.strokeStyle = 'rgba(246, 240, 228, 0.34)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(steer.anchorX, steer.anchorY, 10, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Dashed directional guide line from anchor edge toward touch target
+    if (dist > 14) {
+      const startX = steer.anchorX + Math.cos(angle) * 12;
+      const startY = steer.anchorY + Math.sin(angle) * 12;
+      const endDist = Math.max(12, dist - 22);
+      const endX = steer.anchorX + Math.cos(angle) * endDist;
+      const endY = steer.anchorY + Math.sin(angle) * endDist;
+
+      ctx.strokeStyle = lineRgba;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 5]);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Outer touch reticle ring + inner dot
+    ctx.fillStyle = fillRgba;
+    ctx.strokeStyle = strokeHex;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(steer.targetX, steer.targetY, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = strokeHex;
+    ctx.beginPath();
+    ctx.arc(steer.targetX, steer.targetY, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Small directional arrowhead pointing along steering vector
+    if (dist >= 18) {
+      const tipX = steer.targetX + Math.cos(angle) * 32;
+      const tipY = steer.targetY + Math.sin(angle) * 32;
+      ctx.save();
+      ctx.translate(tipX, tipY);
+      ctx.rotate(angle);
+      ctx.fillStyle = strokeHex;
+      ctx.beginPath();
+      ctx.moveTo(6, 0);
+      ctx.lineTo(-4, -5);
+      ctx.lineTo(-2, 0);
+      ctx.lineTo(-4, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
   private renderRadar(
     local: LocalRenderState,
     remotes: RemotePlayer[],
@@ -563,8 +665,8 @@ export class EntityRenderer {
 
     // Project venues and remote players in unrotated radar screen space so dots
     // cull and edge-clamp to the true visible radar viewport regardless of bearing.
-    const edgeX = cx - 8;
-    const edgeY = cy - 8;
+    const edgeX = cx - 10;
+    const edgeY = cy - 10;
     const pulse = (Math.sin(this.time * 6) + 1) * 0.5;
     let offRadarHotSpot: { x: number; y: number; angle: number } | null = null;
 
