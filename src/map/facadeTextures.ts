@@ -92,13 +92,18 @@ export const FACADE_LAYER_INDEX = {
   stoopBase: 9,
   roof: 10,
   slateRoof: 11,
-  solid: 12,
+  glass_tower: 12,
+  white_precast: 13,
+  loft_brick: 14,
+  concrete_loft: 15,
+  modernBase: 16,
+  solid: 17,
 } as const;
 
 export type FacadeLayerIndex = (typeof FACADE_LAYER_INDEX)[keyof typeof FACADE_LAYER_INDEX];
 
 const ATLAS_SIZE = 512;
-const ATLAS_LAYERS = 13;
+const ATLAS_LAYERS = 18;
 
 function seededRand(seed: number): () => number {
   let s = seed % 2147483647;
@@ -1225,9 +1230,566 @@ function makeRoofTexture(): HTMLCanvasElement {
   return canvas;
 }
 
+// 9. Sleek blue-silver sky-reflecting curtain-wall glass skyscrapers (The Edge, Northside Piers, Level, 420 Kent, 280 Kent)
+function makeGlassTowerTexture(): HTMLCanvasElement {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(811);
+
+  ctx.fillStyle = '#3b5870';
+  ctx.fillRect(0, 0, size, size);
+
+  const floors = 2;
+  const colsW = 4;
+  const floorH = size / floors;
+  const colW = size / colsW;
+
+  for (let f = 0; f < floors; f++) {
+    const slabY = f * floorH;
+    // Darker glass spandrel floor band
+    ctx.fillStyle = '#2c4152';
+    ctx.fillRect(0, slabY, size, 32);
+    ctx.fillStyle = '#9bb2c4';
+    ctx.fillRect(0, slabY, size, 4);
+    ctx.fillStyle = '#6c8599';
+    ctx.fillRect(0, slabY + 30, size, 3);
+
+    for (let c = 0; c < colsW; c++) {
+      const gx = c * colW + 3;
+      const gy = slabY + 33;
+      const gw = colW - 6;
+      const gh = floorH - 36;
+
+      const lit = rand() < 0.22;
+      const grad = ctx.createLinearGradient(gx, gy, gx + gw * 0.4, gy + gh);
+      if (lit) {
+        grad.addColorStop(0, '#9fc0d8');
+        grad.addColorStop(0.45, '#e8cfa0');
+        grad.addColorStop(1, '#4c6d87');
+      } else {
+        const shift = Math.floor((rand() - 0.5) * 18);
+        grad.addColorStop(0, `rgb(${133 + shift}, ${173 + shift}, ${199 + shift})`);
+        grad.addColorStop(0.5, `rgb(${90 + shift}, ${130 + shift}, ${162 + shift})`);
+        grad.addColorStop(1, `rgb(${47 + shift}, ${73 + shift}, ${94 + shift})`);
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(gx, gy, gw, gh);
+
+      // Subtle blinds
+      if (!lit && rand() < 0.38) {
+        ctx.fillStyle = 'rgba(232,240,248,0.16)';
+        ctx.fillRect(gx, gy, gw, gh * (0.2 + rand() * 0.32));
+      }
+
+      // Crisp diagonal sky glint
+      ctx.fillStyle = 'rgba(230,245,255,0.18)';
+      ctx.beginPath();
+      ctx.moveTo(gx, gy + gh * 0.58);
+      ctx.lineTo(gx + gw * 0.72, gy);
+      ctx.lineTo(gx + gw * 0.94, gy);
+      ctx.lineTo(gx, gy + gh * 0.80);
+      ctx.closePath();
+      ctx.fill();
+
+      // Thin anodized silver aluminum mullions
+      ctx.fillStyle = '#aebbc6';
+      ctx.fillRect(c * colW, slabY, 4, floorH);
+      ctx.fillStyle = '#8b9ba8';
+      ctx.fillRect(gx + gw * 0.5 - 1.5, gy, 3, gh);
+    }
+  }
+
+  return canvas;
+}
+
+// 10. Bright alabaster/pearlescent white precast concrete & porcelain gridded towers (One South First, One Domino Square)
+function makeWhitePrecastTexture(): HTMLCanvasElement {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(823);
+
+  // Pearlescent alabaster white grid
+  ctx.fillStyle = '#f2f0ea';
+  ctx.fillRect(0, 0, size, size);
+
+  const floors = 2;
+  const colsW = 4;
+  const floorH = size / floors;
+  const colW = size / colsW;
+
+  // Subtle tile / panel seams
+  ctx.fillStyle = 'rgba(170,165,156,0.28)';
+  for (let y = 0; y < size; y += 64) {
+    ctx.fillRect(0, y, size, 1.5);
+  }
+  for (let x = 0; x < size; x += 64) {
+    ctx.fillRect(x, 0, 1.5, size);
+  }
+
+  for (let f = 0; f < floors; f++) {
+    const fy = f * floorH;
+    // Slight sunlit bevel along horizontal precast spandrel
+    ctx.fillStyle = '#fbfaf6';
+    ctx.fillRect(0, fy, size, 6);
+    ctx.fillStyle = 'rgba(162,158,150,0.22)';
+    ctx.fillRect(0, fy + 44, size, 4);
+
+    for (let c = 0; c < colsW; c++) {
+      const wx = c * colW + 22;
+      const wy = fy + 48;
+      const ww = colW - 44;
+      const wh = floorH - 72;
+
+      // Deep-set 3D bevel reveal around window
+      ctx.fillStyle = '#d2cec6';
+      ctx.fillRect(wx - 6, wy - 6, ww + 12, wh + 12);
+      ctx.fillStyle = '#faf9f5';
+      ctx.fillRect(wx - 6, wy + wh + 2, ww + 12, 4);
+      ctx.fillStyle = '#b9b5ad';
+      ctx.fillRect(wx - 4, wy - 4, ww + 8, 5);
+      ctx.fillRect(wx - 4, wy - 4, 5, wh + 8);
+
+      // Dark blue-gray recessed glazing
+      const lit = rand() < 0.24;
+      const grad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+      if (lit) {
+        grad.addColorStop(0, '#c8aa7a');
+        grad.addColorStop(0.55, '#efd095');
+        grad.addColorStop(1, '#61533f');
+      } else {
+        const s = Math.floor((rand() - 0.5) * 14);
+        grad.addColorStop(0, `rgb(${78 + s}, ${96 + s}, ${114 + s})`);
+        grad.addColorStop(0.5, `rgb(${46 + s}, ${59 + s}, ${73 + s})`);
+        grad.addColorStop(1, `rgb(${28 + s}, ${36 + s}, ${46 + s})`);
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(wx, wy, ww, wh);
+
+      // Crisp sky reflection slash
+      ctx.fillStyle = 'rgba(220,236,250,0.14)';
+      ctx.beginPath();
+      ctx.moveTo(wx, wy + wh * 0.62);
+      ctx.lineTo(wx + ww * 0.7, wy);
+      ctx.lineTo(wx + ww * 0.92, wy);
+      ctx.lineTo(wx, wy + wh * 0.84);
+      ctx.closePath();
+      ctx.fill();
+
+      // Dark thin frame + center mullion
+      ctx.strokeStyle = '#2b3036';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(wx + 1.5, wy + 1.5, ww - 3, wh - 3);
+      ctx.fillStyle = '#2b3036';
+      ctx.fillRect(wx + ww * 0.5 - 1.5, wy, 3, wh);
+    }
+  }
+
+  return canvas;
+}
+
+// 11. Williamsburg contemporary dark ironspot/charcoal-red brick with large black-steel casement windows (The Oosten, Kent/Wythe lofts)
+function makeLoftBrickTexture(): HTMLCanvasElement {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(829);
+
+  // Dark gunmetal mortar
+  ctx.fillStyle = '#3a3432';
+  ctx.fillRect(0, 0, size, size);
+
+  const brickH = 12;
+  const brickW = 32;
+  for (let y = 0; y < size; y += brickH) {
+    const off = (Math.floor(y / brickH) % 2) * (brickW / 2);
+    for (let x = -brickW; x < size + brickW; x += brickW) {
+      const v = Math.floor((rand() - 0.5) * 28);
+      ctx.fillStyle = `rgb(${98 + v}, ${58 + Math.floor(v * 0.65)}, ${52 + Math.floor(v * 0.55)})`;
+      ctx.fillRect(x + off + 1, y + 1, brickW - 2, brickH - 2);
+    }
+  }
+
+  const floors = 2;
+  const colsW = 2;
+  const floorH = size / floors;
+  const colW = size / colsW;
+
+  for (let f = 0; f < floors; f++) {
+    const fy = f * floorH;
+    // Crisp dark steel slab line
+    ctx.fillStyle = '#1f2226';
+    ctx.fillRect(0, fy, size, 12);
+    ctx.fillStyle = '#3f444a';
+    ctx.fillRect(0, fy + 10, size, 3);
+
+    for (let c = 0; c < colsW; c++) {
+      const wx = c * colW + 24;
+      const wy = fy + 34;
+      const ww = colW - 48;
+      const wh = floorH - 58;
+      drawWindow(ctx, wx, wy, ww, wh, rand, {
+        frame: '#1c1f24',
+        lintel: '#22262b',
+        sill: '#2c3036',
+        panesX: 3,
+        panesY: 2,
+        warmChance: 0.42,
+        curtainChance: 0.35,
+        lintelH: 10,
+      });
+    }
+  }
+
+  return canvas;
+}
+
+// 12. Early-20th-century daylight reinforced-concrete / buff-masonry factory loft (Austin Nichols House, The Gretsch)
+function makeConcreteLoftTexture(): HTMLCanvasElement {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(839);
+
+  ctx.fillStyle = '#cdc3b0';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle horizontal board-formed concrete banding
+  for (let y = 0; y < size; y += 16) {
+    const tone = Math.floor((rand() - 0.5) * 14);
+    ctx.fillStyle = `rgb(${204 + tone}, ${194 + tone}, ${176 + tone})`;
+    ctx.fillRect(0, y, size, 15);
+    ctx.fillStyle = 'rgba(92,82,68,0.14)';
+    ctx.fillRect(0, y + 15, size, 1);
+  }
+
+  const floors = 2;
+  const colsW = 2;
+  const floorH = size / floors;
+  const colW = size / colsW;
+
+  for (let f = 0; f < floors; f++) {
+    const fy = f * floorH;
+    // Heavy daylight-factory spandrel beam
+    ctx.fillStyle = '#bfb49e';
+    ctx.fillRect(0, fy, size, 24);
+    ctx.fillStyle = '#dfd7c7';
+    ctx.fillRect(0, fy + 2, size, 5);
+    ctx.fillStyle = 'rgba(62,56,46,0.28)';
+    ctx.fillRect(0, fy + 22, size, 4);
+
+    for (let c = 0; c < colsW; c++) {
+      // Exposed concrete pilaster
+      ctx.fillStyle = '#d6cebe';
+      ctx.fillRect(c * colW, fy, 18, floorH);
+      ctx.fillStyle = 'rgba(72,64,54,0.2)';
+      ctx.fillRect(c * colW + 16, fy, 3, floorH);
+
+      const wx = c * colW + 22;
+      const wy = fy + 38;
+      const ww = colW - 44;
+      const wh = floorH - 58;
+      drawWindow(ctx, wx, wy, ww, wh, rand, {
+        frame: '#2c3035',
+        lintel: '#b2a690',
+        sill: '#b5aa94',
+        panesX: 5,
+        panesY: 3,
+        warmChance: 0.36,
+        curtainChance: 0.25,
+        lintelH: 10,
+      });
+    }
+  }
+
+  return canvas;
+}
+
+// Specialized 4: Clean contemporary double-height glass-lobby & architectural stone/steel ground floor
+function makeModernBaseTexture(): HTMLCanvasElement {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(907);
+
+  // Architectural charcoal-stone / concrete frame
+  ctx.fillStyle = '#d6d2ca';
+  ctx.fillRect(0, 0, size, size);
+
+  // Upper slab overhang shadow
+  ctx.fillStyle = '#c4c0b8';
+  ctx.fillRect(0, 0, size, 48);
+  ctx.fillStyle = 'rgba(20,24,28,0.28)';
+  ctx.fillRect(0, 48, size, 12);
+
+  // Two clean wide double-height storefront glass bays
+  const bays = [
+    { x: 22, w: 222 },
+    { x: 268, w: 222 },
+  ];
+  for (const b of bays) {
+    const gy = 84;
+    const gh = 382;
+    const grad = ctx.createLinearGradient(b.x, gy, b.x, gy + gh);
+    const warm = rand() < 0.65;
+    if (warm) {
+      grad.addColorStop(0, '#728b9f');
+      grad.addColorStop(0.35, '#89a3b6');
+      grad.addColorStop(0.65, '#cfa872');
+      grad.addColorStop(1, '#3d342b');
+    } else {
+      grad.addColorStop(0, '#6a89a2');
+      grad.addColorStop(0.5, '#3b5266');
+      grad.addColorStop(1, '#202b36');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(b.x, gy, b.w, gh);
+
+    // Subtle interior soffit glow
+    ctx.fillStyle = 'rgba(255,244,216,0.26)';
+    ctx.fillRect(b.x + 14, gy + 18, b.w - 28, 10);
+
+    // Sky reflection slash
+    ctx.fillStyle = 'rgba(220,238,255,0.16)';
+    ctx.beginPath();
+    ctx.moveTo(b.x, gy + gh * 0.62);
+    ctx.lineTo(b.x + b.w * 0.65, gy);
+    ctx.lineTo(b.x + b.w * 0.88, gy);
+    ctx.lineTo(b.x, gy + gh * 0.82);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sleek black anodized storefront mullions
+    ctx.strokeStyle = '#1f2328';
+    ctx.lineWidth = 7;
+    ctx.strokeRect(b.x, gy, b.w, gh);
+    ctx.fillStyle = '#1f2328';
+    ctx.fillRect(b.x + b.w * 0.5 - 2.5, gy, 5, gh);
+    ctx.fillRect(b.x, gy + gh * 0.24, b.w, 5);
+  }
+
+  // Ground-level dark granite plinth
+  ctx.fillStyle = '#36393d';
+  ctx.fillRect(0, 468, size, 44);
+
+  return canvas;
+}
+
+// Specialized 5: Monumental 1882 Romanesque Revival terracotta-red industrial brick for The Refinery at Domino
+function makeRefineryBrickTexture(): HTMLCanvasElement {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(919);
+
+  // Dark weathered mortar
+  ctx.fillStyle = '#523428';
+  ctx.fillRect(0, 0, size, size);
+
+  const brickH = 10;
+  const brickW = 24;
+  for (let y = 0; y < size; y += brickH) {
+    const off = (Math.floor(y / brickH) % 2) * (brickW / 2);
+    for (let x = -brickW; x < size + brickW; x += brickW) {
+      const v = Math.floor((rand() - 0.5) * 36);
+      ctx.fillStyle = `rgb(${154 + v}, ${77 + Math.floor(v * 0.55)}, ${53 + Math.floor(v * 0.42)})`;
+      ctx.fillRect(x + off + 1, y + 1, brickW - 2, brickH - 2);
+    }
+  }
+
+  // Soot & age weathering vertical streaks
+  for (let i = 0; i < 48; i++) {
+    ctx.fillStyle = `rgba(34,20,16,${0.06 + rand() * 0.1})`;
+    ctx.fillRect(rand() * size, 0, 8 + rand() * 20, size);
+  }
+
+  // Vertical Romanesque brick pilasters separating 3 arched bays
+  const colsW = 3;
+  const colW = size / colsW;
+  for (let c = 0; c <= colsW; c++) {
+    const px = c * colW - 11;
+    ctx.fillStyle = '#85402b';
+    ctx.fillRect(px, 0, 22, size);
+    ctx.fillStyle = '#b05d42';
+    ctx.fillRect(px + 3, 0, 5, size);
+    ctx.fillStyle = 'rgba(24,14,10,0.32)';
+    ctx.fillRect(px + 18, 0, 4, size);
+  }
+
+  // Corbeled brick horizontal belt course
+  ctx.fillStyle = '#733523';
+  ctx.fillRect(0, 0, size, 12);
+  ctx.fillRect(0, size * 0.5 - 6, size, 12);
+
+  // Tall round-arched dark-mullioned windows with modern recessed glass behind
+  const floors = 2;
+  const floorH = size / floors;
+  for (let f = 0; f < floors; f++) {
+    for (let c = 0; c < colsW; c++) {
+      const ww = 76;
+      const wh = 166;
+      const wx = c * colW + (colW - ww) / 2;
+      const wy = f * floorH + 44;
+      drawWindow(ctx, wx, wy, ww, wh, rand, {
+        frame: '#1d2126',
+        lintel: '#6b3220',
+        sill: '#7d3c28',
+        panesX: 3,
+        panesY: 3,
+        warmChance: 0.34,
+        curtainChance: 0.1,
+        arched: true,
+      });
+    }
+  }
+
+  return canvas;
+}
+
+// Specialized 6: Burnished weathered perforated copper podium panels for 325 Kent Avenue
+function makeCopperPanelTexture(): HTMLCanvasElement {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(929);
+
+  ctx.fillStyle = '#8b4730';
+  ctx.fillRect(0, 0, size, size);
+
+  // Vertical ribbed copper panels with subtle patina variation
+  const panelW = 32;
+  for (let x = 0; x < size; x += panelW) {
+    const v = Math.floor((rand() - 0.5) * 26);
+    ctx.fillStyle = `rgb(${139 + v}, ${71 + Math.floor(v * 0.55)}, ${48 + Math.floor(v * 0.42)})`;
+    ctx.fillRect(x + 1, 0, panelW - 2, size);
+    ctx.fillStyle = 'rgba(220,145,110,0.08)';
+    ctx.fillRect(x + 2, 0, 4, size);
+    ctx.fillStyle = 'rgba(40,18,12,0.28)';
+    ctx.fillRect(x, 0, 1.5, size);
+  }
+
+  // Horizontal panel seams
+  ctx.fillStyle = 'rgba(40,18,12,0.32)';
+  for (let y = 0; y < size; y += 128) {
+    ctx.fillRect(0, y, size, 3);
+  }
+
+  // Subtle perforation stippling
+  ctx.fillStyle = 'rgba(42,20,12,0.18)';
+  for (let y = 12; y < size; y += 14) {
+    for (let x = 8; x < size; x += 12) {
+      if ((x + y) % 24 < 12) ctx.fillRect(x, y, 2, 2);
+    }
+  }
+
+  // Rhythmic irregular rectangular modern windows (SHoP signature)
+  const floors = 2;
+  const colsW = 4;
+  const floorH = size / floors;
+  const colW = size / colsW;
+  for (let f = 0; f < floors; f++) {
+    for (let c = 0; c < colsW; c++) {
+      const ww = c % 2 === 0 ? 68 : 48;
+      const wh = 166;
+      const wx = c * colW + (colW - ww) * 0.5;
+      const wy = f * floorH + 46;
+      drawWindow(ctx, wx, wy, ww, wh, rand, {
+        frame: '#231e1b',
+        lintel: '#5e2e1e',
+        sill: '#6e3824',
+        panesX: 2,
+        panesY: 1,
+        warmChance: 0.4,
+        curtainChance: 0.3,
+        lintelH: 6,
+      });
+    }
+  }
+
+  return canvas;
+}
+
+// Specialized 7: Cool perforated silver-gray zinc upper tower panels for 325 Kent Avenue
+function makeZincPanelTexture(): HTMLCanvasElement {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(937);
+
+  ctx.fillStyle = '#c5c9c3';
+  ctx.fillRect(0, 0, size, size);
+
+  const panelW = 32;
+  for (let x = 0; x < size; x += panelW) {
+    const v = Math.floor((rand() - 0.5) * 18);
+    ctx.fillStyle = `rgb(${197 + v}, ${201 + v}, ${195 + v})`;
+    ctx.fillRect(x + 1, 0, panelW - 2, size);
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fillRect(x + 2, 0, 3, size);
+    ctx.fillStyle = 'rgba(72,76,74,0.22)';
+    ctx.fillRect(x, 0, 1.5, size);
+  }
+
+  ctx.fillStyle = 'rgba(72,76,74,0.28)';
+  for (let y = 0; y < size; y += 128) {
+    ctx.fillRect(0, y, size, 3);
+  }
+
+  // Rhythmic irregular rectangular zinc-framed windows
+  const floors = 2;
+  const colsW = 4;
+  const floorH = size / floors;
+  const colW = size / colsW;
+  for (let f = 0; f < floors; f++) {
+    for (let c = 0; c < colsW; c++) {
+      const ww = (f + c) % 2 === 0 ? 74 : 46;
+      const wh = 162;
+      const wx = c * colW + (colW - ww) * 0.5;
+      const wy = f * floorH + 46;
+      drawWindow(ctx, wx, wy, ww, wh, rand, {
+        frame: '#26292c',
+        lintel: '#9fa49e',
+        sill: '#a9aea8',
+        panesX: ww > 60 ? 2 : 1,
+        panesY: 1,
+        warmChance: 0.34,
+        curtainChance: 0.35,
+        lintelH: 6,
+      });
+    }
+  }
+
+  return canvas;
+}
+
 export interface FacadeMaterialSet {
   atlasSolid: THREE.MeshLambertMaterial;
   atlasCutaway: THREE.MeshLambertMaterial;
+  solidWalls: {
+    white_precast: THREE.MeshLambertMaterial;
+    glass_tower: THREE.MeshLambertMaterial;
+  };
+  solidModernBase: THREE.MeshLambertMaterial;
+  solidRefineryBrick: THREE.MeshLambertMaterial;
+  solidCopperPanel: THREE.MeshLambertMaterial;
+  solidZincPanel: THREE.MeshLambertMaterial;
   cutawayUniforms: CutawayUniforms;
   dispose: () => void;
 }
@@ -1289,7 +1851,23 @@ function attachFacadeAtlasShader(
   return mat;
 }
 
+function canvasToTex(canvas: HTMLCanvasElement): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createFacadeMaterials(): FacadeMaterialSet {
+  const glassTowerCanvas = makeGlassTowerTexture();
+  const whitePrecastCanvas = makeWhitePrecastTexture();
+  const loftBrickCanvas = makeLoftBrickTexture();
+  const concreteLoftCanvas = makeConcreteLoftTexture();
+  const modernBaseCanvas = makeModernBaseTexture();
+
   const layerCanvases: HTMLCanvasElement[] = [
     makeBrownstoneTexture(),
     makeLimestoneTexture(),
@@ -1303,6 +1881,11 @@ export function createFacadeMaterials(): FacadeMaterialSet {
     makeStoopBaseTexture(),
     tileCanvasTo512(makeRoofTexture()),
     tileCanvasTo512(makeSlateRoofTexture()),
+    glassTowerCanvas,
+    whitePrecastCanvas,
+    loftBrickCanvas,
+    concreteLoftCanvas,
+    modernBaseCanvas,
   ];
 
   const rowBytes = ATLAS_SIZE * 4;
@@ -1322,7 +1905,7 @@ export function createFacadeMaterials(): FacadeMaterialSet {
     }
   }
 
-  // Layer 12 (solid): pure white RGBA (255,255,255,255) for vertex-colored trims & rooftop props
+  // Layer 17 (solid): pure white RGBA (255,255,255,255) for vertex-colored trims & rooftop props
   data.fill(255, FACADE_LAYER_INDEX.solid * sliceBytes);
 
   const facadeArrayTex = new THREE.DataArrayTexture(data, ATLAS_SIZE, ATLAS_SIZE, ATLAS_LAYERS);
@@ -1355,14 +1938,51 @@ export function createFacadeMaterials(): FacadeMaterialSet {
     cutawayUniforms,
   );
 
+  // Standalone solid materials consumed directly by custom Domino Park 3D hero buildings
+  const whitePrecastTex = canvasToTex(whitePrecastCanvas);
+  const glassTowerTex = canvasToTex(glassTowerCanvas);
+  const modernBaseTex = canvasToTex(modernBaseCanvas);
+  const refineryBrickTex = canvasToTex(makeRefineryBrickTexture());
+  const copperPanelTex = canvasToTex(makeCopperPanelTexture());
+  const zincPanelTex = canvasToTex(makeZincPanelTexture());
+
+  const makeSolidMat = (map: THREE.CanvasTexture) =>
+    new THREE.MeshLambertMaterial({ map, vertexColors: true, side: THREE.DoubleSide });
+
+  const solidWalls = {
+    white_precast: makeSolidMat(whitePrecastTex),
+    glass_tower: makeSolidMat(glassTowerTex),
+  };
+  const solidModernBase = makeSolidMat(modernBaseTex);
+  const solidRefineryBrick = makeSolidMat(refineryBrickTex);
+  const solidCopperPanel = makeSolidMat(copperPanelTex);
+  const solidZincPanel = makeSolidMat(zincPanelTex);
+
   return {
     atlasSolid,
     atlasCutaway,
+    solidWalls,
+    solidModernBase,
+    solidRefineryBrick,
+    solidCopperPanel,
+    solidZincPanel,
     cutawayUniforms,
     dispose: () => {
       facadeArrayTex.dispose();
       atlasSolid.dispose();
       atlasCutaway.dispose();
+      whitePrecastTex.dispose();
+      glassTowerTex.dispose();
+      modernBaseTex.dispose();
+      refineryBrickTex.dispose();
+      copperPanelTex.dispose();
+      zincPanelTex.dispose();
+      solidWalls.white_precast.dispose();
+      solidWalls.glass_tower.dispose();
+      solidModernBase.dispose();
+      solidRefineryBrick.dispose();
+      solidCopperPanel.dispose();
+      solidZincPanel.dispose();
     },
   };
 }

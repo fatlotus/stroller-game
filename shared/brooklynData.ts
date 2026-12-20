@@ -1835,9 +1835,9 @@ export const VENUES: Venue[] = [
     category: 'gallery',
     neighborhood: 'williamsburg',
     address: '15 River St, Williamsburg',
-    lng: -73.9675,
-    lat: 40.7152,
-    vibe: 'Industrial-chic East River boardwalk framed by vintage cranes, turf lawns, and skyline breezes.',
+    lng: -73.96812,
+    lat: 40.71450,
+    vibe: 'East River boardwalk past turquoise sugar cranes, the historic Refinery, and the Domino Square ice skating rink.',
     image: '/assets/venue_gallery.jpg',
     actions: [
       {

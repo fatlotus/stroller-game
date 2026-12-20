@@ -1,4 +1,4 @@
-import maplibregl, { type StyleSpecification } from 'maplibre-gl';
+import maplibregl, { type GeoJSONSourceSpecification, type StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import {
   METERS_PER_DEG_LAT,
@@ -32,6 +32,16 @@ const STYLIZED_GROUND_LAYER_IDS = [
   'road-asphalt-highway',
   'road-marking-center',
   'road-marking-dashed',
+  'domino-override-park-base',
+  'domino-override-river-st-curb',
+  'domino-override-river-st',
+  'domino-override-lawns',
+  'domino-override-courts',
+  'domino-override-fountain',
+  'domino-override-square',
+  'domino-override-square-wood',
+  'domino-override-rink-ice',
+  'domino-override-esplanade',
 ] as const;
 
 const LOOK_ANGLE_TARGETS: Record<
@@ -41,6 +51,64 @@ const LOOK_ANGLE_TARGETS: Record<
   forward: { pitch: 79, zoom: 21.1, lookAheadM: 12.5, pullbackPitch: 70 },
   down: { pitch: 56, zoom: 21.05, lookAheadM: 3.5, pullbackPitch: 46 },
 };
+
+function createDominoOverrideGeoJSON(): GeoJSONSourceSpecification['data'] {
+  // Exact surveyed NYC bulkhead line: South (S 5th St) -> North (Grand St)
+  const S: [number, number] = [-73.968849, 40.713213];
+  const N: [number, number] = [-73.967364, 40.716484];
+  const dx = (N[0] - S[0]) * METERS_PER_DEG_LNG;
+  const dy = (N[1] - S[1]) * METERS_PER_DEG_LAT;
+  const len = Math.hypot(dx, dy) || 1;
+  const tx = dx / len;
+  const ty = dy / len;
+  const ix = ty;
+  const iy = -tx;
+
+  const toLL = (s: number, u: number): [number, number] => [
+    S[0] + (tx * s + ix * u) / METERS_PER_DEG_LNG,
+    S[1] + (ty * s + iy * u) / METERS_PER_DEG_LAT,
+  ];
+  const rect = (s0: number, s1: number, u0: number, u1: number): [number, number][][] => [
+    [toLL(s0, u0), toLL(s1, u0), toLL(s1, u1), toLL(s0, u1), toLL(s0, u0)],
+  ];
+  const oval = (sc: number, uc: number, rs: number, ru: number, segs = 28): [number, number][][] => {
+    const ring: [number, number][] = [];
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      ring.push(toLL(sc + Math.cos(a) * rs, uc + Math.sin(a) * ru));
+    }
+    return [ring];
+  };
+
+  return {
+    type: 'FeatureCollection',
+    features: [
+      // Clean park concrete/plaza base masking messy OSM artifacts
+      { type: 'Feature', properties: { kind: 'park-base' }, geometry: { type: 'Polygon', coordinates: rect(-4, 386, 0.4, 34.5) } },
+      // River Street sidewalks & asphalt separating park from buildings & Domino Square
+      { type: 'Feature', properties: { kind: 'river-curb' }, geometry: { type: 'Polygon', coordinates: rect(-4, 386, 32.0, 44.5) } },
+      { type: 'Feature', properties: { kind: 'river-st' }, geometry: { type: 'Polygon', coordinates: rect(-4, 386, 33.6, 42.2) } },
+      // Lush manicured lawns
+      { type: 'Feature', properties: { kind: 'lawn-turf' }, geometry: { type: 'Polygon', coordinates: rect(72, 105, 8.0, 29.0) } },
+      { type: 'Feature', properties: { kind: 'lawn' }, geometry: { type: 'Polygon', coordinates: rect(110, 134, 8.0, 29.0) } },
+      { type: 'Feature', properties: { kind: 'lawn' }, geometry: { type: 'Polygon', coordinates: rect(196, 224, 8.0, 29.0) } },
+      { type: 'Feature', properties: { kind: 'lawn' }, geometry: { type: 'Polygon', coordinates: rect(268, 315, 7.5, 25.5) } },
+      { type: 'Feature', properties: { kind: 'lawn' }, geometry: { type: 'Polygon', coordinates: rect(356, 382, 8.0, 29.0) } },
+      // Active recreation courts & playground pad
+      { type: 'Feature', properties: { kind: 'sand' }, geometry: { type: 'Polygon', coordinates: rect(18, 42, 8.5, 23.5) } },
+      { type: 'Feature', properties: { kind: 'bocce' }, geometry: { type: 'Polygon', coordinates: rect(46, 68, 9.0, 21.0) } },
+      { type: 'Feature', properties: { kind: 'playground' }, geometry: { type: 'Polygon', coordinates: rect(226, 263, 9.5, 25.5) } },
+      // Water Square fountain basin
+      { type: 'Feature', properties: { kind: 'fountain' }, geometry: { type: 'Polygon', coordinates: rect(154, 178, 12.0, 19.0) } },
+      // Domino Square stone plaza (South 3rd - 4th, River St - Kent Ave)
+      { type: 'Feature', properties: { kind: 'square' }, geometry: { type: 'Polygon', coordinates: rect(57, 113, 44.5, 103.5) } },
+      { type: 'Feature', properties: { kind: 'square-wood' }, geometry: { type: 'Polygon', coordinates: rect(62, 108, 86.0, 98.5) } },
+      { type: 'Feature', properties: { kind: 'rink-ice' }, geometry: { type: 'Polygon', coordinates: oval(82, 70, 14.2, 11.6) } },
+      // Waterfront Esplanade hugging exact bulkhead
+      { type: 'Feature', properties: { kind: 'esplanade' }, geometry: { type: 'Polygon', coordinates: rect(-4, 386, 0.2, 6.8) } },
+    ],
+  };
+}
 
 function createBrooklynStyle(): StyleSpecification {
   return {
@@ -69,6 +137,10 @@ function createBrooklynStyle(): StyleSpecification {
         type: 'vector',
         url: 'https://tiles.openfreemap.org/planet',
         attribution: '&copy; OpenFreeMap &copy; OpenStreetMap &copy; NYC DoITT',
+      },
+      'domino-park-override': {
+        type: 'geojson',
+        data: createDominoOverrideGeoJSON(),
       },
       'brooklyn-dem': {
         type: 'raster-dem',
@@ -490,6 +562,110 @@ function createBrooklynStyle(): StyleSpecification {
             15,
           ],
           'line-opacity': 0.72,
+        },
+      },
+      {
+        id: 'domino-override-park-base',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['==', ['get', 'kind'], 'park-base'],
+        paint: {
+          'fill-color': '#cfc8bc',
+        },
+      },
+      {
+        id: 'domino-override-river-st-curb',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['==', ['get', 'kind'], 'river-curb'],
+        paint: {
+          'fill-color': '#e2dbcf',
+        },
+      },
+      {
+        id: 'domino-override-river-st',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['==', ['get', 'kind'], 'river-st'],
+        paint: {
+          'fill-color': '#353331',
+        },
+      },
+      {
+        id: 'domino-override-lawns',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['match', ['get', 'kind'], ['lawn', 'lawn-turf'], true, false],
+        paint: {
+          'fill-color': [
+            'match',
+            ['get', 'kind'],
+            'lawn-turf',
+            '#5d9444',
+            '#688f4e',
+          ],
+        },
+      },
+      {
+        id: 'domino-override-courts',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['match', ['get', 'kind'], ['sand', 'bocce', 'playground'], true, false],
+        paint: {
+          'fill-color': [
+            'match',
+            ['get', 'kind'],
+            'sand',
+            '#dbc08e',
+            'bocce',
+            '#c9b89c',
+            '#c49a73',
+          ],
+        },
+      },
+      {
+        id: 'domino-override-fountain',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['==', ['get', 'kind'], 'fountain'],
+        paint: {
+          'fill-color': '#374852',
+        },
+      },
+      {
+        id: 'domino-override-square',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['==', ['get', 'kind'], 'square'],
+        paint: {
+          'fill-color': '#42403e',
+        },
+      },
+      {
+        id: 'domino-override-square-wood',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['==', ['get', 'kind'], 'square-wood'],
+        paint: {
+          'fill-color': '#9c724c',
+        },
+      },
+      {
+        id: 'domino-override-rink-ice',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['==', ['get', 'kind'], 'rink-ice'],
+        paint: {
+          'fill-color': '#dceef8',
+        },
+      },
+      {
+        id: 'domino-override-esplanade',
+        type: 'fill',
+        source: 'domino-park-override',
+        filter: ['==', ['get', 'kind'], 'esplanade'],
+        paint: {
+          'fill-color': '#dfd8cc',
         },
       },
       {

@@ -42,13 +42,41 @@ const NEIGHBORHOOD_BOXES = [
     name: 'Williamsburg',
     outFile: 'buildings_wb.json',
     boxes: [
-      [-73.968, 40.713, -73.960, 40.719],
-      [-73.960, 40.713, -73.951, 40.719],
-      [-73.964, 40.719, -73.955, 40.724],
-      [-73.961, 40.706, -73.954, 40.713],
+      [-73.971, 40.706, -73.960, 40.7145], // South WB Waterfront (One Domino Sq, 420 Kent, Oosten, Schaefer Landing, Gretsch)
+      [-73.970, 40.712, -73.959, 40.720],  // Domino Park & Central WB Waterfront
+      [-73.968, 40.718, -73.955, 40.724],  // North WB Waterfront (Austin Nichols, Northside Piers, The Edge, Level, William Vale)
+      [-73.961, 40.712, -73.951, 40.720],  // Central Williamsburg / Bedford-Union
+      [-73.962, 40.706, -73.954, 40.714],  // South Williamsburg inland
     ],
   },
 ];
+
+// Exclude phantom h=0m lot footprint over Domino Square ice rink plaza
+const EXCLUDED_BINS = new Set(['3426897']);
+
+// Known Williamsburg waterfront landmark architectural overrides by exact NYC BIN
+const LANDMARK_OVERRIDES = {
+  '3398150': { style: 'glass_tower', roofShape: 'flat' },   // The Edge South (130m)
+  '3397447': { style: 'glass_tower', roofShape: 'flat' },   // The Edge North (101m)
+  '3391008': { style: 'glass_tower', roofShape: 'flat' },   // Northside Piers (100m)
+  '3413765': { style: 'glass_tower', roofShape: 'flat' },   // Level (124m)
+  '3062358': { style: 'concrete_loft', roofShape: 'flat' }, // Austin Nichols House (1914)
+  '3059506': { style: 'concrete_loft', roofShape: 'flat' }, // The Gretsch Building (1916)
+  '3062888': { style: 'concrete_loft', roofShape: 'flat' }, // 1914 warehouse near Kent & S 2nd
+  '3418297': { style: 'glass_tower', roofShape: 'flat' },   // 420 Kent tower
+  '3425676': { style: 'glass_tower', roofShape: 'flat' },   // 420 Kent tower
+  '3396741': { style: 'loft_brick', roofShape: 'flat' },    // The Oosten (429 Kent)
+  '3425680': { style: 'glass_tower', roofShape: 'flat' },   // 65m tower near Wythe & S 4th
+  '3429925': { style: 'white_precast', roofShape: 'flat' }, // Williamsburg Wharf (480 Kent)
+  '3387992': { style: 'loft_brick', roofShape: 'flat' },    // Schaefer Landing
+  '3387990': { style: 'loft_brick', roofShape: 'flat' },    // Schaefer Landing
+  '3387991': { style: 'loft_brick', roofShape: 'flat' },    // Schaefer Landing
+  '3335796': { style: 'industrial', roofShape: 'flat' },    // Domino Sugar Refinery (custom 3D)
+  '3425049': { style: 'white_precast', roofShape: 'flat' }, // One South First (custom 3D)
+  '3425050': { style: 'white_precast', roofShape: 'flat' }, // One Domino Square (custom 3D)
+  '3425051': { style: 'glass_tower', roofShape: 'flat' },   // 280 Kent (custom 3D)
+  '3424711': { style: 'loft_brick', roofShape: 'flat' },    // 325 Kent (custom 3D)
+};
 
 // Slight edge expansions around Brooklyn Heights Promenade, BBP/DUMBO, Prospect Park West, and McCarren Park
 const TREE_EXTRA_BOXES = [
@@ -109,6 +137,8 @@ function classifyBuilding({ bin, rawHeightFeet, rawYear, lat, lng, pluto }) {
 
   const hash = hashString(String(bin ?? ''));
   const bucket = hash % 100;
+  const binStr = String(bin ?? '');
+  const isWbWaterfront = lat >= 40.706 && lat <= 40.726 && Number.isFinite(lng) && lng <= -73.957;
 
   const isDumboLoft =
     lat >= 40.7010 &&
@@ -121,9 +151,33 @@ function classifyBuilding({ bin, rawHeightFeet, rawYear, lat, lng, pluto }) {
     height >= 14 &&
     !/^(A|B)/.test(bldgclass);
 
+  const override = LANDMARK_OVERRIDES[binStr];
   let style;
+  let roofShape;
+
+  if (override) {
+    style = override.style;
+    roofShape = override.roofShape;
+    return { height, year, floors, style, roofShape, storefront };
+  }
+
   if (/^(M|W|P|Q)/.test(bldgclass)) {
     style = 'civic';
+  } else if (isWbWaterfront && year > 0 && year <= 1945 && height >= 16) {
+    // Historic tall warehouses / daylight factories along Williamsburg waterfront
+    style = bucket < 52 ? 'concrete_loft' : 'industrial';
+  } else if (year > 0 && year <= 1945 && height >= 32) {
+    // Never classify historic pre-1945 buildings as modern glass solely because of height
+    style = lat >= 40.706 ? (bucket < 55 ? 'concrete_loft' : 'industrial') : 'prewar_apt';
+  } else if (isWbWaterfront && (year >= 2000 || (year === 0 && height >= 20) || height >= 32)) {
+    // Williamsburg waterfront contemporary towers & loft condos
+    if (height >= 34) {
+      style = bucket < 55 ? 'glass_tower' : bucket < 80 ? 'white_precast' : 'modern';
+    } else if (height >= 13) {
+      style = bucket < 45 ? 'loft_brick' : bucket < 75 ? 'modern' : 'white_precast';
+    } else {
+      style = bucket < 55 ? 'loft_brick' : 'modern';
+    }
   } else if (year >= 1998 || height >= 32) {
     style = 'modern';
   } else if (
@@ -131,7 +185,7 @@ function classifyBuilding({ bin, rawHeightFeet, rawYear, lat, lng, pluto }) {
     isDumboLoft ||
     (lat >= 40.706 && year <= 1965 && height >= 12 && !/^(A|B)/.test(bldgclass))
   ) {
-    style = 'industrial';
+    style = isWbWaterfront && bucket < 35 ? 'concrete_loft' : 'industrial';
   } else if (/^(A1|A2|A3|A9)/.test(bldgclass) || (floors <= 2.5 && height < 10.5)) {
     style = 'clapboard';
   } else if (/^(C1|C2|C3|C4|C7|D)/.test(bldgclass) && floors >= 4) {
@@ -150,7 +204,7 @@ function classifyBuilding({ bin, rawHeightFeet, rawYear, lat, lng, pluto }) {
   } else {
     // Fallback (no PLUTO match or uncommon class): realistic varied mix
     if (year >= 1998 || height >= 32) {
-      style = 'modern';
+      style = isWbWaterfront ? (bucket < 55 ? 'glass_tower' : 'white_precast') : 'modern';
     } else if (height >= 16 && floors >= 5) {
       style = bucket < 65 ? 'prewar_apt' : bucket < 85 ? 'industrial' : 'modern';
     } else if (lat >= 40.706) {
@@ -188,12 +242,26 @@ function classifyBuilding({ bin, rawHeightFeet, rawYear, lat, lng, pluto }) {
     }
   }
 
-  let roofShape;
+  const isFlatModernOrIndustrial =
+    style === 'modern' ||
+    style === 'glass_tower' ||
+    style === 'white_precast' ||
+    style === 'loft_brick' ||
+    style === 'industrial' ||
+    style === 'concrete_loft';
+
   if (/^M1/.test(bldgclass)) {
     roofShape = 'spire';
-  } else if (height >= 22 && floors >= 6) {
+  } else if (isFlatModernOrIndustrial) {
+    roofShape = 'flat';
+  } else if (
+    (style === 'prewar_apt' || style === 'civic' || style === 'limestone' || style === 'brownstone') &&
+    (year === 0 || year <= 1960) &&
+    height >= 22 &&
+    floors >= 6
+  ) {
     roofShape = 'setback';
-  } else if ((style === 'clapboard' || floors <= 2.5) && height < 11.5) {
+  } else if (style === 'clapboard' && height < 11.5) {
     roofShape = 'gabled';
   } else if (
     (style === 'brownstone' || style === 'limestone') &&
@@ -511,7 +579,7 @@ async function bakeNeighborhood(nb) {
 
       for (let pIdx = 0; pIdx < polygons.length; pIdx++) {
         const id = polygons.length > 1 ? `${baseId}-${pIdx}` : baseId;
-        if (seenIds.has(id)) continue;
+        if (EXCLUDED_BINS.has(id) || seenIds.has(id)) continue;
 
         const poly = polygons[pIdx];
         if (!poly || !poly[0] || poly[0].length < 4) continue;
@@ -524,6 +592,7 @@ async function bakeNeighborhood(nb) {
           bin: id,
           rawHeightFeet: Number(props.height_roof),
           rawYear: props.construction_year,
+          lng: sampleLng,
           lat: sampleLat,
           lng: sampleLng,
           pluto,
@@ -567,9 +636,15 @@ async function bakeNeighborhood(nb) {
 }
 
 async function main() {
+  const onlyArg = process.argv.find((a) => a.startsWith('--only='));
+  const onlyName = onlyArg ? onlyArg.slice('--only='.length).trim().toLowerCase() : null;
+  const targets = onlyName
+    ? NEIGHBORHOOD_BOXES.filter((nb) => nb.name.toLowerCase() === onlyName || nb.outFile.toLowerCase().includes(onlyName))
+    : NEIGHBORHOOD_BOXES;
+
   await fs.mkdir(OUT_DIR, { recursive: true });
   const results = [];
-  for (const nb of NEIGHBORHOOD_BOXES) {
+  for (const nb of targets) {
     try {
       results.push(await bakeNeighborhood(nb));
     } catch (err) {
@@ -577,7 +652,7 @@ async function main() {
       results.push({ name: nb.name, outFile: nb.outFile, error: err.message });
     }
   }
-  const treesResult = await bakeTrees();
+  const treesResult = onlyName ? { skipped: true, reason: `--only=${onlyName}` } : await bakeTrees();
   console.log('\n=== BAKE SUMMARY ===');
   console.log(JSON.stringify({ neighborhoods: results, trees: treesResult }, null, 2));
 }

@@ -73,6 +73,7 @@ export interface CollisionResult {
 
 const TILE_DEG = 0.0036;
 const MAX_CONCURRENT = 2;
+const EXCLUDED_BUILDING_IDS = new Set<string>(['3426897']);
 
 const CORRIDOR_AXES: ReadonlyArray<readonly [number, number]> = Array.from({ length: 8 }, (_, i) => {
   const a = (i * Math.PI) / 8;
@@ -230,6 +231,7 @@ export class BuildingStore {
     const created: StoredBuilding[] = [];
 
     for (const rec of records) {
+      if (EXCLUDED_BUILDING_IDS.has(rec.id)) continue;
       if (this.buildings.has(rec.id)) continue;
       if (NON_SOLID_CANOPY_BINS.has(rec.id)) continue;
       if (!rec.rings || rec.rings.length === 0) continue;
