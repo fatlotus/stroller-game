@@ -30,6 +30,7 @@ export interface LocalRenderState {
   boosting: boolean;
   wakePhase: string;
   hotSpotVenueId: string | null;
+  hotSpotVenueIds?: ReadonlySet<string> | string[];
   nearestVenueId: string | null;
   inVenueId: string | null;
 }
@@ -111,12 +112,14 @@ export class EntityRenderer {
       ctx.restore();
     }
 
+    const hotSpotIds = this.getHotSpotSet(local);
+
     // Distance-culled floating venue tags (keeps third-person skyline clean!)
     for (const venue of VENUES) {
       const dist = distanceMeters(local.lng, local.lat, venue.lng, venue.lat);
-      const isHotSpot = venue.id === local.hotSpotVenueId;
+      const isHotSpot = hotSpotIds.has(venue.id);
       const isNearest = venue.id === local.nearestVenueId;
-      if (!isHotSpot && !isNearest && dist > 185) continue;
+      if (!isHotSpot && !isNearest && dist > 155) continue;
 
       const pt = mapEngine.project(venue.lng, venue.lat);
       if (pt.x < -80 || pt.x > w + 80 || pt.y < 10 || pt.y > h - 60) continue;
@@ -148,7 +151,24 @@ export class EntityRenderer {
 
     // GTA Radar Minimap with REAL NYC building footprints!
     const bearingRad = (mapEngine.getBearing() * Math.PI) / 180;
-    this.renderRadar(local, remotes, bearingRad, buildingStore);
+    this.renderRadar(local, remotes, bearingRad, buildingStore, hotSpotIds);
+  }
+
+  private getHotSpotSet(local: LocalRenderState): ReadonlySet<string> {
+    if (local.hotSpotVenueIds instanceof Set) {
+      if (!local.hotSpotVenueId || local.hotSpotVenueIds.has(local.hotSpotVenueId)) {
+        return local.hotSpotVenueIds;
+      }
+      const merged = new Set(local.hotSpotVenueIds);
+      merged.add(local.hotSpotVenueId);
+      return merged;
+    }
+    const set = new Set<string>();
+    if (Array.isArray(local.hotSpotVenueIds)) {
+      for (const id of local.hotSpotVenueIds) set.add(id);
+    }
+    if (local.hotSpotVenueId) set.add(local.hotSpotVenueId);
+    return set;
   }
 
   private drawVenueLabel(
@@ -228,6 +248,7 @@ export class EntityRenderer {
     remotes: RemotePlayer[],
     bearingRad: number,
     buildingStore: BuildingStore,
+    hotSpotIds: ReadonlySet<string>,
   ): void {
     const rCtx = this.radarCtx;
     const rw = this.radarCanvas.width;
@@ -272,7 +293,7 @@ export class EntityRenderer {
       const dy = (-(v.lat - local.lat) * METERS_PER_DEG_LAT) / metersPerPixel;
       const clampedX = Math.max(-cx + 10, Math.min(cx - 10, dx));
       const clampedY = Math.max(-cy + 10, Math.min(cy - 10, dy));
-      const isHotSpot = v.id === local.hotSpotVenueId;
+      const isHotSpot = hotSpotIds.has(v.id);
       const meta = VENUE_CATEGORY_META[v.category];
 
       if (isHotSpot) {

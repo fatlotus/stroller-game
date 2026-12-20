@@ -71,6 +71,8 @@ export class HudController {
   private onlineCount = el('online-count');
   private wsStatusDot = el('ws-status-dot');
   private hotspotName = el('hotspot-name');
+  private hotspotArrow = el('hotspot-arrow');
+  private hotspotDist = el('hotspot-dist');
   private hotspotTimer = el('hotspot-timer');
   private angryStarsEl = el('angry-stars');
   private angryLabel = el('angry-label');
@@ -83,6 +85,7 @@ export class HudController {
   private energyPct = el('energy-pct');
   private energyBarFill = el('energy-bar-fill');
   private radarGearName = el('radar-gear-name');
+  private elevChip = el('elev-chip');
   private radarSpeed = el('radar-speed');
   private radarFrame = el('radar-frame');
   private alertVignette = el('alert-vignette');
@@ -125,6 +128,7 @@ export class HudController {
   private labelMute = el('label-mute');
 
   private ftButtons = new Map<NeighborhoodId, HTMLButtonElement>();
+  private activeHotSpotIds = new Set<string>();
   private lastVenueModalRef: Venue | null = null;
   private lastVenueHotSpotId = '';
   private lastVenueAngryStars = 0;
@@ -373,18 +377,34 @@ export class HudController {
     }
   }
 
-  public openVenueModal(venue: Venue, hotSpotVenueId: string, angryStars: number, nearbyParent: string | null): void {
+  private isVenueHotSpot(venueId: string, fallbackId?: string): boolean {
+    if (this.activeHotSpotIds.has(venueId)) return true;
+    return fallbackId ? venueId === fallbackId : false;
+  }
+
+  public openVenueModal(
+    venue: Venue,
+    hotSpotVenueId: string | readonly string[] | ReadonlySet<string>,
+    angryStars: number,
+    nearbyParent: string | null,
+  ): void {
     this.closeModals();
     this.lastVenueModalRef = venue;
-    this.lastVenueHotSpotId = hotSpotVenueId;
+    if (typeof hotSpotVenueId === 'string') {
+      this.lastVenueHotSpotId = hotSpotVenueId;
+    } else {
+      this.lastVenueHotSpotId = '';
+      for (const id of hotSpotVenueId) this.activeHotSpotIds.add(id);
+    }
     this.lastVenueAngryStars = angryStars;
     this.lastModalTickSec = Math.floor(Date.now() / 1000);
     const meta = VENUE_CATEGORY_META[venue.category];
+    const isHotSpot = this.isVenueHotSpot(venue.id, this.lastVenueHotSpotId);
 
     (el('venue-modal-img') as HTMLImageElement).src = venue.image;
     el('venue-modal-cat').textContent = meta.label.toUpperCase();
     el('venue-modal-cat').style.background = meta.color;
-    el('venue-modal-hotspot').classList.toggle('hidden', venue.id !== hotSpotVenueId);
+    el('venue-modal-hotspot').classList.toggle('hidden', !isHotSpot);
     const pdPill = el('venue-modal-playdate');
     pdPill.classList.toggle('hidden', !nearbyParent);
     if (nearbyParent) pdPill.textContent = `PLAYDATE: ${nearbyParent}`;
@@ -393,7 +413,7 @@ export class HudController {
     el('venue-modal-address').textContent = venue.address;
     el('venue-modal-vibe').textContent = venue.vibe;
 
-    this.renderVenueActions(venue, hotSpotVenueId, angryStars);
+    this.renderVenueActions(venue, this.lastVenueHotSpotId, angryStars);
 
     this.venueModal.classList.remove('hidden');
     this.engine?.setModalOpen(true);
@@ -402,6 +422,7 @@ export class HudController {
   private renderVenueActions(venue: Venue, hotSpotVenueId: string, angryStars: number): void {
     const list = el('venue-actions-list');
     list.innerHTML = '';
+    const isHotSpot = this.isVenueHotSpot(venue.id, hotSpotVenueId);
 
     for (const action of venue.actions) {
       const cdSec = this.engine?.getActionCooldownRemainingSec(venue.id, action.id) ?? 0;
@@ -436,7 +457,7 @@ export class HudController {
           <small>${subtitle}</small>
         </div>
         <div class="va-right">
-          <span class="va-pts">+${venue.id === hotSpotVenueId ? action.socialPoints * 2 : action.socialPoints} PTS</span>
+          <span class="va-pts">+${isHotSpot ? action.socialPoints * 2 : action.socialPoints} PTS</span>
           <span class="${badgeClass}">${badgeText}</span>
         </div>
       `;
@@ -456,6 +477,7 @@ export class HudController {
 
   private updateVenueActionStates(venue: Venue, hotSpotVenueId: string, angryStars: number): void {
     const list = el('venue-actions-list');
+    const isHotSpot = this.isVenueHotSpot(venue.id, hotSpotVenueId);
     for (const action of venue.actions) {
       const btn = list.querySelector<HTMLButtonElement>(`[data-action-id="${action.id}"]`);
       if (!btn) continue;
@@ -474,7 +496,7 @@ export class HudController {
       }
       const pts = btn.querySelector('.va-pts');
       if (pts) {
-        pts.textContent = `+${venue.id === hotSpotVenueId ? action.socialPoints * 2 : action.socialPoints} PTS`;
+        pts.textContent = `+${isHotSpot ? action.socialPoints * 2 : action.socialPoints} PTS`;
       }
       const badge = btn.querySelector('.va-right > span:last-child');
       if (badge) {
@@ -539,10 +561,15 @@ export class HudController {
     this.onlineCount.textContent = `${snap.onlineCount} ONLINE`;
     this.wsStatusDot.className = `status-dot ${snap.wsConnected ? 'connected' : 'offline'}`;
 
+    this.activeHotSpotIds = new Set(
+      snap.hotSpotVenueIds?.length ? snap.hotSpotVenueIds : [snap.hotSpot.venueId],
+    );
     const hsVenue = VENUE_BY_ID[snap.hotSpot.venueId];
     this.hotspotName.textContent = hsVenue ? hsVenue.name : 'Brooklyn Hot Spot';
+    this.hotspotDist.textContent = `${Math.round(snap.hotSpotDistMeters)}m`;
+    this.hotspotArrow.style.transform = `rotate(${snap.hotSpotArrowDeg - 90}deg)`;
     const remSec = Math.max(0, Math.floor((snap.hotSpot.expiresAt - Date.now()) / 1000));
-    this.hotspotTimer.textContent = `0:${String(remSec).padStart(2, '0')}`;
+    this.hotspotTimer.textContent = formatMmSs(remSec);
 
     // Angry Baby 4-Star Meter
     this.starNodes.forEach((node, idx) => {
@@ -594,6 +621,8 @@ export class HudController {
     this.energyBarFill.style.width = `${Math.round(snap.energy)}%`;
 
     this.radarGearName.textContent = GEAR_BY_ID[snap.gearId].shortName;
+    this.elevChip.textContent = snap.onPromenade ? 'Promenade' : `${snap.elevationM}m elev`;
+    this.elevChip.classList.toggle('promenade', snap.onPromenade);
     this.radarSpeed.textContent = `${snap.speedMph} mph`;
 
     this.label3D.textContent = snap.groundMode === 'stylized' ? 'WORLD' : 'SAT';
@@ -618,6 +647,10 @@ export class HudController {
     if (this.lastVenueModalRef && !this.venueModal.classList.contains('hidden')) {
       this.lastVenueHotSpotId = snap.hotSpot.venueId;
       this.lastVenueAngryStars = snap.angryStars;
+      el('venue-modal-hotspot').classList.toggle(
+        'hidden',
+        !this.isVenueHotSpot(this.lastVenueModalRef.id, this.lastVenueHotSpotId),
+      );
       const nowSec = Math.floor(Date.now() / 1000);
       if (nowSec !== this.lastModalTickSec) {
         this.lastModalTickSec = nowSec;
@@ -646,7 +679,9 @@ export class HudController {
       this.leaderboardModal.classList.contains('hidden');
     if (showPrompt && snap.nearestVenue) {
       const cat = VENUE_CATEGORY_META[snap.nearestVenue.category].label.toUpperCase();
-      const hotSuffix = snap.nearestVenue.id === snap.hotSpot.venueId ? ' (2× HOT SPOT)' : '';
+      const hotSuffix = this.isVenueHotSpot(snap.nearestVenue.id, snap.hotSpot.venueId)
+        ? ' (2× HOT SPOT)'
+        : '';
       this.venuePromptName.textContent = snap.nearestVenue.name;
       this.venuePromptMeta.textContent =
         snap.venueCooldownSec > 0

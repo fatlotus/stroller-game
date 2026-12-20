@@ -26,6 +26,7 @@ import { Brooklyn3DLayer } from '../map/brooklyn3DLayer';
 import { BrooklynMap, type CameraMode, type GroundMode, type LookAngle } from '../map/brooklynMap';
 import { MultiplayerClient } from '../network/multiplayerClient';
 import { BuildingStore } from './buildingStore';
+import { ElevationField } from './elevationField';
 import { EntityRenderer, type AmbientNpc } from './entityRenderer';
 
 export interface HudSnapshot {
@@ -43,6 +44,11 @@ export interface HudSnapshot {
   onlineCount: number;
   wsConnected: boolean;
   hotSpot: HotspotState;
+  hotSpotVenueIds: string[];
+  hotSpotDistMeters: number;
+  hotSpotArrowDeg: number;
+  elevationM: number;
+  onPromenade: boolean;
   nearestVenue: Venue | null;
   burpReadyTimer: number;
   meltdownTimer: number | null;
@@ -79,6 +85,8 @@ export interface GameUiCallbacks {
 }
 
 const VENUE_TRIGGER_METERS = 52;
+const HOTSPOT_DURATION_MS = 120_000;
+const ALL_NEIGHBORHOODS: NeighborhoodId[] = ['brooklyn-heights', 'park-slope', 'williamsburg'];
 const SOCIAL_COOLDOWN_MS = 45_000;
 const CARE_COOLDOWN_MS = 15_000;
 const CARE_MINIGAME_COOLDOWN_MS = 20_000;
@@ -94,6 +102,7 @@ function formatMmSs(totalSec: number): string {
 export class GameEngine {
   private map: BrooklynMap;
   private buildingStore: BuildingStore;
+  private elevationField = new ElevationField();
   private layer3D: Brooklyn3DLayer;
   private renderer: EntityRenderer;
   private sound = new SoundEngine();
@@ -103,6 +112,8 @@ export class GameEngine {
   private lastTs = 0;
   private lastHudPush = 0;
   private running = false;
+  private idleRegroundCount = 0;
+  private lastIdleRegroundAt = 0;
 
   // Player state
   public playerName = 'Brooklyn_Parent';
@@ -113,6 +124,8 @@ export class GameEngine {
   private lat = 40.6958;
   private heading = 0;
   private speed = 0;
+  private currentGroundY = 0;
+  private currentPitchRad = 0;
   private score = 0;
   private venuesVisited = 0;
   private burpsLanded = 0;
@@ -159,9 +172,19 @@ export class GameEngine {
   private wsConnected = false;
   private remotes = new Map<string, RemotePlayer>();
   private remoteTargets = new Map<string, RemotePlayer>();
-  private hotSpot: HotspotState = {
-    venueId: 'wb-devocion',
-    expiresAt: Date.now() + 60_000,
+  private hotspots: Record<NeighborhoodId, HotspotState> = {
+    'brooklyn-heights': {
+      venueId: 'bh-vineapple',
+      expiresAt: Date.now() + HOTSPOT_DURATION_MS,
+    },
+    'park-slope': {
+      venueId: 'ps-hungry-ghost',
+      expiresAt: Date.now() + HOTSPOT_DURATION_MS,
+    },
+    williamsburg: {
+      venueId: 'wb-devocion',
+      expiresAt: Date.now() + HOTSPOT_DURATION_MS,
+    },
   };
   private leaderboard: LeaderboardEntry[] = [];
   private npcs: AmbientNpc[] = [];
@@ -197,17 +220,22 @@ export class GameEngine {
       this.lng = safe.lng;
       this.lat = safe.lat;
     });
-    this.layer3D = new Brooklyn3DLayer(this.buildingStore);
+    this.elevationField.setFallbackLookup((lng, lat) =>
+      this.buildingStore.getFallbackGroundElev(lng, lat),
+    );
+    this.layer3D = new Brooklyn3DLayer(this.buildingStore, this.elevationField);
     this.map = new BrooklynMap(mapContainer, initialNeighborhood, this.layer3D);
+    this.elevationField.attachMap(this.map.map);
+    this.map.map.on('idle', this.handleMapIdle);
     this.renderer = new EntityRenderer(gameCanvas, radarCanvas);
 
     this.mp = new MultiplayerClient({
       onStatus: (connected) => {
         this.wsConnected = connected;
       },
-      onWelcome: (playerId, players, hotspot, leaderboard, feed) => {
+      onWelcome: (playerId, players, hotspot, leaderboard, feed, hotspots) => {
         this.playerId = playerId;
-        this.hotSpot = hotspot;
+        this.mergeHotspots(hotspot, hotspots);
         this.leaderboard = leaderboard;
         this.ui.onLeaderboard(leaderboard);
         this.syncRemoteSnapshots(players);
@@ -219,8 +247,8 @@ export class GameEngine {
       onEvent: (event) => {
         this.ui.onFeedEvent(event);
       },
-      onHotspot: (hotspot, venueName) => {
-        this.hotSpot = hotspot;
+      onHotspot: (hotspot, venueName, hotspots) => {
+        this.mergeHotspots(hotspot, hotspots);
         this.ui.onToast(`2x HOT SPOT moved to ${venueName}!`, 'gold');
         this.sound.venueChime();
       },
@@ -237,6 +265,56 @@ export class GameEngine {
 
     this.spawnNpcsAround(this.lng, this.lat);
     this.bindEvents();
+  }
+
+  private handleMapIdle = (): void => {
+    if (this.idleRegroundCount >= 3) return;
+    const now = performance.now();
+    if (this.idleRegroundCount > 0 && now - this.lastIdleRegroundAt < 2000) return;
+    this.idleRegroundCount += 1;
+    this.lastIdleRegroundAt = now;
+    this.layer3D.regroundAll();
+  };
+
+  private mergeHotspots(
+    hotspot?: HotspotState,
+    hotspots?: Record<NeighborhoodId, HotspotState>,
+  ): void {
+    if (hotspots) {
+      for (const nid of ALL_NEIGHBORHOODS) {
+        if (hotspots[nid]) {
+          this.hotspots[nid] = hotspots[nid];
+        }
+      }
+    } else if (hotspot) {
+      const nid = VENUE_BY_ID[hotspot.venueId]?.neighborhood ?? 'brooklyn-heights';
+      this.hotspots[nid] = hotspot;
+    }
+  }
+
+  private getActiveHotSpot(): HotspotState {
+    return this.hotspots[this.neighborhood];
+  }
+
+  private getHotSpotVenueIds(): string[] {
+    return ALL_NEIGHBORHOODS.map((nid) => this.hotspots[nid].venueId);
+  }
+
+  private getHotSpotVenueIdSet(): Set<string> {
+    return new Set(this.getHotSpotVenueIds());
+  }
+
+  private isHotSpotVenue(venueId: string): boolean {
+    return ALL_NEIGHBORHOODS.some((nid) => this.hotspots[nid].venueId === venueId);
+  }
+
+  private pickVenueForNeighborhood(nid: NeighborhoodId, excludeId?: string): Venue {
+    const hoodVenues = VENUES.filter((v) => v.neighborhood === nid);
+    const pool = hoodVenues.length > 1 && excludeId
+      ? hoodVenues.filter((v) => v.id !== excludeId)
+      : hoodVenues;
+    const source = pool.length > 0 ? pool : VENUES;
+    return source[Math.floor(Math.random() * source.length)] ?? VENUES[0];
   }
 
   private syncRemoteSnapshots(players: RemotePlayer[]): void {
@@ -385,6 +463,7 @@ export class GameEngine {
     this.heading = (hood.bearing * Math.PI) / 180;
     this.buildingStore.loadStaticZone(id);
     this.buildingStore.ensureLoadedAround(this.lng, this.lat);
+    this.idleRegroundCount = 0;
     this.spawnNpcsAround(this.lng, this.lat);
     this.map.flyToNeighborhood(id, this.lng, this.lat, () => {
       this.ui.onToast(`Arrived in ${hood.name}`, 'neutral');
@@ -392,7 +471,7 @@ export class GameEngine {
   }
 
   public flyToHotSpot(): void {
-    const venue = VENUE_BY_ID[this.hotSpot.venueId];
+    const venue = VENUE_BY_ID[this.getActiveHotSpot().venueId];
     if (!venue) return;
     this.sound.tick();
     this.neighborhood = venue.neighborhood;
@@ -404,6 +483,7 @@ export class GameEngine {
     this.speed = 0;
     this.buildingStore.loadStaticZone(venue.neighborhood);
     this.buildingStore.ensureLoadedAround(this.lng, this.lat);
+    this.idleRegroundCount = 0;
     this.spawnNpcsAround(this.lng, this.lat);
     this.map.flyToNeighborhood(venue.neighborhood, this.lng, this.lat, () => {
       this.ui.onToast(`Heading to Hot Spot: ${venue.name}!`, 'gold');
@@ -536,7 +616,7 @@ export class GameEngine {
     }
 
     const gear = GEAR_BY_ID[this.gearId];
-    const isHotSpot = venue.id === this.hotSpot.venueId;
+    const isHotSpot = this.isHotSpotVenue(venue.id);
 
     // Update Socialite combo for visiting distinct categories
     if (this.lastVenueCategory !== venue.category) {
@@ -884,6 +964,10 @@ export class GameEngine {
       this.energy > 4 &&
       Math.abs(this.speed) > 2;
 
+    this.currentGroundY = this.elevationField.getPlayerGroundY(this.lng, this.lat);
+    const activeHotSpot = this.getActiveHotSpot();
+    const hotSpotIdSet = this.getHotSpotVenueIdSet();
+
     const remoteArr = Array.from(this.remotes.values());
     this.layer3D.syncFrame(
       dt,
@@ -893,11 +977,13 @@ export class GameEngine {
         heading: this.heading,
         speed: this.speed,
         gearId: this.gearId,
+        groundY: this.currentGroundY,
+        pitchRad: this.currentPitchRad,
       },
       remoteArr,
       this.npcs,
-      this.hotSpot.venueId,
-      this.map.getCameraLocalPos(),
+      hotSpotIdSet,
+      this.map.getCameraLocalPos(this.currentGroundY),
       this.map.cameraMode === 'third-person',
     );
 
@@ -914,7 +1000,8 @@ export class GameEngine {
         angryLevel: this.angryLevel,
         boosting,
         wakePhase: this.wakePhase,
-        hotSpotVenueId: this.hotSpot.venueId,
+        hotSpotVenueId: activeHotSpot.venueId,
+        hotSpotVenueIds: hotSpotIdSet,
         nearestVenueId: this.nearestVenue?.id ?? null,
         inVenueId: this.inVenueId,
       },
@@ -933,6 +1020,10 @@ export class GameEngine {
   };
 
   private updatePhysics(dt: number): void {
+    const slope = this.elevationField.getForwardSlope(this.lng, this.lat, this.heading);
+    const pitchLerp = Math.min(1, dt * 8);
+    this.currentPitchRad += (slope.pitchRad - this.currentPitchRad) * pitchLerp;
+
     if (this.modalOpen || this.activeMinigame !== 'none' || this.map.isFlying()) {
       this.speed *= Math.max(0, 1 - dt * 6);
       return;
@@ -955,12 +1046,14 @@ export class GameEngine {
     // Street-level tuned speed scale so third-person cruising feels natural & controllable
     const angryDampen = this.angryLevel >= 3 ? 0.8 : 1.0;
     const streetScale = 0.68;
-    const maxSpd = gear.maxSpeed * streetScale * (boosting ? 1.48 : 1.0) * angryDampen;
+    const gradeFactor = Math.max(0.68, Math.min(1.22, 1 - slope.grade * 1.4));
+    const baseMaxSpd = gear.maxSpeed * streetScale * (boosting ? 1.48 : 1.0) * angryDampen;
+    const maxSpd = baseMaxSpd * gradeFactor;
 
     if (up) {
       this.speed = Math.min(maxSpd, this.speed + gear.accel * streetScale * (boosting ? 1.4 : 1) * dt);
     } else if (down) {
-      this.speed = Math.max(-maxSpd * 0.45, this.speed - gear.accel * streetScale * 1.1 * dt);
+      this.speed = Math.max(-baseMaxSpd * 0.45, this.speed - gear.accel * streetScale * 1.1 * dt);
     } else {
       const drag = Math.min(1, dt * 4.4);
       this.speed *= 1 - drag;
@@ -1029,11 +1122,13 @@ export class GameEngine {
       this.burpReadyTimer = Math.max(0, this.burpReadyTimer - dt);
     }
 
-    // Keep Hot Spot timer rotating smoothly even in offline fallback mode
-    if (!this.wsConnected && Date.now() >= this.hotSpot.expiresAt) {
-      const candidates = VENUES.filter((v) => v.id !== this.hotSpot.venueId);
-      const next = candidates[Math.floor(Math.random() * candidates.length)] ?? VENUES[0];
-      this.hotSpot = { venueId: next.id, expiresAt: Date.now() + 60_000 };
+    // Keep per-neighborhood Hot Spot timers rotating smoothly even in offline fallback mode
+    if (!this.wsConnected && ALL_NEIGHBORHOODS.some((nid) => Date.now() >= this.hotspots[nid].expiresAt)) {
+      const nextExpiresAt = Date.now() + HOTSPOT_DURATION_MS;
+      for (const nid of ALL_NEIGHBORHOODS) {
+        const next = this.pickVenueForNeighborhood(nid, this.hotspots[nid].venueId);
+        this.hotspots[nid] = { venueId: next.id, expiresAt: nextExpiresAt };
+      }
     }
 
     const gear = GEAR_BY_ID[this.gearId];
@@ -1203,6 +1298,22 @@ export class GameEngine {
       }
     }
 
+    const activeHotSpot = this.getActiveHotSpot();
+    const hotSpotVenueIds = this.getHotSpotVenueIds();
+    const hsVenue = VENUE_BY_ID[activeHotSpot.venueId];
+    let hotSpotDistMeters = 0;
+    let hotSpotArrowDeg = 0;
+    if (hsVenue) {
+      hotSpotDistMeters = Math.round(distanceMeters(this.lng, this.lat, hsVenue.lng, hsVenue.lat));
+      const dEast = (hsVenue.lng - this.lng) * METERS_PER_DEG_LNG;
+      const dNorth = (hsVenue.lat - this.lat) * METERS_PER_DEG_LAT;
+      const targetBearingRad = Math.atan2(dEast, dNorth);
+      const relRad = targetBearingRad - this.heading;
+      hotSpotArrowDeg = ((relRad * 180) / Math.PI + 360) % 360;
+    }
+    const elevationM = Math.round(this.currentGroundY);
+    const onPromenade = this.elevationField.isOnPromenadeDeck(this.lng, this.lat);
+
     this.ui.onHudUpdate({
       name: this.playerName,
       neighborhood: this.neighborhood,
@@ -1217,7 +1328,12 @@ export class GameEngine {
       speedMph: Math.round(Math.abs(this.speed) * 0.72),
       onlineCount: this.remotes.size + 1,
       wsConnected: this.wsConnected,
-      hotSpot: this.hotSpot,
+      hotSpot: activeHotSpot,
+      hotSpotVenueIds,
+      hotSpotDistMeters,
+      hotSpotArrowDeg,
+      elevationM,
+      onPromenade,
       nearestVenue: this.nearestVenue,
       burpReadyTimer: this.burpReadyTimer,
       meltdownTimer: this.meltdownCountdown,
@@ -1260,6 +1376,7 @@ export class GameEngine {
       window.clearTimeout(this.burpCloseTimer);
       this.burpCloseTimer = null;
     }
+    this.map.map.off('idle', this.handleMapIdle);
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);

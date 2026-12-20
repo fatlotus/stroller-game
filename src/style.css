@@ -442,7 +442,7 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 310px;
+  max-width: 390px;
 }
 
 .hud-chip-row {
@@ -491,7 +491,7 @@ kbd {
 .hotspot-card {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   padding: 7px 10px;
   border-color: rgba(229, 169, 60, 0.35);
   color: var(--text-primary);
@@ -500,6 +500,7 @@ kbd {
   cursor: pointer;
   text-align: left;
   transition: border-color 0.15s ease;
+  white-space: nowrap;
 }
 
 .hotspot-card:hover {
@@ -514,6 +515,38 @@ kbd {
   font-weight: 700;
   padding: 2px 5px;
   border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.hotspot-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--gold-soft);
+  text-shadow: 0 0 6px rgba(229, 169, 60, 0.55);
+  transform-origin: center center;
+  transition: transform 0.09s linear;
+  flex-shrink: 0;
+}
+
+#hotspot-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
+.hotspot-dist {
+  color: var(--gold-soft);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+#hotspot-timer {
+  flex-shrink: 0;
 }
 
 /* Top-Right */
@@ -794,12 +827,37 @@ kbd {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 6px;
   padding: 4px 8px;
   background: rgba(10, 9, 8, 0.94);
   font-size: 11px;
   font-weight: 600;
   color: var(--text-primary);
   border-top: 1px solid var(--border-subtle);
+}
+
+.radar-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.elev-chip {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: rgba(246, 240, 228, 0.1);
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.elev-chip.promenade {
+  background: rgba(229, 169, 60, 0.24);
+  color: var(--gold-soft);
+  border: 1px solid rgba(229, 169, 60, 0.45);
 }
 
 .fast-travel-bar {

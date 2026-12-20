@@ -106,8 +106,10 @@
 
           <button id="hotspot-banner" class="hud-card hotspot-card" type="button">
             <span class="hotspot-tag">2&times; HOT SPOT</span>
+            <span id="hotspot-arrow" class="hotspot-arrow" aria-hidden="true">&#10148;</span>
             <span id="hotspot-name">Devoci&oacute;n Roastery</span>
-            <span id="hotspot-timer" class="mono-dim">0:58</span>
+            <span id="hotspot-dist" class="hotspot-dist mono-dim">--m</span>
+            <span id="hotspot-timer" class="mono-dim">2:00</span>
           </button>
         </div>
 
@@ -173,7 +175,10 @@
             <canvas id="radar-canvas" width="220" height="156"></canvas>
             <div class="radar-caption">
               <span id="radar-gear-name">Vista V3</span>
-              <span id="radar-speed" class="mono-dim">0 mph</span>
+              <span class="radar-stats">
+                <span id="elev-chip" class="elev-chip">0m elev</span>
+                <span id="radar-speed" class="mono-dim">0 mph</span>
+              </span>
             </div>
           </div>
 
