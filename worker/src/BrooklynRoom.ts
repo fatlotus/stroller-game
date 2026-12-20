@@ -24,7 +24,8 @@ interface SocketAttachment {
   joinedAt: number;
 }
 
-const HOTSPOT_DURATION_MS = 60_000;
+const HOTSPOT_DURATION_MS = 120_000;
+const NEIGHBORHOOD_IDS: NeighborhoodId[] = ['brooklyn-heights', 'park-slope', 'williamsburg'];
 const PLAYER_STALE_MS = 25_000;
 const MAX_FEED_ITEMS = 12;
 const MAX_LEADERBOARD = 20;
@@ -75,14 +76,42 @@ function makeEvent(kind: FeedEvent['kind'], text: string): FeedEvent {
   };
 }
 
+function createInitialHotspots(): Record<NeighborhoodId, HotspotState> {
+  const pickFirst = (nid: NeighborhoodId): HotspotState => ({
+    venueId: VENUES.find((v) => v.neighborhood === nid)?.id ?? VENUES[0].id,
+    expiresAt: 0,
+  });
+  return {
+    'brooklyn-heights': pickFirst('brooklyn-heights'),
+    'park-slope': pickFirst('park-slope'),
+    williamsburg: pickFirst('williamsburg'),
+  };
+}
+
 export class BrooklynRoom extends DurableObject<Env> {
   private players = new Map<string, RemotePlayer>();
   private feed: FeedEvent[] = [];
-  private hotspot: HotspotState = { venueId: VENUES[0].id, expiresAt: 0 };
+  private hotspots: Record<NeighborhoodId, HotspotState> = createInitialHotspots();
+  private hotspot: HotspotState = this.hotspots['brooklyn-heights'];
   private leaderboard: LeaderboardEntry[] = [];
   private initialized = false;
   private lastBroadcastAt = 0;
   private playdateCooldowns = new Map<string, number>();
+
+  private areHotspotsValid(
+    stored: Partial<Record<NeighborhoodId, HotspotState>> | undefined,
+  ): stored is Record<NeighborhoodId, HotspotState> {
+    if (!stored) return false;
+    const now = Date.now();
+    return NEIGHBORHOOD_IDS.every((nid) => {
+      const entry = stored[nid];
+      return Boolean(
+        entry &&
+          entry.expiresAt > now &&
+          VENUE_BY_ID[entry.venueId]?.neighborhood === nid,
+      );
+    });
+  }
 
   private async ensureInitialized(): Promise<void> {
     if (this.initialized) return;
@@ -90,11 +119,12 @@ export class BrooklynRoom extends DurableObject<Env> {
     this.leaderboard =
       storedBoard && storedBoard.length > 0 ? storedBoard : [...DEFAULT_SEED_LEADERBOARD];
 
-    const storedHotspot = await this.ctx.storage.get<HotspotState>('hotspot');
-    if (storedHotspot && storedHotspot.expiresAt > Date.now() && VENUE_BY_ID[storedHotspot.venueId]) {
-      this.hotspot = storedHotspot;
+    const storedHotspots = await this.ctx.storage.get<Record<NeighborhoodId, HotspotState>>('hotspots');
+    if (this.areHotspotsValid(storedHotspots)) {
+      this.hotspots = storedHotspots;
+      this.hotspot = this.hotspots['brooklyn-heights'];
     } else {
-      await this.rotateHotspot(false);
+      await this.rotateHotspots(false);
     }
 
     // Rehydrate active sockets after hibernation wakeup
@@ -132,23 +162,37 @@ export class BrooklynRoom extends DurableObject<Env> {
     }
   }
 
-  private async rotateHotspot(broadcast = true): Promise<void> {
-    const candidates = VENUES.filter((v) => v.id !== this.hotspot.venueId);
-    const pick = candidates[Math.floor(Math.random() * candidates.length)] ?? VENUES[0];
-    this.hotspot = {
-      venueId: pick.id,
-      expiresAt: Date.now() + HOTSPOT_DURATION_MS,
-    };
+  private async rotateHotspots(broadcast = true): Promise<void> {
+    const expiresAt = Date.now() + HOTSPOT_DURATION_MS;
+    const nextHotspots = {} as Record<NeighborhoodId, HotspotState>;
+
+    for (const nid of NEIGHBORHOOD_IDS) {
+      const currentId = this.hotspots[nid]?.venueId;
+      const pool = VENUES.filter((v) => v.neighborhood === nid && v.id !== currentId);
+      const fallback = VENUES.filter((v) => v.neighborhood === nid);
+      const candidates = pool.length > 0 ? pool : fallback;
+      const pick = candidates[Math.floor(Math.random() * candidates.length)] ?? VENUES[0];
+      nextHotspots[nid] = {
+        venueId: pick.id,
+        expiresAt,
+      };
+    }
+
+    this.hotspots = nextHotspots;
+    this.hotspot = this.hotspots['brooklyn-heights'];
+    await this.ctx.storage.put('hotspots', this.hotspots);
     await this.ctx.storage.put('hotspot', this.hotspot);
 
-    const evt = makeEvent('hotspot', `HOT SPOT: 2x points at ${pick.name}!`);
+    const evt = makeEvent('hotspot', '2x HOT SPOTS refreshed across Brooklyn!');
     this.pushFeed(evt);
 
     if (broadcast) {
       this.broadcast({
         type: 'hotspot',
-        hotspot: this.hotspot,
-        venueName: pick.name,
+        hotspot: this.hotspots['brooklyn-heights'],
+        hotspots: this.hotspots,
+        venueName:
+          VENUE_BY_ID[this.hotspots['brooklyn-heights'].venueId]?.name ?? 'Brooklyn Hot Spot',
       });
       this.broadcast({ type: 'event', event: evt });
       await this.scheduleAlarm();
@@ -256,7 +300,7 @@ export class BrooklynRoom extends DurableObject<Env> {
   async alarm(): Promise<void> {
     await this.ensureInitialized();
     if (Date.now() >= this.hotspot.expiresAt) {
-      await this.rotateHotspot(true);
+      await this.rotateHotspots(true);
     } else {
       await this.scheduleAlarm();
     }
@@ -265,7 +309,7 @@ export class BrooklynRoom extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     await this.ensureInitialized();
     if (Date.now() >= this.hotspot.expiresAt) {
-      await this.rotateHotspot(true);
+      await this.rotateHotspots(true);
     }
     this.pruneStalePlayers();
 
@@ -295,7 +339,8 @@ export class BrooklynRoom extends DurableObject<Env> {
         type: 'welcome',
         playerId,
         players: Array.from(this.players.values()),
-        hotspot: this.hotspot,
+        hotspot: this.hotspots['brooklyn-heights'],
+        hotspots: this.hotspots,
         leaderboard: this.leaderboard,
         feed: this.feed,
       };
@@ -329,7 +374,7 @@ export class BrooklynRoom extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, rawMessage: string | ArrayBuffer): Promise<void> {
     await this.ensureInitialized();
     if (Date.now() >= this.hotspot.expiresAt) {
-      await this.rotateHotspot(true);
+      await this.rotateHotspots(true);
     }
 
     if (typeof rawMessage !== 'string') return;

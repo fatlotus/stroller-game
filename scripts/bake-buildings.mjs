@@ -8,6 +8,9 @@ const OUT_DIR = path.resolve(__dirname, '../public/assets');
 
 const DOITT_ENDPOINT = 'https://data.cityofnewyork.us/resource/5zhs-2jue.geojson';
 const PLUTO_ENDPOINT = 'https://data.cityofnewyork.us/resource/64uk-42ks.json';
+const TREES_ENDPOINT = 'https://data.cityofnewyork.us/resource/uvpi-gqnh.json';
+const TREES_OUT_FILE = 'trees_brooklyn.json';
+const MAX_TREES = 6000;
 
 const NEIGHBORHOOD_BOXES = [
   {
@@ -42,6 +45,17 @@ const NEIGHBORHOOD_BOXES = [
     ],
   },
 ];
+
+// Slight edge expansions around Brooklyn Heights Promenade, Prospect Park West, and McCarren Park
+const TREE_EXTRA_BOXES = [
+  [-74.000, 40.688, -73.998, 40.704], // Brooklyn Heights Promenade / BBP edge
+  [-73.971, 40.666, -73.964, 40.680], // Prospect Park West edge
+  [-73.955, 40.717, -73.947, 40.725], // McCarren Park edge
+];
+
+function round5(n) {
+  return Math.round(n * 100_000) / 100_000;
+}
 
 function round6(n) {
   return Math.round(n * 1_000_000) / 1_000_000;
@@ -205,7 +219,10 @@ async function fetchDoittBox(box) {
 
   while (true) {
     const url = new URL(DOITT_ENDPOINT);
-    url.searchParams.set('$select', 'the_geom,height_roof,construction_year,name,bin,mappluto_bbl');
+    url.searchParams.set(
+      '$select',
+      'the_geom,height_roof,ground_elevation,construction_year,name,bin,mappluto_bbl',
+    );
     url.searchParams.set('$limit', String(limit));
     url.searchParams.set('$offset', String(offset));
     url.searchParams.set('$where', where);
@@ -256,12 +273,173 @@ function summarize(buildings) {
   const styles = {};
   const roofs = {};
   let storefronts = 0;
+  let elevCount = 0;
+  let elevSum = 0;
+  let elevMin = Infinity;
+  let elevMax = -Infinity;
   for (const b of buildings) {
     styles[b.style] = (styles[b.style] || 0) + 1;
     roofs[b.roofShape] = (roofs[b.roofShape] || 0) + 1;
     if (b.storefront) storefronts++;
+    if (typeof b.groundElev === 'number') {
+      elevCount++;
+      elevSum += b.groundElev;
+      if (b.groundElev < elevMin) elevMin = b.groundElev;
+      if (b.groundElev > elevMax) elevMax = b.groundElev;
+    }
   }
-  return { count: buildings.length, storefronts, styles, roofs };
+  const groundElevStats =
+    elevCount > 0
+      ? {
+          count: elevCount,
+          min: +elevMin.toFixed(2),
+          max: +elevMax.toFixed(2),
+          avg: +(elevSum / elevCount).toFixed(2),
+        }
+      : { count: 0, min: null, max: null, avg: null };
+  return { count: buildings.length, storefronts, groundElev: groundElevStats, styles, roofs };
+}
+
+function classifyTreeColor(spcCommon) {
+  const s = String(spcCommon ?? '').toLowerCase();
+  if (/ginkgo|honeylocust|honey locust|yellow/.test(s)) return 3; // golden honey autumn
+  if (/maple|red oak|pin oak|sweetgum/.test(s)) return 4; // amber oak
+  if (/london planetree|plane/.test(s)) return 1; // sunlit green
+  if (/sophora|elm|callery|linden/.test(s)) return 2; // warm olive
+  return 0; // deep Brooklyn green
+}
+
+async function fetchTreesBox(box) {
+  const [minLng, minLat, maxLng, maxLat] = box;
+  const where = `status='Alive' and latitude between ${minLat.toFixed(5)} and ${maxLat.toFixed(5)} and longitude between ${minLng.toFixed(5)} and ${maxLng.toFixed(5)}`;
+  const limit = 2500;
+  let offset = 0;
+  const all = [];
+
+  while (true) {
+    const url = new URL(TREES_ENDPOINT);
+    url.searchParams.set('$select', 'latitude,longitude,tree_dbh,spc_common');
+    url.searchParams.set('$limit', String(limit));
+    url.searchParams.set('$offset', String(offset));
+    url.searchParams.set('$where', where);
+
+    const rows = await fetchJsonWithRetry(url.toString(), {
+      Accept: 'application/json',
+    });
+    if (!Array.isArray(rows) || rows.length === 0) break;
+    all.push(...rows);
+    if (rows.length < limit) break;
+    offset += limit;
+    if (offset >= 10000) break;
+  }
+
+  return all;
+}
+
+async function bakeTrees() {
+  console.log('\n=== Baking NYC Parks Street Trees ===');
+  const groups = [
+    ...NEIGHBORHOOD_BOXES.map((nb) => ({ name: nb.name, boxes: nb.boxes })),
+    { name: 'Park/Promenade Edges', boxes: TREE_EXTRA_BOXES },
+  ];
+
+  // Deduplicate within ~5m (0.00005 deg grid cell), keeping largest DBH
+  const cellMap = new Map();
+  let rawCount = 0;
+  let failedBoxes = 0;
+
+  for (const group of groups) {
+    let groupRaw = 0;
+    for (const box of group.boxes) {
+      try {
+        const rows = await fetchTreesBox(box);
+        rawCount += rows.length;
+        groupRaw += rows.length;
+        for (const row of rows) {
+          const lat = Number(row.latitude);
+          const lng = Number(row.longitude);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          const dbhRaw = Number(row.tree_dbh);
+          const dbh = Number.isFinite(dbhRaw) && dbhRaw > 0 ? dbhRaw : 10;
+          const cellKey = `${Math.round(lat / 0.00005)},${Math.round(lng / 0.00005)}`;
+          const prev = cellMap.get(cellKey);
+          if (!prev || dbh > prev.dbh) {
+            const scale = +Math.max(0.7, Math.min(1.65, 0.72 + Math.min(30, dbh) * 0.03)).toFixed(2);
+            const colorIdx = classifyTreeColor(row.spc_common);
+            cellMap.set(cellKey, {
+              lng: round5(lng),
+              lat: round5(lat),
+              scale,
+              colorIdx,
+              dbh,
+              group: group.name,
+            });
+          }
+        }
+      } catch (err) {
+        failedBoxes++;
+        console.warn(`  Tree fetch failed for ${group.name} box [${box.join(', ')}]:`, err.message);
+      }
+    }
+    console.log(`  ${group.name}: fetched ${groupRaw} rows`);
+  }
+
+  const deduped = Array.from(cellMap.values());
+  if (deduped.length === 0) {
+    console.warn(`No street trees fetched (failedBoxes=${failedBoxes}); skipping write to ${TREES_OUT_FILE}.`);
+    return { outFile: TREES_OUT_FILE, count: 0, rawCount, failedBoxes, skipped: true };
+  }
+
+  let selected = deduped;
+  if (deduped.length > MAX_TREES) {
+    // Keep proportional share per group, prioritizing largest DBH trees in each group
+    const byGroup = new Map();
+    for (const t of deduped) {
+      if (!byGroup.has(t.group)) byGroup.set(t.group, []);
+      byGroup.get(t.group).push(t);
+    }
+    const kept = [];
+    const leftover = [];
+    for (const arr of byGroup.values()) {
+      arr.sort((a, b) => b.dbh - a.dbh);
+      const quota = Math.floor((arr.length / deduped.length) * MAX_TREES);
+      kept.push(...arr.slice(0, quota));
+      leftover.push(...arr.slice(quota));
+    }
+    if (kept.length < MAX_TREES) {
+      leftover.sort((a, b) => b.dbh - a.dbh);
+      kept.push(...leftover.slice(0, MAX_TREES - kept.length));
+    }
+    selected = kept;
+  }
+
+  const trees = selected.map((t) => [t.lng, t.lat, t.scale, t.colorIdx]);
+  const colorCounts = [0, 0, 0, 0, 0];
+  const groupCounts = {};
+  for (const t of selected) {
+    colorCounts[t.colorIdx]++;
+    groupCounts[t.group] = (groupCounts[t.group] || 0) + 1;
+  }
+
+  const outPath = path.join(OUT_DIR, TREES_OUT_FILE);
+  const payload = JSON.stringify({ trees });
+  await fs.writeFile(outPath, payload, 'utf8');
+  const sizeBytes = Buffer.byteLength(payload, 'utf8');
+  console.log(
+    `Saved ${outPath} | raw=${rawCount} deduped=${deduped.length} written=${trees.length} size=${(sizeBytes / 1024).toFixed(1)}KB failedBoxes=${failedBoxes}`,
+  );
+  console.log('  Colors [0..4]:', JSON.stringify(colorCounts));
+  console.log('  By group:     ', JSON.stringify(groupCounts));
+  return {
+    outFile: TREES_OUT_FILE,
+    rawCount,
+    dedupedCount: deduped.length,
+    writtenCount: trees.length,
+    sizeBytes,
+    failedBoxes,
+    colorCounts,
+    groupCounts,
+  };
 }
 
 async function bakeNeighborhood(nb) {
@@ -326,10 +504,17 @@ async function bakeNeighborhood(nb) {
           pluto,
         });
 
+        const rawElev = Number(props.ground_elevation);
+        const groundElev =
+          Number.isFinite(rawElev) && rawElev > 0
+            ? Math.max(0, Math.min(80, +(rawElev * 0.3048).toFixed(2)))
+            : undefined;
+
         seenIds.add(id);
         buildings.push({
           id,
           height: classified.height,
+          ...(groundElev !== undefined ? { groundElev } : {}),
           year: classified.year,
           floors: classified.floors,
           style: classified.style,
@@ -348,6 +533,9 @@ async function bakeNeighborhood(nb) {
   console.log(
     `Saved ${outPath} | totalFeatures=${totalFeatures} uniqueBuildings=${stats.count} plutoMatches=${matchedPluto} (${((matchedPluto / Math.max(1, totalFeatures)) * 100).toFixed(1)}%) storefronts=${stats.storefronts}`,
   );
+  console.log(
+    `  Elev(m): count=${stats.groundElev.count}/${stats.count} min=${stats.groundElev.min} avg=${stats.groundElev.avg} max=${stats.groundElev.max}`,
+  );
   console.log(`  Styles:`, JSON.stringify(stats.styles));
   console.log(`  Roofs: `, JSON.stringify(stats.roofs));
   return { name: nb.name, outFile: nb.outFile, plutoMatched: matchedPluto, ...stats };
@@ -357,10 +545,16 @@ async function main() {
   await fs.mkdir(OUT_DIR, { recursive: true });
   const results = [];
   for (const nb of NEIGHBORHOOD_BOXES) {
-    results.push(await bakeNeighborhood(nb));
+    try {
+      results.push(await bakeNeighborhood(nb));
+    } catch (err) {
+      console.warn(`Building bake failed for ${nb.name}, preserving existing ${nb.outFile}:`, err.message);
+      results.push({ name: nb.name, outFile: nb.outFile, error: err.message });
+    }
   }
+  const treesResult = await bakeTrees();
   console.log('\n=== BAKE SUMMARY ===');
-  console.log(JSON.stringify(results, null, 2));
+  console.log(JSON.stringify({ neighborhoods: results, trees: treesResult }, null, 2));
 }
 
 main().catch((err) => {

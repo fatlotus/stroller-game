@@ -18,10 +18,15 @@ export interface MultiplayerCallbacks {
     hotspot: HotspotState,
     leaderboard: LeaderboardEntry[],
     feed: FeedEvent[],
+    hotspots?: Record<NeighborhoodId, HotspotState>,
   ) => void;
   onSnapshot: (players: RemotePlayer[]) => void;
   onEvent: (event: FeedEvent) => void;
-  onHotspot: (hotspot: HotspotState, venueName: string) => void;
+  onHotspot: (
+    hotspot: HotspotState,
+    venueName: string,
+    hotspots?: Record<NeighborhoodId, HotspotState>,
+  ) => void;
   onLeaderboard: (leaderboard: LeaderboardEntry[]) => void;
   onPlaydateBonus: (partnerName: string, venueId: string, bonus: number) => void;
 }
@@ -105,6 +110,7 @@ export class MultiplayerClient {
               msg.hotspot,
               msg.leaderboard,
               msg.feed,
+              msg.hotspots,
             );
             break;
           case 'snapshot':
@@ -114,7 +120,7 @@ export class MultiplayerClient {
             this.callbacks.onEvent(msg.event);
             break;
           case 'hotspot':
-            this.callbacks.onHotspot(msg.hotspot, msg.venueName);
+            this.callbacks.onHotspot(msg.hotspot, msg.venueName, msg.hotspots);
             break;
           case 'leaderboard':
             this.callbacks.onLeaderboard(msg.leaderboard);

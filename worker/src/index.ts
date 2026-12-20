@@ -112,6 +112,7 @@ interface RawNycFeature {
     bin?: string | null;
     name?: string | null;
     height_roof?: string | number | null;
+    ground_elevation?: string | number | null;
     construction_year?: string | number | null;
   };
   geometry?: {
@@ -137,7 +138,10 @@ async function fetchNycBuildings(
 
   const where = `within_box(the_geom, ${maxLat.toFixed(5)}, ${minLng.toFixed(5)}, ${minLat.toFixed(5)}, ${maxLng.toFixed(5)})`;
   const upstreamUrl = new URL('https://data.cityofnewyork.us/resource/5zhs-2jue.geojson');
-  upstreamUrl.searchParams.set('$select', 'the_geom,height_roof,construction_year,name,bin');
+  upstreamUrl.searchParams.set(
+    '$select',
+    'the_geom,height_roof,ground_elevation,construction_year,name,bin',
+  );
   upstreamUrl.searchParams.set('$limit', '1000');
   upstreamUrl.searchParams.set('$where', where);
 
@@ -161,6 +165,10 @@ async function fetchNycBuildings(
     const height = Number.isFinite(rawFeet) && rawFeet > 0
       ? Math.max(4, Math.min(180, +(rawFeet * 0.3048).toFixed(2)))
       : 12;
+    const rawElev = Number(props.ground_elevation);
+    const groundElev = Number.isFinite(rawElev) && rawElev > 0
+      ? Math.max(0, Math.min(80, +(rawElev * 0.3048).toFixed(2)))
+      : undefined;
     const rawYear = parseInt(String(props.construction_year ?? ''), 10);
     const year = Number.isFinite(rawYear) && rawYear > 1700 ? rawYear : 0;
     const baseId = props.bin ? String(props.bin) : `b-${key}-${i}`;
@@ -188,6 +196,7 @@ async function fetchNycBuildings(
       buildings.push({
         id,
         height,
+        ...(groundElev !== undefined ? { groundElev } : {}),
         year,
         floors,
         style,
