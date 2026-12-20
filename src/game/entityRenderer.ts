@@ -1,6 +1,4 @@
 import {
-  METERS_PER_DEG_LAT,
-  METERS_PER_DEG_LNG,
   VENUES,
   VENUE_CATEGORY_META,
   distanceMeters,
@@ -8,6 +6,7 @@ import {
 import type { GearId, RemotePlayer, Venue } from '../../shared/types';
 import type { BrooklynMap } from '../map/brooklynMap';
 import { lngLatToLocal, type BuildingStore } from './buildingStore';
+import { projectToRadar } from './radarMath';
 
 export interface AmbientNpc {
   id: number;
@@ -48,6 +47,10 @@ export class EntityRenderer {
   private time = 0;
   private lastRadarRenderAt = 0;
   private radarInitialized = false;
+  private readonly venueLocals = VENUES.map((venue) => ({
+    venue,
+    pos: lngLatToLocal(venue.lng, venue.lat),
+  }));
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -265,13 +268,18 @@ export class EntityRenderer {
     const cx = rw / 2;
     const cy = rh / 2;
     const metersPerPixel = 2.6; // tighter tactical street-level radar scale!
+    const buildingQueryRadius = Math.ceil(Math.hypot(cx, cy) * metersPerPixel) + 20;
 
     rCtx.clearRect(0, 0, rw, rh);
     rCtx.fillStyle = '#181614';
     rCtx.fillRect(0, 0, rw, rh);
 
     const playerLocal = lngLatToLocal(local.lng, local.lat);
-    const nearbyBuildings = buildingStore.getNearbyBuildings(local.lng, local.lat, 260);
+    const nearbyBuildings = buildingStore.getNearbyBuildings(
+      local.lng,
+      local.lat,
+      buildingQueryRadius,
+    );
 
     rCtx.save();
     rCtx.translate(cx, cy);
@@ -298,44 +306,112 @@ export class EntityRenderer {
       rCtx.stroke();
     }
 
-    // Venues
-    for (const v of VENUES) {
-      const dx = ((v.lng - local.lng) * METERS_PER_DEG_LNG) / metersPerPixel;
-      const dy = (-(v.lat - local.lat) * METERS_PER_DEG_LAT) / metersPerPixel;
-      const clampedX = Math.max(-cx + 10, Math.min(cx - 10, dx));
-      const clampedY = Math.max(-cy + 10, Math.min(cy - 10, dy));
-      const isHotSpot = hotSpotIds.has(v.id);
-      const meta = VENUE_CATEGORY_META[v.category];
+    rCtx.restore();
+
+    // Project venues and remote players in unrotated radar screen space so dots
+    // cull and edge-clamp to the true visible radar viewport regardless of bearing.
+    const edgeX = cx - 8;
+    const edgeY = cy - 8;
+    const pulse = (Math.sin(this.time * 6) + 1) * 0.5;
+    let offRadarHotSpot: { x: number; y: number; angle: number } | null = null;
+
+    for (const { venue, pos } of this.venueLocals) {
+      const proj = projectToRadar(
+        pos.x - playerLocal.x,
+        pos.z - playerLocal.z,
+        bearingRad,
+        metersPerPixel,
+        edgeX,
+        edgeY,
+      );
+
+      if (proj.offRadar) {
+        if (venue.id === local.hotSpotVenueId) {
+          offRadarHotSpot = {
+            x: cx + proj.clampedX,
+            y: cy + proj.clampedY,
+            angle: Math.atan2(proj.sy, proj.sx),
+          };
+        }
+        continue;
+      }
+
+      const sx = cx + proj.sx;
+      const sy = cy + proj.sy;
+      const isHotSpot = hotSpotIds.has(venue.id);
+      const isNearest = venue.id === local.nearestVenueId;
+      const meta = VENUE_CATEGORY_META[venue.category];
 
       if (isHotSpot) {
-        const pulse = (Math.sin(this.time * 6) + 1) * 0.5;
         rCtx.fillStyle = `rgba(229, 169, 60, ${0.3 + pulse * 0.4})`;
         rCtx.beginPath();
-        rCtx.arc(clampedX, clampedY, 7 + pulse * 3, 0, Math.PI * 2);
+        rCtx.arc(sx, sy, 7 + pulse * 3, 0, Math.PI * 2);
         rCtx.fill();
       }
 
       rCtx.fillStyle = isHotSpot ? '#f3c969' : meta.color;
+      rCtx.strokeStyle = isHotSpot ? '#14110f' : '#0f0d0c';
+      rCtx.lineWidth = 1;
       rCtx.beginPath();
-      rCtx.arc(clampedX, clampedY, isHotSpot ? 4.5 : 3.2, 0, Math.PI * 2);
+      rCtx.arc(sx, sy, isHotSpot ? 4.5 : 3.4, 0, Math.PI * 2);
       rCtx.fill();
+      rCtx.stroke();
+
+      if (isNearest) {
+        rCtx.strokeStyle = '#f6f0e4';
+        rCtx.lineWidth = 1.25;
+        rCtx.beginPath();
+        rCtx.arc(sx, sy, 6, 0, Math.PI * 2);
+        rCtx.stroke();
+      }
     }
 
     // Remote multiplayer parents (cyan blips)
     for (const rp of remotes) {
-      const dx = ((rp.lng - local.lng) * METERS_PER_DEG_LNG) / metersPerPixel;
-      const dy = (-(rp.lat - local.lat) * METERS_PER_DEG_LAT) / metersPerPixel;
-      if (Math.abs(dx) > cx - 6 || Math.abs(dy) > cy - 6) continue;
+      const rpLocal = lngLatToLocal(rp.lng, rp.lat);
+      const proj = projectToRadar(
+        rpLocal.x - playerLocal.x,
+        rpLocal.z - playerLocal.z,
+        bearingRad,
+        metersPerPixel,
+        cx - 6,
+        cy - 6,
+      );
+      if (proj.offRadar) continue;
+
+      const sx = cx + proj.sx;
+      const sy = cy + proj.sy;
       rCtx.fillStyle = '#68b5e8';
       rCtx.beginPath();
-      rCtx.arc(dx, dy, 4, 0, Math.PI * 2);
+      rCtx.arc(sx, sy, 4, 0, Math.PI * 2);
       rCtx.fill();
       rCtx.strokeStyle = '#0f0d0c';
       rCtx.lineWidth = 1;
       rCtx.stroke();
     }
 
-    rCtx.restore();
+    // Active neighborhood 2x Hot Spot edge chevron when off-radar
+    if (offRadarHotSpot) {
+      rCtx.save();
+      rCtx.translate(offRadarHotSpot.x, offRadarHotSpot.y);
+      rCtx.rotate(offRadarHotSpot.angle);
+      rCtx.fillStyle = `rgba(229, 169, 60, ${0.28 + pulse * 0.35})`;
+      rCtx.beginPath();
+      rCtx.arc(0, 0, 7 + pulse * 2.5, 0, Math.PI * 2);
+      rCtx.fill();
+      rCtx.fillStyle = '#f3c969';
+      rCtx.strokeStyle = '#14110f';
+      rCtx.lineWidth = 1.2;
+      rCtx.beginPath();
+      rCtx.moveTo(6, 0);
+      rCtx.lineTo(-4, -4.5);
+      rCtx.lineTo(-2, 0);
+      rCtx.lineTo(-4, 4.5);
+      rCtx.closePath();
+      rCtx.fill();
+      rCtx.stroke();
+      rCtx.restore();
+    }
 
     // Local player directional GTA arrow at center
     rCtx.save();
