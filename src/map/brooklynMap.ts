@@ -569,6 +569,8 @@ export class BrooklynMap {
   public lookAngle: LookAngle = 'forward';
   public groundMode: GroundMode = 'stylized';
   private flying = false;
+  private activeFlyEndHandler: (() => void) | null = null;
+  private pendingOnArrive: (() => void) | null = null;
   private currentBearing = -20;
   private currentPitch = LOOK_ANGLE_TARGETS.forward.pitch;
   private currentZoom = LOOK_ANGLE_TARGETS.forward.zoom;
@@ -616,12 +618,6 @@ export class BrooklynMap {
       this.applyGroundModeVisibility();
       if (this.layer3D && !this.map.getLayer(this.layer3D.id)) {
         this.map.addLayer(this.layer3D);
-      }
-    });
-
-    this.map.on('moveend', () => {
-      if (this.flying) {
-        this.flying = false;
       }
     });
   }
@@ -791,16 +787,25 @@ export class BrooklynMap {
     targetLng?: number,
     targetLat?: number,
     onArrive?: () => void,
+    bearingDeg?: number,
   ): void {
     const hood = NEIGHBORHOOD_BY_ID[id];
     const angleTarget = LOOK_ANGLE_TARGETS[this.lookAngle];
+    const bearing = bearingDeg ?? hood.bearing;
+
+    if (this.activeFlyEndHandler) {
+      this.map.off('moveend', this.activeFlyEndHandler);
+      this.activeFlyEndHandler = null;
+    }
+    this.map.stop();
+
     this.flying = true;
     this.lastJumpLng = NaN;
     this.lastJumpLat = NaN;
     this.lastJumpBearing = NaN;
     this.lastJumpPitch = NaN;
     this.lastJumpZoom = NaN;
-    this.currentBearing = hood.bearing;
+    this.currentBearing = bearing;
     this.cameraPullback = 0;
 
     const targetZoom =
@@ -822,22 +827,40 @@ export class BrooklynMap {
       this.currentLookAheadM = angleTarget.lookAheadM;
     }
 
+    this.pendingOnArrive = onArrive ?? null;
     const handleEnd = () => {
+      if (this.activeFlyEndHandler !== handleEnd) return;
+      this.activeFlyEndHandler = null;
       this.flying = false;
       this.map.off('moveend', handleEnd);
-      onArrive?.();
+      const cb = this.pendingOnArrive;
+      this.pendingOnArrive = null;
+      cb?.();
     };
+    this.activeFlyEndHandler = handleEnd;
     this.map.on('moveend', handleEnd);
 
     this.map.flyTo({
       center: [targetLng ?? hood.lng, targetLat ?? hood.lat],
       zoom: targetZoom,
       pitch: targetPitch,
-      bearing: hood.bearing,
+      bearing,
       speed: 1.5,
       curve: 1.4,
       essential: true,
     });
+  }
+
+  public retargetFly(
+    id: NeighborhoodId,
+    targetLng: number,
+    targetLat: number,
+    bearingDeg?: number,
+  ): void {
+    if (!this.flying) return;
+    const savedArrive = this.pendingOnArrive ?? undefined;
+    this.pendingOnArrive = null;
+    this.flyToNeighborhood(id, targetLng, targetLat, savedArrive, bearingDeg);
   }
 
   private applyGroundModeVisibility(): void {

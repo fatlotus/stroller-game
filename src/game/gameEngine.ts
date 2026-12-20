@@ -115,6 +115,7 @@ export class GameEngine {
   private running = false;
   private idleRegroundCount = 0;
   private lastIdleRegroundAt = 0;
+  private pendingTeleportAnchor: { lng: number; lat: number; setAt: number } | null = null;
 
   // Player state
   public playerName = 'Brooklyn_Parent';
@@ -216,10 +217,37 @@ export class GameEngine {
 
     this.buildingStore = new BuildingStore((tileKey, buildings) => {
       this.layer3D.buildTile(tileKey, buildings);
-      // Push player gently onto sidewalk if newly loaded footprint overlaps spawn point
-      const safe = this.buildingStore.findSafeStreetPoint(this.lng, this.lat, this.getGearRadius());
-      this.lng = safe.lng;
-      this.lat = safe.lat;
+      const radius = this.getGearRadius();
+      if (
+        this.pendingTeleportAnchor !== null &&
+        performance.now() - this.pendingTeleportAnchor.setAt < 10_000
+      ) {
+        if (this.buildingStore.getClearanceMeters(this.lng, this.lat, radius + 1.5) < radius + 1.0) {
+          const spawn = this.buildingStore.findOpenStreetSpawn(
+            this.pendingTeleportAnchor.lng,
+            this.pendingTeleportAnchor.lat,
+            radius,
+          );
+          this.lng = spawn.lng;
+          this.lat = spawn.lat;
+          if (spawn.heading !== null) {
+            this.heading = spawn.heading;
+          }
+          if (this.map.isFlying()) {
+            this.map.retargetFly(
+              this.neighborhood,
+              this.lng,
+              this.lat,
+              (this.heading * 180) / Math.PI,
+            );
+          }
+        }
+      } else {
+        // Push player gently onto sidewalk if newly loaded footprint overlaps current position
+        const safe = this.buildingStore.findSafeStreetPoint(this.lng, this.lat, radius);
+        this.lng = safe.lng;
+        this.lat = safe.lat;
+      }
     });
     this.elevationField.setFallbackLookup((lng, lat) =>
       this.buildingStore.getFallbackGroundElev(lng, lat),
@@ -403,18 +431,9 @@ export class GameEngine {
 
     const hood = NEIGHBORHOOD_BY_ID[neighborhood];
     const nearVenue = VENUES.find((v) => v.neighborhood === neighborhood);
-    const startLng = nearVenue ? nearVenue.lng - 0.00028 : hood.lng;
-    const startLat = nearVenue ? nearVenue.lat - 0.00018 : hood.lat;
-    const safe = this.buildingStore.findSafeStreetPoint(startLng, startLat, this.getGearRadius());
-    this.lng = safe.lng;
-    this.lat = safe.lat;
-    this.heading = (hood.bearing * Math.PI) / 180;
-    this.speed = 0;
-
-    this.buildingStore.loadStaticZone(neighborhood);
-    this.buildingStore.ensureLoadedAround(this.lng, this.lat);
-    this.map.flyToNeighborhood(neighborhood, this.lng, this.lat);
-    this.spawnNpcsAround(this.lng, this.lat);
+    const anchorLng = nearVenue ? nearVenue.lng : hood.lng;
+    const anchorLat = nearVenue ? nearVenue.lat : hood.lat;
+    this.teleportToStreetNear(neighborhood, anchorLng, anchorLat);
 
     this.running = true;
     (window as unknown as { __gtsPerf?: () => unknown }).__gtsPerf = () => ({
@@ -455,24 +474,49 @@ export class GameEngine {
     this.mp.sendActionEvent('social', `${this.playerName} upgraded to the ${gear.name}`);
   }
 
-  public flyToNeighborhood(id: NeighborhoodId): void {
-    this.sound.unlock();
-    this.sound.tick();
-    this.neighborhood = id;
-    const hood = NEIGHBORHOOD_BY_ID[id];
-    const nearVenue = VENUES.find((v) => v.neighborhood === id);
-    const rawLng = nearVenue ? nearVenue.lng - 0.00026 : hood.lng;
-    const rawLat = nearVenue ? nearVenue.lat - 0.00018 : hood.lat;
-    const safe = this.buildingStore.findSafeStreetPoint(rawLng, rawLat, this.getGearRadius());
-    this.lng = safe.lng;
-    this.lat = safe.lat;
+  private teleportToStreetNear(
+    neighborhood: NeighborhoodId,
+    anchorLng: number,
+    anchorLat: number,
+    onArrive?: () => void,
+  ): void {
+    this.neighborhood = neighborhood;
+    const hood = NEIGHBORHOOD_BY_ID[neighborhood];
+    const spawn = this.buildingStore.findOpenStreetSpawn(
+      anchorLng,
+      anchorLat,
+      this.getGearRadius(),
+    );
+    this.lng = spawn.lng;
+    this.lat = spawn.lat;
     this.speed = 0;
-    this.heading = (hood.bearing * Math.PI) / 180;
-    this.buildingStore.loadStaticZone(id);
+    this.heading = spawn.heading ?? (hood.bearing * Math.PI) / 180;
+    this.pendingTeleportAnchor = {
+      lng: anchorLng,
+      lat: anchorLat,
+      setAt: performance.now(),
+    };
+    this.buildingStore.loadStaticZone(neighborhood);
     this.buildingStore.ensureLoadedAround(this.lng, this.lat);
     this.idleRegroundCount = 0;
     this.spawnNpcsAround(this.lng, this.lat);
-    this.map.flyToNeighborhood(id, this.lng, this.lat, () => {
+    this.map.flyToNeighborhood(
+      neighborhood,
+      this.lng,
+      this.lat,
+      onArrive,
+      (this.heading * 180) / Math.PI,
+    );
+  }
+
+  public flyToNeighborhood(id: NeighborhoodId): void {
+    this.sound.unlock();
+    this.sound.tick();
+    const hood = NEIGHBORHOOD_BY_ID[id];
+    const nearVenue = VENUES.find((v) => v.neighborhood === id);
+    const anchorLng = nearVenue ? nearVenue.lng : hood.lng;
+    const anchorLat = nearVenue ? nearVenue.lat : hood.lat;
+    this.teleportToStreetNear(id, anchorLng, anchorLat, () => {
       this.ui.onToast(`Arrived in ${hood.name}`, 'neutral');
     });
   }
@@ -481,18 +525,7 @@ export class GameEngine {
     const venue = VENUE_BY_ID[this.getActiveHotSpot().venueId];
     if (!venue) return;
     this.sound.tick();
-    this.neighborhood = venue.neighborhood;
-    const rawLng = venue.lng - 0.00025;
-    const rawLat = venue.lat - 0.00015;
-    const safe = this.buildingStore.findSafeStreetPoint(rawLng, rawLat, this.getGearRadius());
-    this.lng = safe.lng;
-    this.lat = safe.lat;
-    this.speed = 0;
-    this.buildingStore.loadStaticZone(venue.neighborhood);
-    this.buildingStore.ensureLoadedAround(this.lng, this.lat);
-    this.idleRegroundCount = 0;
-    this.spawnNpcsAround(this.lng, this.lat);
-    this.map.flyToNeighborhood(venue.neighborhood, this.lng, this.lat, () => {
+    this.teleportToStreetNear(venue.neighborhood, venue.lng, venue.lat, () => {
       this.ui.onToast(`Heading to Hot Spot: ${venue.name}!`, 'gold');
     });
   }
@@ -839,10 +872,22 @@ export class GameEngine {
     this.speed = 0;
 
     const hood = NEIGHBORHOOD_BY_ID[this.neighborhood];
-    const safe = this.buildingStore.findSafeStreetPoint(hood.lng, hood.lat, this.getGearRadius());
-    this.lng = safe.lng;
-    this.lat = safe.lat;
-    this.map.flyToNeighborhood(this.neighborhood, this.lng, this.lat);
+    const spawn = this.buildingStore.findOpenStreetSpawn(hood.lng, hood.lat, this.getGearRadius());
+    this.lng = spawn.lng;
+    this.lat = spawn.lat;
+    this.heading = spawn.heading ?? (hood.bearing * Math.PI) / 180;
+    this.pendingTeleportAnchor = {
+      lng: hood.lng,
+      lat: hood.lat,
+      setAt: performance.now(),
+    };
+    this.map.flyToNeighborhood(
+      this.neighborhood,
+      this.lng,
+      this.lat,
+      undefined,
+      (this.heading * 180) / Math.PI,
+    );
     this.submitScoreSnapshot();
   }
 
@@ -1048,6 +1093,10 @@ export class GameEngine {
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchDirs.has('left');
     const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchDirs.has('right');
     const shift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchDirs.has('boost');
+
+    if (up || down || left || right) {
+      this.pendingTeleportAnchor = null;
+    }
 
     const boosting = shift && this.energy > 3 && up;
     if (boosting) {

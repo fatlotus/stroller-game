@@ -73,6 +73,11 @@ export interface CollisionResult {
 const TILE_DEG = 0.0036;
 const MAX_CONCURRENT = 2;
 
+const CORRIDOR_AXES: ReadonlyArray<readonly [number, number]> = Array.from({ length: 8 }, (_, i) => {
+  const a = (i * Math.PI) / 8;
+  return [Math.cos(a), Math.sin(a)] as const;
+});
+
 function signedArea(pts: Point2D[]): number {
   let sum = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -494,13 +499,256 @@ export class BuildingStore {
     return inside;
   }
 
+  private getClearanceLocal(px: number, pz: number, maxCheckMeters: number): number {
+    let bestSq = maxCheckMeters * maxCheckMeters;
+    let inside = false;
+
+    this.forEachBuildingInBounds(
+      px - maxCheckMeters,
+      px + maxCheckMeters,
+      pz - maxCheckMeters,
+      pz + maxCheckMeters,
+      (b) => {
+        if (
+          px + maxCheckMeters < b.minX ||
+          px - maxCheckMeters > b.maxX ||
+          pz + maxCheckMeters < b.minZ ||
+          pz - maxCheckMeters > b.maxZ
+        ) {
+          return;
+        }
+        if (
+          px >= b.minX &&
+          px <= b.maxX &&
+          pz >= b.minZ &&
+          pz <= b.maxZ &&
+          pointInPolygon(px, pz, b.outerMeters)
+        ) {
+          inside = true;
+          return true;
+        }
+        const dxB = px < b.minX ? b.minX - px : px > b.maxX ? px - b.maxX : 0;
+        const dzB = pz < b.minZ ? b.minZ - pz : pz > b.maxZ ? pz - b.maxZ : 0;
+        if (dxB * dxB + dzB * dzB >= bestSq) return;
+
+        const poly = b.outerMeters;
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i];
+          const c = poly[(i + 1) % poly.length];
+          const cp = closestPointOnSegment(px, pz, a.x, a.z, c.x, c.z);
+          if (cp.distSq < bestSq) bestSq = cp.distSq;
+        }
+      },
+    );
+
+    return inside ? -1 : Math.sqrt(bestSq);
+  }
+
+  private hasBuildingsNearLocal(px: number, pz: number, radiusMeters: number): boolean {
+    let found = false;
+    this.forEachBuildingInBounds(
+      px - radiusMeters,
+      px + radiusMeters,
+      pz - radiusMeters,
+      pz + radiusMeters,
+      (b) => {
+        if (
+          b.maxX < px - radiusMeters ||
+          b.minX > px + radiusMeters ||
+          b.maxZ < pz - radiusMeters ||
+          b.minZ > pz + radiusMeters
+        ) {
+          return;
+        }
+        found = true;
+        return true;
+      },
+    );
+    return found;
+  }
+
+  private sweptReachLocal(
+    px: number,
+    pz: number,
+    dx: number,
+    dz: number,
+    minClearance: number,
+    maxDist = 64,
+    step = 4,
+  ): number {
+    let dist = 0;
+    for (let t = step; t <= maxDist; t += step) {
+      if (this.getClearanceLocal(px + dx * t, pz + dz * t, minClearance + 0.05) < minClearance) {
+        break;
+      }
+      dist = t;
+    }
+    return dist;
+  }
+
+  private measureSweptCorridor(
+    px: number,
+    pz: number,
+    radiusMeters: number,
+  ): {
+    bestSpan: number;
+    bestSingle: number;
+    bestAxisDx: number;
+    bestAxisDz: number;
+    bestFwdReach: number;
+    bestBackReach: number;
+  } {
+    const minClr = Math.max(radiusMeters, 1.8);
+    let bestSpan = 0;
+    let bestSingle = 0;
+    let bestAxisDx = 0;
+    let bestAxisDz = -1;
+    let bestFwdReach = 0;
+    let bestBackReach = 0;
+
+    for (const [dx, dz] of CORRIDOR_AXES) {
+      const f = this.sweptReachLocal(px, pz, dx, dz, minClr, 64, 4);
+      const b = this.sweptReachLocal(px, pz, -dx, -dz, minClr, 64, 4);
+      const span = f + b;
+      const single = Math.max(f, b);
+      if (single > bestSingle) bestSingle = single;
+      if (
+        span > bestSpan ||
+        (span === bestSpan && single > Math.max(bestFwdReach, bestBackReach))
+      ) {
+        bestSpan = span;
+        bestAxisDx = dx;
+        bestAxisDz = dz;
+        bestFwdReach = f;
+        bestBackReach = b;
+      }
+    }
+
+    return {
+      bestSpan,
+      bestSingle,
+      bestAxisDx,
+      bestAxisDz,
+      bestFwdReach,
+      bestBackReach,
+    };
+  }
+
+  public getClearanceMeters(lng: number, lat: number, maxCheckMeters = 20): number {
+    const { x, z } = lngLatToLocal(lng, lat);
+    return this.getClearanceLocal(x, z, maxCheckMeters);
+  }
+
   public findSafeStreetPoint(
     lng: number,
     lat: number,
     radiusMeters = 2.4,
   ): { lng: number; lat: number } {
+    const { x: x0, z: z0 } = lngLatToLocal(lng, lat);
+    if (this.getClearanceLocal(x0, z0, radiusMeters + 0.05) >= radiusMeters) {
+      return { lng, lat };
+    }
+
     const res = this.resolveCollision(lng, lat, radiusMeters);
+    const { x: rx, z: rz } = lngLatToLocal(res.lng, res.lat);
+    if (this.getClearanceLocal(rx, rz, radiusMeters + 0.05) >= radiusMeters) {
+      return { lng: res.lng, lat: res.lat };
+    }
+
+    // Fallback spiral ring search to escape party-wall ping-pong and dense blocks
+    const desiredClr = radiusMeters + 3.0;
+    const minClr = radiusMeters + 0.35;
+    const rings = [4, 8, 12, 16, 22, 28, 36, 46, 60, 75, 90];
+    let best: { px: number; pz: number; dist: number; score: number } | null = null;
+
+    for (const ringR of rings) {
+      const steps = ringR <= 16 ? 16 : 24;
+      for (let i = 0; i < steps; i++) {
+        const ang = (i / steps) * Math.PI * 2;
+        const cx = x0 + Math.cos(ang) * ringR;
+        const cz = z0 + Math.sin(ang) * ringR;
+        const clr = this.getClearanceLocal(cx, cz, desiredClr);
+        if (clr < minClr) continue;
+        const score = Math.min(clr, desiredClr) * 10 - ringR * 2.5;
+        if (!best || score > best.score) {
+          best = { px: cx, pz: cz, dist: ringR, score };
+        }
+      }
+      if (best && ringR >= best.dist + 4) break;
+    }
+
+    if (best) {
+      return localToLngLat(best.px, best.pz);
+    }
     return { lng: res.lng, lat: res.lat };
+  }
+
+  public findOpenStreetSpawn(
+    lng: number,
+    lat: number,
+    radiusMeters = 2.4,
+  ): { lng: number; lat: number; heading: number | null } {
+    const { x: x0, z: z0 } = lngLatToLocal(lng, lat);
+    if (!this.hasBuildingsNearLocal(x0, z0, 90)) {
+      return { lng, lat, heading: null };
+    }
+
+    const desiredClr = Math.max(radiusMeters + 4.0, 6.0);
+    const minClr = radiusMeters + 0.4;
+    const rings = [0, 6, 10, 14, 18, 22, 27, 33, 40, 48, 58, 70, 85];
+    let best: {
+      px: number;
+      pz: number;
+      dist: number;
+      score: number;
+      heading: number;
+      isStreet: boolean;
+    } | null = null;
+
+    for (const ringR of rings) {
+      const steps = ringR === 0 ? 1 : ringR <= 14 ? 16 : 24;
+      for (let i = 0; i < steps; i++) {
+        const ang = (i / steps) * Math.PI * 2;
+        const cx = x0 + Math.cos(ang) * ringR;
+        const cz = z0 + Math.sin(ang) * ringR;
+        const clr = this.getClearanceLocal(cx, cz, desiredClr);
+        if (clr < minClr) continue;
+
+        const corr = this.measureSweptCorridor(cx, cz, radiusMeters);
+        const isStreet =
+          (corr.bestSingle >= 52 || corr.bestSpan >= 84) &&
+          clr >= Math.min(desiredClr, radiusMeters + 2.0);
+        const score =
+          (isStreet ? 2000 : 0) +
+          Math.min(corr.bestSingle, 64) * 5.0 +
+          Math.min(corr.bestSpan, 128) * 2.0 +
+          Math.min(clr, desiredClr) * 20.0 -
+          Math.abs(ringR - 10) * 4.5;
+
+        if (!best || score > best.score) {
+          let sign = corr.bestFwdReach >= corr.bestBackReach ? 1 : -1;
+          if (ringR >= 4 && corr.bestFwdReach >= 24 && corr.bestBackReach >= 24) {
+            const dot = (x0 - cx) * corr.bestAxisDx + (z0 - cz) * corr.bestAxisDz;
+            if (Math.abs(dot) > 1e-4) {
+              sign = dot > 0 ? 1 : -1;
+            }
+          }
+          const dirX = corr.bestAxisDx * sign;
+          const dirZ = corr.bestAxisDz * sign;
+          const heading = Math.atan2(dirX, -dirZ);
+          best = { px: cx, pz: cz, dist: ringR, score, heading, isStreet };
+        }
+      }
+      if (best && best.isStreet && ringR >= Math.max(14, best.dist + 4)) break;
+    }
+
+    if (best) {
+      const ll = localToLngLat(best.px, best.pz);
+      return { lng: ll.lng, lat: ll.lat, heading: best.heading };
+    }
+
+    const safe = this.findSafeStreetPoint(lng, lat, radiusMeters);
+    return { lng: safe.lng, lat: safe.lat, heading: null };
   }
 
   public getNearbyBuildings(
