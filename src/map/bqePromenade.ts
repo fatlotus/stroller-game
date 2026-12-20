@@ -98,6 +98,8 @@ function makeMesh(acc: GeomAccum, mat: THREE.Material, name: string): THREE.Mesh
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = name;
   mesh.frustumCulled = false;
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   return mesh;
 }
 
@@ -967,15 +969,13 @@ export function createBqePromenade(): BqePromenadeHandle {
   buildElevatedViaduct(matteAcc, steelAcc, lampAcc, dumboPath, 13.5, 20.0, 32, '#4c5b55', 0.48);
   buildElevatedViaduct(matteAcc, steelAcc, lampAcc, williamsburgPath, 12.5, 21.0, 30, '#44534c', 0.52);
 
-  const matteMat = new THREE.MeshStandardMaterial({
+  const matteMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
-    roughness: 0.88,
-    metalness: 0.05,
   });
-  const steelMat = new THREE.MeshStandardMaterial({
+  const steelMat = new THREE.MeshPhongMaterial({
     vertexColors: true,
-    roughness: 0.48,
-    metalness: 0.62,
+    specular: '#6d7782',
+    shininess: 32,
   });
   const lampMat = new THREE.MeshBasicMaterial({
     vertexColors: true,
@@ -1038,9 +1038,9 @@ export function createBqePromenade(): BqePromenadeHandle {
 
   const count = vehicles.length;
   const chassisGeo = new THREE.BoxGeometry(1, 1, 1);
-  const chassisMat = new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.35 });
+  const chassisMat = new THREE.MeshPhongMaterial({ specular: '#555555', shininess: 28 });
   const topGeo = new THREE.BoxGeometry(1, 1, 1);
-  const topMat = new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.25 });
+  const topMat = new THREE.MeshPhongMaterial({ specular: '#666666', shininess: 34 });
   const headGeo = new THREE.BoxGeometry(0.32, 0.16, 0.12);
   const headMat = new THREE.MeshBasicMaterial({ color: '#fff6d6' });
   const tailGeo = new THREE.BoxGeometry(0.34, 0.16, 0.12);

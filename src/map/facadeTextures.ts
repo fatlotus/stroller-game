@@ -27,25 +27,14 @@ uniform float uCutawayOn;
 varying vec3 vCutWorldPos;
 
 float gtsBayer4x4(vec2 fragCoord) {
-  float x = mod(floor(fragCoord.x), 4.0);
-  float y = mod(floor(fragCoord.y), 4.0);
-  float idx = y * 4.0 + x;
-  if (idx < 0.5) return 0.0 / 16.0;
-  if (idx < 1.5) return 8.0 / 16.0;
-  if (idx < 2.5) return 2.0 / 16.0;
-  if (idx < 3.5) return 10.0 / 16.0;
-  if (idx < 4.5) return 12.0 / 16.0;
-  if (idx < 5.5) return 4.0 / 16.0;
-  if (idx < 6.5) return 14.0 / 16.0;
-  if (idx < 7.5) return 6.0 / 16.0;
-  if (idx < 8.5) return 3.0 / 16.0;
-  if (idx < 9.5) return 11.0 / 16.0;
-  if (idx < 10.5) return 1.0 / 16.0;
-  if (idx < 11.5) return 9.0 / 16.0;
-  if (idx < 12.5) return 15.0 / 16.0;
-  if (idx < 13.5) return 7.0 / 16.0;
-  if (idx < 14.5) return 13.0 / 16.0;
-  return 5.0 / 16.0;
+  vec2 p = mod(floor(fragCoord), 4.0);
+  float m0 = mod(p.x, 2.0) * 2.0 + mod(p.y, 2.0);
+  float x1 = floor(p.x * 0.5);
+  float y1 = floor(p.y * 0.5);
+  float m1 = x1 * 2.0 + y1;
+  float b0 = (m0 == 0.0) ? 0.0 : (m0 == 1.0) ? 3.0 : (m0 == 2.0) ? 2.0 : 1.0;
+  float b1 = (m1 == 0.0) ? 0.0 : (m1 == 1.0) ? 3.0 : (m1 == 2.0) ? 2.0 : 1.0;
+  return (b0 * 4.0 + b1) * (1.0 / 16.0);
 }
 `;
 

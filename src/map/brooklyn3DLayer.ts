@@ -72,6 +72,7 @@ interface GeomAccum {
   uv: number[];
   col: number[];
   layer: number[];
+  idx: number[];
 }
 
 type ExtendedStoredBuilding = StoredBuilding & {
@@ -93,12 +94,19 @@ interface TreeEntry {
   colorIdx: number;
 }
 
+interface TreeElevSample {
+  lng: number;
+  lat: number;
+  buildY: number;
+}
+
 interface TreeChunk {
   key: string;
   group: THREE.Group;
   trunkInst: THREE.InstancedMesh;
   canopyInst: THREE.InstancedMesh;
   trees: TreeEntry[];
+  elevSamples: TreeElevSample[];
   bounds: THREE.Box3;
   centerX: number;
   centerZ: number;
@@ -134,7 +142,7 @@ function boxDistSqXZ(px: number, pz: number, box: THREE.Box3): number {
 }
 
 function makeAccum(): GeomAccum {
-  return { pos: [], norm: [], uv: [], col: [], layer: [] };
+  return { pos: [], norm: [], uv: [], col: [], layer: [], idx: [] };
 }
 
 function pushTri(
@@ -152,16 +160,17 @@ function pushTri(
   const crossX = uy * vz - uz * vy;
   const crossY = uz * vx - ux * vz;
   const crossZ = ux * vy - uy * vx;
-  if (crossX * nx + crossY * ny + crossZ * nz < 0) {
-    acc.pos.push(ax, ay, az, cx, cy, cz, bx, by, bz);
-    acc.uv.push(au, av, cu, cv, bu, bv);
-  } else {
-    acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-    acc.uv.push(au, av, bu, bv, cu, cv);
-  }
+  const base = acc.pos.length / 3;
+  acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  acc.uv.push(au, av, bu, bv, cu, cv);
   acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
   acc.col.push(r, g, b, r, g, b, r, g, b);
   acc.layer.push(layer, layer, layer);
+  if (crossX * nx + crossY * ny + crossZ * nz < 0) {
+    acc.idx.push(base, base + 2, base + 1);
+  } else {
+    acc.idx.push(base, base + 1, base + 2);
+  }
 }
 
 function pushQuad(
@@ -174,8 +183,22 @@ function pushQuad(
   r: number, g: number, b: number,
   layer: number,
 ): void {
-  pushTri(acc, x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, nx, ny, nz, r, g, b, layer);
-  pushTri(acc, x0, y0, z0, u0, v0, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3, nx, ny, nz, r, g, b, layer);
+  const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+  const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+  const crossX = uy * vz - uz * vy;
+  const crossY = uz * vx - ux * vz;
+  const crossZ = ux * vy - uy * vx;
+  const base = acc.pos.length / 3;
+  acc.pos.push(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+  acc.uv.push(u0, v0, u1, v1, u2, v2, u3, v3);
+  acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  acc.col.push(r, g, b, r, g, b, r, g, b, r, g, b);
+  acc.layer.push(layer, layer, layer, layer);
+  if (crossX * nx + crossY * ny + crossZ * nz < 0) {
+    acc.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+  } else {
+    acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
 }
 
 function computeTriNormal(
@@ -216,11 +239,17 @@ function insetPolygon(poly: Point2D[], cx: number, cz: number, fraction: number)
 function accumToGeometry(acc: GeomAccum): THREE.BufferGeometry | null {
   if (acc.pos.length === 0) return null;
   const geo = new THREE.BufferGeometry();
+  const vertCount = acc.pos.length / 3;
   geo.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(acc.norm, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(acc.uv, 2));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
   geo.setAttribute('aTexLayer', new THREE.Float32BufferAttribute(acc.layer, 1));
+  geo.setIndex(
+    vertCount > 65535
+      ? new THREE.Uint32BufferAttribute(acc.idx, 1)
+      : new THREE.Uint16BufferAttribute(acc.idx, 1),
+  );
   geo.computeBoundingSphere();
   return geo;
 }
@@ -600,6 +629,9 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private lastCutawayOn = false;
   private hotSpotVenueSet = new Set<string>();
   private npcFrameCounter = 0;
+  private pendingTreeRegrounds: TreeChunk[] = [];
+  private pendingBuildingRegroundChecks: BuildingChunk[] = [];
+  private pendingChunkRebuilds: BuildingChunk[] = [];
 
   // Performance telemetry
   private lastDrawCalls = 0;
@@ -631,6 +663,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     fill.position.set(160, 120, -180);
     this.scene.add(hemi, sun, fill);
 
+    this.buildingsRoot.matrixAutoUpdate = false;
+    this.buildingsRoot.updateMatrix();
+    this.treesRoot.matrixAutoUpdate = false;
+    this.treesRoot.updateMatrix();
     this.scene.add(this.buildingsRoot, this.treesRoot, this.entitiesRoot, this.venuesRoot);
   }
 
@@ -653,6 +689,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       const pos = lngLatToLocal(v.lng, v.lat);
       const y = this.elevationField?.getPlayerGroundY(v.lng, v.lat) ?? 0;
       handle.group.position.set(pos.x, y, pos.z);
+      handle.group.updateMatrixWorld(true);
       this.venuesRoot.add(handle.group);
       this.venueBeacons.set(v.id, handle);
       this.venuePositions.set(v.id, pos);
@@ -674,6 +711,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.bridges = createEastRiverBridges();
       this.scene.add(this.bridges.group);
       this.bridges.group.updateMatrixWorld(true);
+      this.bridges.group.matrixAutoUpdate = false;
       this.bridgeBounds = this.bridges.group.children.map((obj) => ({
         obj,
         bounds: new THREE.Box3().setFromObject(obj),
@@ -685,6 +723,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.bqe = createBqePromenade();
       this.scene.add(this.bqe.group);
       this.bqe.group.updateMatrixWorld(true);
+      this.bqe.group.matrixAutoUpdate = false;
       this.bqeBounds = new THREE.Box3().setFromObject(this.bqe.group);
     }
 
@@ -698,11 +737,6 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         bounds: new THREE.Box3().setFromObject(obj),
       }));
     }
-
-    // Re-ground buildings, trees, and beacons once DEM tiles finish loading
-    map.once('idle', () => {
-      this.regroundAll();
-    });
 
     // Initial local parent+stroller
     this.ensureLocalEntity(this.localGearId);
@@ -1216,6 +1250,13 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     const centerX = Number.isFinite(minX) ? (bounds.min.x + bounds.max.x) * 0.5 : 0;
     const centerZ = Number.isFinite(minZ) ? (bounds.min.z + bounds.max.z) * 0.5 : 0;
 
+    if (mesh) {
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+    }
+    group.matrixAutoUpdate = false;
+    group.updateMatrixWorld(true);
+
     return {
       key,
       tileKey,
@@ -1320,6 +1361,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       const handle = this.venueBeacons.get(v.id);
       if (handle) {
         handle.group.position.set(pos.x, y, pos.z);
+        handle.group.updateMatrixWorld(true);
         this.venuePositions.set(v.id, pos);
       }
     }
@@ -1338,57 +1380,78 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     });
   }
 
+  private treeChunkNeedsReground(chunk: TreeChunk): boolean {
+    if (!this.elevationField || chunk.elevSamples.length === 0) return false;
+    for (let i = 0; i < chunk.elevSamples.length; i++) {
+      const s = chunk.elevSamples[i];
+      const liveY = this.elevationField.getTerrainY(s.lng, s.lat);
+      if (Math.abs(liveY - s.buildY) >= 0.25) return true;
+    }
+    return false;
+  }
+
   public regroundAll(): void {
     if (!this.elevationField) return;
+    const px = this.lastPlayerLocal.x;
+    const pz = this.lastPlayerLocal.z;
 
-    // 1. Re-ground all instanced tree chunks (census, park forests, fallback sidewalk trees)
-    for (const chunk of this.censusTreeChunks.values()) {
-      this.updateTreeChunkElevations(chunk);
-    }
-    for (const chunk of this.parkTreeChunks.values()) {
-      this.updateTreeChunkElevations(chunk);
-    }
+    // 1. Queue all tree chunks sorted closest-first so syncFrame time-budgets elevation checks
+    const allTrees: TreeChunk[] = [];
+    for (const chunk of this.censusTreeChunks.values()) allTrees.push(chunk);
+    for (const chunk of this.parkTreeChunks.values()) allTrees.push(chunk);
     for (const chunks of this.tileTreeChunks.values()) {
-      for (let i = 0; i < chunks.length; i++) {
-        this.updateTreeChunkElevations(chunks[i]);
-      }
+      for (let i = 0; i < chunks.length; i++) allTrees.push(chunks[i]);
     }
+    allTrees.sort((a, b) => {
+      const da = (a.centerX - px) * (a.centerX - px) + (a.centerZ - pz) * (a.centerZ - pz);
+      const db = (b.centerX - px) * (b.centerX - px) + (b.centerZ - pz) * (b.centerZ - pz);
+      return da - db;
+    });
+    this.pendingTreeRegrounds = allTrees;
 
-    // 2. Re-ground all venue beacons
+    // 2. Re-ground nearby venue beacons (within 2000m, or all if positions not yet populated)
+    const checkAllBeacons = this.venuePositions.size === 0;
+    const maxBeaconDistSq = 2000 * 2000;
     for (const v of VENUES) {
+      const prevPos = this.venuePositions.get(v.id);
+      if (!checkAllBeacons && prevPos) {
+        const dx = prevPos.x - px;
+        const dz = prevPos.z - pz;
+        if (dx * dx + dz * dz > maxBeaconDistSq) continue;
+      }
       const safe = this.buildingStore.findSafeStreetPoint(v.lng, v.lat, 3.2);
       const pos = lngLatToLocal(safe.lng, safe.lat);
       const y = this.elevationField.getPlayerGroundY(safe.lng, safe.lat);
       const handle = this.venueBeacons.get(v.id);
       if (handle) {
         handle.group.position.set(pos.x, y, pos.z);
+        handle.group.updateMatrixWorld(true);
         this.venuePositions.set(v.id, pos);
       }
     }
 
-    // 3. Rebuild only individual building chunks whose live DEM elevation drifted significantly
-    const toRebuild: BuildingChunk[] = [];
-    for (const chunk of this.buildingChunks.values()) {
-      const samples = chunk.elevSamples;
-      if (samples.length === 0) continue;
-      let maxDelta = 0;
-      let sawNonZero = false;
-      for (let i = 0; i < samples.length; i++) {
-        const s = samples[i];
-        const liveY = this.elevationField.getTerrainY(s.lng, s.lat);
-        if (liveY > 0.01) sawNonZero = true;
-        const delta = Math.abs(liveY - s.buildY);
-        if (delta > maxDelta) maxDelta = delta;
-      }
-      if (sawNonZero && maxDelta > 1.5) {
-        toRebuild.push(chunk);
-      }
-    }
-    for (let i = 0; i < toRebuild.length; i++) {
-      this.rebuildBuildingChunk(toRebuild[i]);
-    }
+    // 3. Queue building chunk elevation checks sorted closest-first (checked/rebuilt in syncFrame)
+    const allBuildings: BuildingChunk[] = Array.from(this.buildingChunks.values());
+    allBuildings.sort((a, b) => {
+      const da = (a.centerX - px) * (a.centerX - px) + (a.centerZ - pz) * (a.centerZ - pz);
+      const db = (b.centerX - px) * (b.centerX - px) + (b.centerZ - pz) * (b.centerZ - pz);
+      return da - db;
+    });
+    this.pendingBuildingRegroundChecks = allBuildings;
 
     this.map?.triggerRepaint();
+  }
+
+  private sampleTreeElevations(trees: TreeEntry[]): TreeElevSample[] {
+    const out: TreeElevSample[] = [];
+    if (trees.length === 0) return out;
+    const step = Math.max(1, Math.floor(trees.length / 4));
+    for (let i = 0; i < trees.length && out.length < 4; i += step) {
+      const t = trees[i];
+      const y = this.elevationField ? this.elevationField.getTerrainY(t.lng, t.lat) : 0;
+      out.push({ lng: t.lng, lat: t.lat, buildY: y });
+    }
+    return out;
   }
 
   private populateTreeChunkMatrices(
@@ -1460,6 +1523,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     const canopyInst = new THREE.InstancedMesh(this.sharedCanopy, this.leafInstMat, maxCanopies);
 
     const { minY, maxY } = this.populateTreeChunkMatrices(trunkInst, canopyInst, trees, true);
+    const elevSamples = this.sampleTreeElevations(trees);
 
     let minX = Infinity;
     let maxX = -Infinity;
@@ -1484,8 +1548,14 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
 
     trunkInst.frustumCulled = false;
     canopyInst.frustumCulled = false;
+    trunkInst.matrixAutoUpdate = false;
+    canopyInst.matrixAutoUpdate = false;
+    trunkInst.updateMatrix();
+    canopyInst.updateMatrix();
     group.add(trunkInst, canopyInst);
-    return { key, group, trunkInst, canopyInst, trees, bounds, centerX, centerZ };
+    group.matrixAutoUpdate = false;
+    group.updateMatrixWorld(true);
+    return { key, group, trunkInst, canopyInst, trees, elevSamples, bounds, centerX, centerZ };
   }
 
   private buildTreeChunksArray(trees: TreeEntry[], keyPrefix: string): TreeChunk[] {
@@ -1516,6 +1586,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       chunk.trees,
       false,
     );
+    chunk.elevSamples = this.sampleTreeElevations(chunk.trees);
     chunk.bounds.min.y = minY - 2;
     chunk.bounds.max.y = maxY + 12;
   }
@@ -1799,6 +1870,70 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     this.time += dt;
     if (cameraMode) {
       this.cameraMode = cameraMode;
+    }
+
+    let regroundDirty = false;
+    if (this.pendingTreeRegrounds.length > 0 && this.elevationField) {
+      const deadline = performance.now() + 4;
+      let budget = 8;
+      while (budget > 0 && this.pendingTreeRegrounds.length > 0) {
+        const chunk = this.pendingTreeRegrounds.shift()!;
+        if (chunk.group.parent !== this.treesRoot) continue;
+        if (this.treeChunkNeedsReground(chunk)) {
+          this.updateTreeChunkElevations(chunk);
+          regroundDirty = true;
+        }
+        budget--;
+        if (performance.now() >= deadline) break;
+      }
+    }
+
+    if (this.pendingBuildingRegroundChecks.length > 0 && this.elevationField) {
+      const deadline = performance.now() + 4;
+      let budget = 6;
+      let queuedKeys: Set<string> | null = null;
+      while (budget > 0 && this.pendingBuildingRegroundChecks.length > 0) {
+        const chunk = this.pendingBuildingRegroundChecks.shift()!;
+        if (this.buildingChunks.get(chunk.key) !== chunk) continue;
+        const samples = chunk.elevSamples;
+        if (samples.length === 0) continue;
+        let maxDelta = 0;
+        let sawNonZero = false;
+        for (let i = 0; i < samples.length; i++) {
+          const s = samples[i];
+          const liveY = this.elevationField.getTerrainY(s.lng, s.lat);
+          if (liveY > 0.01) sawNonZero = true;
+          const delta = Math.abs(liveY - s.buildY);
+          if (delta > maxDelta) maxDelta = delta;
+        }
+        if (sawNonZero && maxDelta > 1.5) {
+          if (!queuedKeys) {
+            queuedKeys = new Set(this.pendingChunkRebuilds.map((c) => c.key));
+          }
+          if (!queuedKeys.has(chunk.key)) {
+            this.pendingChunkRebuilds.push(chunk);
+            queuedKeys.add(chunk.key);
+          }
+        }
+        budget--;
+        if (performance.now() >= deadline) break;
+      }
+    }
+
+    if (this.pendingChunkRebuilds.length > 0) {
+      let budget = 2;
+      while (budget > 0 && this.pendingChunkRebuilds.length > 0) {
+        const chunk = this.pendingChunkRebuilds.shift()!;
+        if (this.buildingChunks.get(chunk.key) === chunk) {
+          this.rebuildBuildingChunk(chunk);
+          regroundDirty = true;
+          budget--;
+        }
+      }
+    }
+
+    if (regroundDirty) {
+      this.map?.triggerRepaint();
     }
 
     // 1. Local parent + stroller/carrier

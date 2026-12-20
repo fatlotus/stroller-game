@@ -200,6 +200,9 @@ export class GameEngine {
   private lastWallToastAt = 0;
   private nearestVenue: Venue | null = null;
   private modalOpen = false;
+  private hotSpotIdSet = new Set<string>();
+  private remoteArr: RemotePlayer[] = [];
+  private npcSimFrame = 0;
 
   // Input state
   private keys = new Set<string>();
@@ -1026,9 +1029,15 @@ export class GameEngine {
 
     this.currentGroundY = this.elevationField.getPlayerGroundY(this.lng, this.lat);
     const activeHotSpot = this.getActiveHotSpot();
-    const hotSpotIdSet = this.getHotSpotVenueIdSet();
+    this.hotSpotIdSet.clear();
+    for (let i = 0; i < ALL_NEIGHBORHOODS.length; i++) {
+      this.hotSpotIdSet.add(this.hotspots[ALL_NEIGHBORHOODS[i]].venueId);
+    }
 
-    const remoteArr = Array.from(this.remotes.values());
+    this.remoteArr.length = 0;
+    for (const rp of this.remotes.values()) {
+      this.remoteArr.push(rp);
+    }
     this.layer3D.syncFrame(
       dt,
       {
@@ -1040,9 +1049,9 @@ export class GameEngine {
         groundY: this.currentGroundY,
         pitchRad: this.currentPitchRad,
       },
-      remoteArr,
+      this.remoteArr,
       this.npcs,
-      hotSpotIdSet,
+      this.hotSpotIdSet,
       this.map.getCameraLocalPos(this.currentGroundY),
       this.map.cameraMode === 'third-person',
       this.map.cameraMode,
@@ -1062,11 +1071,11 @@ export class GameEngine {
         boosting,
         wakePhase: this.wakePhase,
         hotSpotVenueId: activeHotSpot.venueId,
-        hotSpotVenueIds: hotSpotIdSet,
+        hotSpotVenueIds: this.hotSpotIdSet,
         nearestVenueId: this.nearestVenue?.id ?? null,
         inVenueId: this.inVenueId,
       },
-      remoteArr,
+      this.remoteArr,
       this.buildingStore,
     );
 
@@ -1270,22 +1279,40 @@ export class GameEngine {
   private updateNpcs(dt: number): void {
     const now = performance.now();
     const gear = GEAR_BY_ID[this.gearId];
+    this.npcSimFrame++;
+    const frameMod = this.npcSimFrame & 3;
+    const farDistSq = 150 * 150;
+    const wrapDistSq = 220 * 220;
+    const bumpDistSq = 4.5 * 4.5;
 
-    for (const npc of this.npcs) {
-      const nextLng = npc.lng + (Math.sin(npc.heading) * npc.speed * dt) / METERS_PER_DEG_LNG;
-      const nextLat = npc.lat + (Math.cos(npc.heading) * npc.speed * dt) / METERS_PER_DEG_LAT;
+    for (let i = 0; i < this.npcs.length; i++) {
+      const npc = this.npcs[i];
+      const dx = (npc.lng - this.lng) * METERS_PER_DEG_LNG;
+      const dy = (npc.lat - this.lat) * METERS_PER_DEG_LAT;
+      const distSq = dx * dx + dy * dy;
+
+      let stepDt = dt;
+      if (distSq > farDistSq) {
+        if ((npc.id & 3) !== frameMod) continue;
+        stepDt = dt * 4;
+      }
+
+      const nextLng = npc.lng + (Math.sin(npc.heading) * npc.speed * stepDt) / METERS_PER_DEG_LNG;
+      const nextLat = npc.lat + (Math.cos(npc.heading) * npc.speed * stepDt) / METERS_PER_DEG_LAT;
       const col = this.buildingStore.resolveCollision(nextLng, nextLat, 0.9);
       npc.lng = col.lng;
       npc.lat = col.lat;
       if (col.collided) {
         npc.heading += (npc.id % 2 === 0 ? 1 : -1) * (Math.PI * 0.52);
-      } else if (Math.random() < dt * 0.16) {
+      } else if (Math.random() < stepDt * 0.16) {
         npc.heading += (Math.random() - 0.5) * 0.55;
       }
 
       // Wrap far NPCs back around player
-      const dist = distanceMeters(this.lng, this.lat, npc.lng, npc.lat);
-      if (dist > 220) {
+      const ndx = (npc.lng - this.lng) * METERS_PER_DEG_LNG;
+      const ndy = (npc.lat - this.lat) * METERS_PER_DEG_LAT;
+      const nextDistSq = ndx * ndx + ndy * ndy;
+      if (nextDistSq > wrapDistSq) {
         const angle = Math.random() * Math.PI * 2;
         const wrapDist = 140 + Math.random() * 25;
         const safe = this.buildingStore.findSafeStreetPoint(
@@ -1299,7 +1326,7 @@ export class GameEngine {
       }
 
       // Slight jostle if local stroller bumps fast into an NPC
-      if (dist < 4.5 && Math.abs(this.speed) > 6.5 && now - this.lastBumpAt > 1800) {
+      if (nextDistSq < bumpDistSq && Math.abs(this.speed) > 6.5 && now - this.lastBumpAt > 1800) {
         this.lastBumpAt = now;
         const bumpAngry = (1.15 - gear.suspension) * 0.4;
         this.adjustAngry(Math.max(0.06, bumpAngry));

@@ -46,6 +46,8 @@ function makeMesh(acc: GeomAccum, mat: THREE.Material): THREE.Mesh | null {
   if (!geo) return null;
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   return mesh;
 }
 

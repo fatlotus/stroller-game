@@ -51,6 +51,15 @@ export class EntityRenderer {
     venue,
     pos: lngLatToLocal(venue.lng, venue.lat),
   }));
+  private lastOverlayKey = '';
+  private radarBuildingsCanvas: HTMLCanvasElement;
+  private radarBuildingsCtx: CanvasRenderingContext2D;
+  private radarCacheCenterX = NaN;
+  private radarCacheCenterZ = NaN;
+  private radarCacheRevision = -1;
+  private static readonly RADAR_METERS_PER_PX = 2.6;
+  private static readonly RADAR_CACHE_RADIUS_M = 416;
+  private static readonly RADAR_CACHE_REBAKE_M = 35;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -63,6 +72,17 @@ export class EntityRenderer {
     }
     this.ctx = ctx;
     this.radarCtx = rCtx;
+    const size = Math.ceil(
+      (EntityRenderer.RADAR_CACHE_RADIUS_M * 2) / EntityRenderer.RADAR_METERS_PER_PX,
+    );
+    this.radarBuildingsCanvas = document.createElement('canvas');
+    this.radarBuildingsCanvas.width = size;
+    this.radarBuildingsCanvas.height = size;
+    const rbCtx = this.radarBuildingsCanvas.getContext('2d');
+    if (!rbCtx) {
+      throw new Error('Could not acquire offscreen radar canvas context');
+    }
+    this.radarBuildingsCtx = rbCtx;
     this.resize();
   }
 
@@ -75,6 +95,7 @@ export class EntityRenderer {
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.lastOverlayKey = '';
   }
 
   /**
@@ -92,7 +113,6 @@ export class EntityRenderer {
     const w = window.innerWidth;
     const h = window.innerHeight;
     const ctx = this.ctx;
-    ctx.clearRect(0, 0, w, h);
 
     // Subtle espresso boost speed streaks on ground behind stroller
     if (local.boosting && local.speed > 3) {
@@ -104,58 +124,80 @@ export class EntityRenderer {
       if (this.trail[i].life <= 0) this.trail.splice(i, 1);
     }
 
-    if (this.trail.length > 1) {
-      ctx.save();
-      for (const tp of this.trail) {
-        const pt = mapEngine.project(tp.lng, tp.lat);
-        const alpha = Math.max(0, tp.life / 0.35) * 0.35;
-        ctx.fillStyle = `rgba(229, 169, 60, ${alpha.toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 4 + tp.life * 9, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-
     const hotSpotIds = this.getHotSpotSet(local);
+    const camCenter = mapEngine.map.getCenter();
+    const bearingDeg = mapEngine.getBearing();
+    const pitchDeg = mapEngine.map.getPitch();
+    const zoom = mapEngine.map.getZoom();
 
-    // Distance-culled floating venue tags (keeps third-person skyline clean!)
-    for (const venue of VENUES) {
-      const dist = distanceMeters(local.lng, local.lat, venue.lng, venue.lat);
-      const isHotSpot = hotSpotIds.has(venue.id);
-      const isNearest = venue.id === local.nearestVenueId;
-      if (!isHotSpot && !isNearest && dist > 155) continue;
-
-      const pt = mapEngine.project(venue.lng, venue.lat);
-      if (pt.x < -80 || pt.x > w + 80 || pt.y < 10 || pt.y > h - 60) continue;
-      if (pt.x > w - 260 && pt.y < 250 && !isHotSpot && !isNearest) continue;
-
-      this.drawVenueLabel(ctx, venue, pt.x, pt.y - 34, isHotSpot, isNearest, Math.round(dist));
+    let remoteKey = '';
+    for (let i = 0; i < remotes.length; i++) {
+      const rp = remotes[i];
+      remoteKey += `${rp.id}:${Math.round(rp.lng * 1e5)}:${Math.round(rp.lat * 1e5)}:${rp.angryStars}:${rp.statusText}|`;
     }
+    let hsKey = local.hotSpotVenueId ?? '';
+    for (const id of hotSpotIds) hsKey += `,${id}`;
 
-    // Remote multiplayer parent floating badges
-    for (const rp of remotes) {
-      const dist = distanceMeters(local.lng, local.lat, rp.lng, rp.lat);
-      if (dist > 320) continue;
-      const pt = mapEngine.project(rp.lng, rp.lat);
-      if (pt.x < -80 || pt.x > w + 80 || pt.y < -40 || pt.y > h + 40) continue;
-      this.drawPlayerBadge(ctx, pt.x, pt.y - 54, rp.name, rp.angryStars, rp.statusText);
-    }
+    const isAnimatedOverlay = this.trail.length > 0 || local.wakePhase === 'nap';
+    const overlayKey = isAnimatedOverlay
+      ? ''
+      : `${w}x${h}|${Math.round(local.lng * 1e5)},${Math.round(local.lat * 1e5)}|${Math.round(camCenter.lng * 1e6)},${Math.round(camCenter.lat * 1e6)}|${bearingDeg.toFixed(2)},${pitchDeg.toFixed(2)},${zoom.toFixed(3)}|${local.nearestVenueId ?? ''}|${hsKey}|${remoteKey}`;
 
-    // Local golden nap indicator
-    if (local.wakePhase === 'nap') {
-      const selfPt = mapEngine.project(local.lng, local.lat);
-      ctx.save();
-      ctx.font = '700 13px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#f3c969';
-      const bob = Math.sin(this.time * 3) * 4;
-      ctx.fillText('zZz', selfPt.x + 24, selfPt.y - 52 + bob);
-      ctx.restore();
+    if (isAnimatedOverlay || overlayKey !== this.lastOverlayKey) {
+      this.lastOverlayKey = overlayKey;
+      ctx.clearRect(0, 0, w, h);
+
+      if (this.trail.length > 1) {
+        ctx.save();
+        for (const tp of this.trail) {
+          const pt = mapEngine.project(tp.lng, tp.lat);
+          const alpha = Math.max(0, tp.life / 0.35) * 0.35;
+          ctx.fillStyle = `rgba(229, 169, 60, ${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 4 + tp.life * 9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Distance-culled floating venue tags (keeps third-person skyline clean!)
+      for (const venue of VENUES) {
+        const dist = distanceMeters(local.lng, local.lat, venue.lng, venue.lat);
+        const isHotSpot = hotSpotIds.has(venue.id);
+        const isNearest = venue.id === local.nearestVenueId;
+        if (!isHotSpot && !isNearest && dist > 155) continue;
+
+        const pt = mapEngine.project(venue.lng, venue.lat);
+        if (pt.x < -80 || pt.x > w + 80 || pt.y < 10 || pt.y > h - 60) continue;
+        if (pt.x > w - 260 && pt.y < 250 && !isHotSpot && !isNearest) continue;
+
+        this.drawVenueLabel(ctx, venue, pt.x, pt.y - 34, isHotSpot, isNearest, Math.round(dist));
+      }
+
+      // Remote multiplayer parent floating badges
+      for (const rp of remotes) {
+        const dist = distanceMeters(local.lng, local.lat, rp.lng, rp.lat);
+        if (dist > 320) continue;
+        const pt = mapEngine.project(rp.lng, rp.lat);
+        if (pt.x < -80 || pt.x > w + 80 || pt.y < -40 || pt.y > h + 40) continue;
+        this.drawPlayerBadge(ctx, pt.x, pt.y - 54, rp.name, rp.angryStars, rp.statusText);
+      }
+
+      // Local golden nap indicator
+      if (local.wakePhase === 'nap') {
+        const selfPt = mapEngine.project(local.lng, local.lat);
+        ctx.save();
+        ctx.font = '700 13px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#f3c969';
+        const bob = Math.sin(this.time * 3) * 4;
+        ctx.fillText('zZz', selfPt.x + 24, selfPt.y - 52 + bob);
+        ctx.restore();
+      }
     }
 
     // GTA Radar Minimap with REAL NYC building footprints!
-    const bearingRad = (mapEngine.getBearing() * Math.PI) / 180;
+    const bearingRad = (bearingDeg * Math.PI) / 180;
     this.renderRadar(local, remotes, bearingRad, buildingStore, hotSpotIds);
   }
 
@@ -256,7 +298,7 @@ export class EntityRenderer {
     hotSpotIds: ReadonlySet<string>,
   ): void {
     const now = performance.now();
-    if (this.radarInitialized && now - this.lastRadarRenderAt < 33) {
+    if (this.radarInitialized && now - this.lastRadarRenderAt < 50) {
       return;
     }
     this.lastRadarRenderAt = now;
@@ -267,45 +309,65 @@ export class EntityRenderer {
     const rh = this.radarCanvas.height;
     const cx = rw / 2;
     const cy = rh / 2;
-    const metersPerPixel = 2.6; // tighter tactical street-level radar scale!
-    const buildingQueryRadius = Math.ceil(Math.hypot(cx, cy) * metersPerPixel) + 20;
+    const metersPerPixel = EntityRenderer.RADAR_METERS_PER_PX;
 
     rCtx.clearRect(0, 0, rw, rh);
     rCtx.fillStyle = '#181614';
     rCtx.fillRect(0, 0, rw, rh);
 
     const playerLocal = lngLatToLocal(local.lng, local.lat);
-    const nearbyBuildings = buildingStore.getNearbyBuildings(
-      local.lng,
-      local.lat,
-      buildingQueryRadius,
-    );
+    const cacheDx = playerLocal.x - this.radarCacheCenterX;
+    const cacheDz = playerLocal.z - this.radarCacheCenterZ;
+    const rebakeDist = EntityRenderer.RADAR_CACHE_REBAKE_M;
+    if (
+      !Number.isFinite(this.radarCacheCenterX) ||
+      this.radarCacheRevision !== buildingStore.revision ||
+      cacheDx * cacheDx + cacheDz * cacheDz > rebakeDist * rebakeDist
+    ) {
+      this.radarCacheCenterX = playerLocal.x;
+      this.radarCacheCenterZ = playerLocal.z;
+      this.radarCacheRevision = buildingStore.revision;
 
+      const rbCanvas = this.radarBuildingsCanvas;
+      const rbCtx = this.radarBuildingsCtx;
+      const half = rbCanvas.width / 2;
+      rbCtx.clearRect(0, 0, rbCanvas.width, rbCanvas.height);
+
+      const nearbyBuildings = buildingStore.getNearbyBuildings(
+        local.lng,
+        local.lat,
+        EntityRenderer.RADAR_CACHE_RADIUS_M,
+      );
+      if (nearbyBuildings.length > 0) {
+        rbCtx.fillStyle = 'rgba(122, 108, 96, 0.42)';
+        rbCtx.strokeStyle = 'rgba(218, 200, 180, 0.25)';
+        rbCtx.lineWidth = 0.7;
+        rbCtx.beginPath();
+        for (let bi = 0; bi < nearbyBuildings.length; bi++) {
+          const poly = nearbyBuildings[bi].outerMeters;
+          if (poly.length < 3) continue;
+          for (let i = 0; i < poly.length; i++) {
+            const px = half + (poly[i].x - this.radarCacheCenterX) / metersPerPixel;
+            const py = half + (poly[i].z - this.radarCacheCenterZ) / metersPerPixel;
+            if (i === 0) rbCtx.moveTo(px, py);
+            else rbCtx.lineTo(px, py);
+          }
+          rbCtx.closePath();
+        }
+        rbCtx.fill();
+        rbCtx.stroke();
+      }
+    }
+
+    const halfCache = this.radarBuildingsCanvas.width / 2;
     rCtx.save();
     rCtx.translate(cx, cy);
     rCtx.rotate(-bearingRad);
-
-    // Draw real NYC DoITT building footprints on the GTA radar in a single batched path!
-    if (nearbyBuildings.length > 0) {
-      rCtx.fillStyle = 'rgba(122, 108, 96, 0.42)';
-      rCtx.strokeStyle = 'rgba(218, 200, 180, 0.25)';
-      rCtx.lineWidth = 0.7;
-      rCtx.beginPath();
-      for (const b of nearbyBuildings) {
-        const poly = b.outerMeters;
-        if (poly.length < 3) continue;
-        for (let i = 0; i < poly.length; i++) {
-          const px = (poly[i].x - playerLocal.x) / metersPerPixel;
-          const py = (poly[i].z - playerLocal.z) / metersPerPixel;
-          if (i === 0) rCtx.moveTo(px, py);
-          else rCtx.lineTo(px, py);
-        }
-        rCtx.closePath();
-      }
-      rCtx.fill();
-      rCtx.stroke();
-    }
-
+    rCtx.drawImage(
+      this.radarBuildingsCanvas,
+      -halfCache - (playerLocal.x - this.radarCacheCenterX) / metersPerPixel,
+      -halfCache - (playerLocal.z - this.radarCacheCenterZ) / metersPerPixel,
+    );
     rCtx.restore();
 
     // Project venues and remote players in unrotated radar screen space so dots

@@ -143,6 +143,9 @@ export class BuildingStore {
   private buildings = new Map<string, StoredBuilding>();
   private spatialGrid = new Map<number, StoredBuilding[]>();
   private queryStamp = 0;
+  public revision = 0;
+  private lastEnsureCx = NaN;
+  private lastEnsureCy = NaN;
   private tileBuildings = new Map<string, StoredBuilding[]>();
   private loadedTiles = new Set<string>();
   private loadedZones = new Set<string>();
@@ -306,6 +309,7 @@ export class BuildingStore {
     }
 
     if (created.length > 0) {
+      this.revision++;
       this.tileBuildings.set(tileKey, created);
       this.onTilesUpdated(tileKey, created);
     }
@@ -314,6 +318,9 @@ export class BuildingStore {
   public ensureLoadedAround(lng: number, lat: number): void {
     const cx = Math.floor(lng / TILE_DEG);
     const cy = Math.floor(lat / TILE_DEG);
+    if (cx === this.lastEnsureCx && cy === this.lastEnsureCy) return;
+    this.lastEnsureCx = cx;
+    this.lastEnsureCy = cy;
 
     // Prioritize center tile first, then surrounding 3x3 ring
     const offsets: Array<[number, number]> = [[0, 0]];

@@ -894,49 +894,76 @@ export interface VenueBeaconHandle {
   animate: (time: number) => void;
 }
 
+interface BeaconMaterialBundle {
+  disc: THREE.MeshBasicMaterial;
+  ring: THREE.MeshBasicMaterial;
+  beam: THREE.MeshBasicMaterial;
+  gem: THREE.MeshLambertMaterial;
+}
+
+const _beaconMatCache = new Map<string, BeaconMaterialBundle>();
+function getBeaconMaterials(color: string, isHotSpot: boolean): BeaconMaterialBundle {
+  const key = isHotSpot ? '__hotspot__' : color;
+  let bundle = _beaconMatCache.get(key);
+  if (!bundle) {
+    const col = isHotSpot ? '#f3c969' : color;
+    const emissive = isHotSpot ? '#e5a93c' : color;
+    bundle = {
+      disc: basicMat(col, 0.36),
+      ring: basicMat(col, 0.85),
+      beam: new THREE.MeshBasicMaterial({
+        color: col,
+        transparent: true,
+        opacity: isHotSpot ? 0.24 : 0.14,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+      gem: new THREE.MeshLambertMaterial({
+        color: col,
+        emissive,
+        emissiveIntensity: 0.65,
+      }),
+    };
+    _beaconMatCache.set(key, bundle);
+  }
+  return bundle;
+}
+
 export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueBeaconHandle {
   const group = new THREE.Group();
+  const baseMats = getBeaconMaterials(color, false);
+  const hotMats = getBeaconMaterials(color, true);
+  const initMats = isHotSpot ? hotMats : baseMats;
 
   // Ground entry disc
-  const discMat = basicMat(isHotSpot ? '#f3c969' : color, 0.36);
-  const disc = new THREE.Mesh((_beaconGeo.disc ??= new THREE.CircleGeometry(3.4, 28)), discMat);
+  const disc = new THREE.Mesh((_beaconGeo.disc ??= new THREE.CircleGeometry(3.4, 28)), initMats.disc);
   disc.rotation.x = -Math.PI / 2;
   disc.position.y = 0.08;
+  disc.matrixAutoUpdate = false;
+  disc.updateMatrix();
   group.add(disc);
 
   // Outer ground ring
-  const ringMat = basicMat(isHotSpot ? '#f3c969' : color, 0.85);
-  const ring = new THREE.Mesh((_beaconGeo.ring ??= new THREE.RingGeometry(3.2, 3.7, 28)), ringMat);
+  const ring = new THREE.Mesh((_beaconGeo.ring ??= new THREE.RingGeometry(3.2, 3.7, 28)), initMats.ring);
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.1;
   group.add(ring);
 
   // Vertical translucent light beam visible down Brooklyn streets
-  const beamMat = new THREE.MeshBasicMaterial({
-    color: isHotSpot ? '#f3c969' : color,
-    transparent: true,
-    opacity: isHotSpot ? 0.24 : 0.14,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
   const beam = new THREE.Mesh(
     (_beaconGeo.beam ??= new THREE.CylinderGeometry(1.4, 2.2, 24, 18, 1, true)),
-    beamMat,
+    initMats.beam,
   );
   beam.position.y = 12;
+  beam.matrixAutoUpdate = false;
+  beam.updateMatrix();
   group.add(beam);
 
   // Floating spinning diamond marker at eye/roofline level
-  const gemMat = new THREE.MeshStandardMaterial({
-    color: isHotSpot ? '#f3c969' : color,
-    emissive: isHotSpot ? '#e5a93c' : color,
-    emissiveIntensity: 0.65,
-    roughness: 0.25,
-    metalness: 0.4,
-  });
-  const gem = new THREE.Mesh((_beaconGeo.gem ??= new THREE.OctahedronGeometry(1.15, 0)), gemMat);
+  const gem = new THREE.Mesh((_beaconGeo.gem ??= new THREE.OctahedronGeometry(1.15, 0)), initMats.gem);
   gem.position.y = 5.4;
+  gem.scale.setScalar(isHotSpot ? 1.35 : 1.0);
   group.add(gem);
 
   // Storefront sidewalk awning canopy
@@ -946,6 +973,8 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
   );
   awning.position.set(0, 3.3, -1.6);
   awning.rotation.x = 0.22;
+  awning.matrixAutoUpdate = false;
+  awning.updateMatrix();
   group.add(awning);
 
   let currentHot = isHotSpot;
@@ -954,13 +983,11 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
     setHotSpot: (hot: boolean) => {
       if (hot === currentHot) return;
       currentHot = hot;
-      const c = new THREE.Color(hot ? '#f3c969' : color);
-      discMat.color.copy(c);
-      ringMat.color.copy(c);
-      beamMat.color.copy(c);
-      beamMat.opacity = hot ? 0.24 : 0.14;
-      gemMat.color.copy(c);
-      gemMat.emissive.copy(c);
+      const mats = hot ? hotMats : baseMats;
+      disc.material = mats.disc;
+      ring.material = mats.ring;
+      beam.material = mats.beam;
+      gem.material = mats.gem;
       gem.scale.setScalar(hot ? 1.35 : 1.0);
     },
     animate: (time: number) => {

@@ -89,10 +89,11 @@ function distanceToPromenadeMeters(lng: number, lat: number): number {
 }
 
 export class ElevationField {
-  private static readonly CACHE_MAX = 4096;
+  private static readonly CACHE_MAX = 32768;
   private map: maplibregl.Map | null = null;
   private fallbackLookup: ((lng: number, lat: number) => number | null) | null = null;
   private elevCache = new Map<number, number>();
+  private fallbackCache = new Map<number, number>();
 
   public attachMap(map: maplibregl.Map): void {
     this.map = map;
@@ -100,10 +101,12 @@ export class ElevationField {
 
   public setFallbackLookup(fn: (lng: number, lat: number) => number | null): void {
     this.fallbackLookup = fn;
+    this.fallbackCache.clear();
   }
 
   public clearCache(): void {
     this.elevCache.clear();
+    this.fallbackCache.clear();
   }
 
   public getTerrainY(lng: number, lat: number): number {
@@ -132,13 +135,27 @@ export class ElevationField {
       }
     }
 
+    const fbCached = this.fallbackCache.get(key);
+    if (fbCached !== undefined) {
+      return fbCached;
+    }
+
     if (this.fallbackLookup) {
       const val = this.fallbackLookup(lng, lat);
       if (val !== null && Number.isFinite(val)) {
-        return Math.max(0, val * TERRAIN_EXAGGERATION);
+        const elev = Math.max(0, val * TERRAIN_EXAGGERATION);
+        if (this.fallbackCache.size >= ElevationField.CACHE_MAX) {
+          this.fallbackCache.clear();
+        }
+        this.fallbackCache.set(key, elev);
+        return elev;
       }
     }
 
+    if (this.fallbackCache.size >= ElevationField.CACHE_MAX) {
+      this.fallbackCache.clear();
+    }
+    this.fallbackCache.set(key, 0);
     return 0;
   }
 

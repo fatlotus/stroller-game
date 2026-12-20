@@ -529,10 +529,12 @@ function createBrooklynStyle(): StyleSpecification {
         'source-layer': 'transportation_name',
         minzoom: 15,
         layout: {
-          'symbol-placement': 'line',
+          'symbol-placement': 'line-center',
+          'symbol-avoid-edges': true,
+          'text-padding': 16,
           'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']],
           'text-font': ['Noto Sans Regular'],
-          'text-rotation-alignment': 'map',
+          'text-rotation-alignment': 'viewport',
           'text-size': [
             'interpolate',
             ['linear'],
@@ -582,6 +584,8 @@ export class BrooklynMap {
   private lastJumpBearing = NaN;
   private lastJumpPitch = NaN;
   private lastJumpZoom = NaN;
+  private lastRayKey = '';
+  private lastRayHitDist = 22;
 
   constructor(
     container: HTMLElement,
@@ -607,6 +611,8 @@ export class BrooklynMap {
       minZoom: 12.5,
       maxZoom: 23.0,
       pixelRatio: Math.min(window.devicePixelRatio || 1, 1.25),
+      fadeDuration: 0,
+      renderWorldCopies: false,
       canvasContextAttributes: { antialias: true, powerPreference: 'high-performance' },
       attributionControl: { compact: true },
       dragRotate: true,
@@ -614,12 +620,19 @@ export class BrooklynMap {
     });
 
     this.map.on('style.load', () => {
-      this.map.setTerrain({ source: 'brooklyn-dem', exaggeration: TERRAIN_EXAGGERATION });
       this.applyGroundModeVisibility();
       if (this.layer3D && !this.map.getLayer(this.layer3D.id)) {
         this.map.addLayer(this.layer3D);
       }
     });
+  }
+
+  private resetJumpCache(): void {
+    this.lastJumpLng = NaN;
+    this.lastJumpLat = NaN;
+    this.lastJumpBearing = NaN;
+    this.lastJumpPitch = NaN;
+    this.lastJumpZoom = NaN;
   }
 
   public isFlying(): boolean {
@@ -664,22 +677,37 @@ export class BrooklynMap {
     if (this.cameraMode === 'third-person') {
       const targetBearing = (headingRad * 180) / Math.PI;
       const diff = ((targetBearing - this.currentBearing + 540) % 360) - 180;
-      const smooth = Math.min(1, dt * 3.8);
-      this.currentBearing += diff * smooth;
+      if (Math.abs(diff) < 0.01) {
+        this.currentBearing = targetBearing;
+      } else {
+        this.currentBearing += diff * Math.min(1, dt * 3.8);
+      }
 
       // Spring-arm raycast behind the camera bearing so buildings don't block the player view
       let targetPullback = 0;
+      let hitDist = 22;
       if (buildingStore) {
-        const bearingRad = (this.currentBearing * Math.PI) / 180;
-        const dirX = -Math.sin(bearingRad);
-        const dirZ = Math.cos(bearingRad);
-        const hitDist = buildingStore.raycastBack(lng, lat, dirX, dirZ, 22);
+        const rayKey = `${Math.round(lng * 1e5)}:${Math.round(lat * 1e5)}:${Math.round(this.currentBearing * 4)}:${buildingStore.revision}`;
+        if (rayKey === this.lastRayKey) {
+          hitDist = this.lastRayHitDist;
+        } else {
+          const bearingRad = (this.currentBearing * Math.PI) / 180;
+          const dirX = -Math.sin(bearingRad);
+          const dirZ = Math.cos(bearingRad);
+          hitDist = buildingStore.raycastBack(lng, lat, dirX, dirZ, 22);
+          this.lastRayKey = rayKey;
+          this.lastRayHitDist = hitDist;
+        }
         if (hitDist < 17) {
           targetPullback = Math.max(0, Math.min(1, (17 - hitDist) / 13));
         }
       }
       const pullbackRate = targetPullback > this.cameraPullback ? 7.5 : 3.2;
-      this.cameraPullback += (targetPullback - this.cameraPullback) * Math.min(1, dt * pullbackRate);
+      if (Math.abs(targetPullback - this.cameraPullback) < 1e-4) {
+        this.cameraPullback = targetPullback;
+      } else {
+        this.cameraPullback += (targetPullback - this.cameraPullback) * Math.min(1, dt * pullbackRate);
+      }
 
       const angleTarget = LOOK_ANGLE_TARGETS[this.lookAngle];
       const targetZoom = angleTarget.zoom + this.cameraPullback * (22.0 - angleTarget.zoom);
@@ -689,9 +717,18 @@ export class BrooklynMap {
         angleTarget.lookAheadM * (1 - this.cameraPullback * 0.25);
 
       const camSmooth = Math.min(1, dt * 5.0);
-      this.currentPitch += (targetPitch - this.currentPitch) * camSmooth;
-      this.currentZoom += (targetZoom - this.currentZoom) * camSmooth;
-      this.currentLookAheadM += (targetLookAhead - this.currentLookAheadM) * camSmooth;
+      this.currentPitch =
+        Math.abs(targetPitch - this.currentPitch) < 0.01
+          ? targetPitch
+          : this.currentPitch + (targetPitch - this.currentPitch) * camSmooth;
+      this.currentZoom =
+        Math.abs(targetZoom - this.currentZoom) < 1e-4
+          ? targetZoom
+          : this.currentZoom + (targetZoom - this.currentZoom) * camSmooth;
+      this.currentLookAheadM =
+        Math.abs(targetLookAhead - this.currentLookAheadM) < 0.01
+          ? targetLookAhead
+          : this.currentLookAheadM + (targetLookAhead - this.currentLookAheadM) * camSmooth;
 
       const camLng = lng + (Math.sin(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LNG;
       const camLat = lat + (Math.cos(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LAT;
@@ -722,10 +759,17 @@ export class BrooklynMap {
     } else if (this.cameraMode === 'chase') {
       const targetBearing = (headingRad * 180) / Math.PI;
       const diff = ((targetBearing - this.currentBearing + 540) % 360) - 180;
-      const smooth = Math.min(1, dt * 2.8);
-      this.currentBearing += diff * smooth;
-      this.currentPitch += (58 - this.currentPitch) * Math.min(1, dt * 4);
-      this.currentZoom += (18.0 - this.currentZoom) * Math.min(1, dt * 4);
+      this.currentBearing =
+        Math.abs(diff) < 0.01 ? targetBearing : this.currentBearing + diff * Math.min(1, dt * 2.8);
+      const smooth = Math.min(1, dt * 4);
+      this.currentPitch =
+        Math.abs(58 - this.currentPitch) < 0.01
+          ? 58
+          : this.currentPitch + (58 - this.currentPitch) * smooth;
+      this.currentZoom =
+        Math.abs(18.0 - this.currentZoom) < 1e-4
+          ? 18.0
+          : this.currentZoom + (18.0 - this.currentZoom) * smooth;
 
       const lookAheadM = 7;
       const camLng = lng + (Math.sin(headingRad) * lookAheadM) / METERS_PER_DEG_LNG;
@@ -800,11 +844,7 @@ export class BrooklynMap {
     this.map.stop();
 
     this.flying = true;
-    this.lastJumpLng = NaN;
-    this.lastJumpLat = NaN;
-    this.lastJumpBearing = NaN;
-    this.lastJumpPitch = NaN;
-    this.lastJumpZoom = NaN;
+    this.resetJumpCache();
     this.currentBearing = bearing;
     this.cameraPullback = 0;
 
@@ -832,6 +872,7 @@ export class BrooklynMap {
       if (this.activeFlyEndHandler !== handleEnd) return;
       this.activeFlyEndHandler = null;
       this.flying = false;
+      this.resetJumpCache();
       this.map.off('moveend', handleEnd);
       const cb = this.pendingOnArrive;
       this.pendingOnArrive = null;
@@ -891,15 +932,7 @@ export class BrooklynMap {
   public toggleLookAngle(): LookAngle {
     this.lookAngle = this.lookAngle === 'forward' ? 'down' : 'forward';
     this.cameraPullback = 0;
-    const target = LOOK_ANGLE_TARGETS[this.lookAngle];
-    if (this.cameraMode === 'third-person') {
-      this.map.easeTo({
-        pitch: target.pitch,
-        zoom: target.zoom,
-        bearing: this.currentBearing,
-        duration: 420,
-      });
-    }
+    this.resetJumpCache();
     return this.lookAngle;
   }
 
@@ -910,22 +943,31 @@ export class BrooklynMap {
   }
 
   public cycleCameraMode(): CameraMode {
-    this.lastJumpLng = NaN;
-    this.lastJumpLat = NaN;
-    this.lastJumpBearing = NaN;
-    this.lastJumpPitch = NaN;
-    this.lastJumpZoom = NaN;
+    this.resetJumpCache();
+    if (this.activeFlyEndHandler) {
+      this.map.off('moveend', this.activeFlyEndHandler);
+      this.activeFlyEndHandler = null;
+    }
     if (this.cameraMode === 'third-person') {
       this.cameraMode = 'chase';
-      this.map.easeTo({ pitch: 58, zoom: 18.2, duration: 480 });
+      this.flying = false;
     } else if (this.cameraMode === 'chase') {
       this.cameraMode = 'overhead';
+      this.flying = true;
+      const handleEnd = () => {
+        if (this.activeFlyEndHandler !== handleEnd) return;
+        this.activeFlyEndHandler = null;
+        this.flying = false;
+        this.resetJumpCache();
+        this.map.off('moveend', handleEnd);
+      };
+      this.activeFlyEndHandler = handleEnd;
+      this.map.on('moveend', handleEnd);
       this.map.easeTo({ pitch: 0, zoom: 16.9, bearing: 0, duration: 480 });
     } else {
       this.cameraMode = 'third-person';
       this.cameraPullback = 0;
-      const target = LOOK_ANGLE_TARGETS[this.lookAngle];
-      this.map.easeTo({ pitch: target.pitch, zoom: target.zoom, duration: 480 });
+      this.flying = false;
     }
     return this.cameraMode;
   }

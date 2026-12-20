@@ -551,60 +551,109 @@ export class HudController {
     });
   }
 
+  private hudCache = new Map<string, string | number | boolean>();
+
+  private setText(key: string, node: HTMLElement, value: string): void {
+    if (this.hudCache.get(key) === value) return;
+    this.hudCache.set(key, value);
+    node.textContent = value;
+  }
+
+  private setClass(key: string, node: HTMLElement, value: string): void {
+    if (this.hudCache.get(key) === value) return;
+    this.hudCache.set(key, value);
+    node.className = value;
+  }
+
+  private setWidth(key: string, node: HTMLElement, value: string): void {
+    if (this.hudCache.get(key) === value) return;
+    this.hudCache.set(key, value);
+    node.style.width = value;
+  }
+
+  private setTransform(key: string, node: HTMLElement, value: string): void {
+    if (this.hudCache.get(key) === value) return;
+    this.hudCache.set(key, value);
+    node.style.transform = value;
+  }
+
+  private setToggle(key: string, node: HTMLElement, cls: string, on: boolean): void {
+    if (this.hudCache.get(key) === on) return;
+    this.hudCache.set(key, on);
+    node.classList.toggle(cls, on);
+  }
+
   public updateHud(snap: HudSnapshot): void {
     const hood = NEIGHBORHOOD_BY_ID[snap.neighborhood];
-    this.hoodName.textContent = snap.subZone
-      ? `${hood.name.toUpperCase()} · ${snap.subZone.toUpperCase()}`
-      : hood.name.toUpperCase();
+    this.setText(
+      'hoodName',
+      this.hoodName,
+      snap.subZone
+        ? `${hood.name.toUpperCase()} · ${snap.subZone.toUpperCase()}`
+        : hood.name.toUpperCase(),
+    );
     this.ftButtons.forEach((btn, id) => {
-      btn.classList.toggle('active', id === snap.neighborhood);
+      this.setToggle(`ft:${id}`, btn, 'active', id === snap.neighborhood);
     });
 
-    this.onlineCount.textContent = `${snap.onlineCount} ONLINE`;
-    this.wsStatusDot.className = `status-dot ${snap.wsConnected ? 'connected' : 'offline'}`;
-
-    this.activeHotSpotIds = new Set(
-      snap.hotSpotVenueIds?.length ? snap.hotSpotVenueIds : [snap.hotSpot.venueId],
+    this.setText('onlineCount', this.onlineCount, `${snap.onlineCount} ONLINE`);
+    this.setClass(
+      'wsDot',
+      this.wsStatusDot,
+      `status-dot ${snap.wsConnected ? 'connected' : 'offline'}`,
     );
+
+    const nextIds = snap.hotSpotVenueIds?.length ? snap.hotSpotVenueIds : [snap.hotSpot.venueId];
+    this.activeHotSpotIds.clear();
+    for (let i = 0; i < nextIds.length; i++) this.activeHotSpotIds.add(nextIds[i]);
+
     const hsVenue = VENUE_BY_ID[snap.hotSpot.venueId];
-    this.hotspotName.textContent = hsVenue ? hsVenue.name : 'Brooklyn Hot Spot';
-    this.hotspotDist.textContent = `${Math.round(snap.hotSpotDistMeters)}m`;
-    this.hotspotArrow.style.transform = `rotate(${snap.hotSpotArrowDeg - 90}deg)`;
+    this.setText('hsName', this.hotspotName, hsVenue ? hsVenue.name : 'Brooklyn Hot Spot');
+    this.setText('hsDist', this.hotspotDist, `${Math.round(snap.hotSpotDistMeters)}m`);
+    this.setTransform('hsArrow', this.hotspotArrow, `rotate(${(snap.hotSpotArrowDeg - 90).toFixed(1)}deg)`);
     const remSec = Math.max(0, Math.floor((snap.hotSpot.expiresAt - Date.now()) / 1000));
-    this.hotspotTimer.textContent = formatMmSs(remSec);
+    this.setText('hsTimer', this.hotspotTimer, formatMmSs(remSec));
 
     // Angry Baby 4-Star Meter
-    this.starNodes.forEach((node, idx) => {
-      const active = idx < snap.angryStars;
-      node.className = 'star-icon';
-      if (active) {
-        node.classList.add('on');
-        if (snap.angryStars >= 4) node.classList.add('critical', 'flash');
-        else if (snap.angryStars >= 3) node.classList.add('hot', 'flash');
-        else if (snap.angryStars >= 2) node.classList.add('hot');
+    for (let idx = 0; idx < this.starNodes.length; idx++) {
+      const node = this.starNodes[idx];
+      let cls = 'star-icon';
+      if (idx < snap.angryStars) {
+        cls += ' on';
+        if (snap.angryStars >= 4) cls += ' critical flash';
+        else if (snap.angryStars >= 3) cls += ' hot flash';
+        else if (snap.angryStars >= 2) cls += ' hot';
       } else {
-        node.classList.add('off');
+        cls += ' off';
       }
-    });
-
-    const labels = ['CHILL', 'SQUIRMY', 'FUSSY', 'LOUD!', 'MELTDOWN!'];
-    this.angryLabel.textContent = labels[Math.min(4, snap.angryStars)];
-    this.angryBarFill.style.width = `${Math.min(100, (snap.angryLevel / 4) * 100)}%`;
-
-    this.alertVignette.className =
-      snap.angryStars >= 4 ? 'level-4' : snap.angryStars >= 3 ? 'level-3' : '';
-    this.radarFrame.classList.toggle('alert', snap.angryStars >= 3);
-
-    if (snap.meltdownTimer !== null) {
-      this.meltdownWarning.classList.remove('hidden');
-      this.meltdownTimer.textContent = String(Math.ceil(snap.meltdownTimer));
-    } else {
-      this.meltdownWarning.classList.add('hidden');
+      this.setClass(`star:${idx}`, node, cls);
     }
 
-    this.scoreReadout.textContent = snap.score.toLocaleString();
-    this.comboBadge.classList.toggle('hidden', snap.combo <= 1.01);
-    this.comboBadge.textContent = `×${snap.combo.toFixed(2)}`;
+    const labels = ['CHILL', 'SQUIRMY', 'FUSSY', 'LOUD!', 'MELTDOWN!'];
+    this.setText('angryLabel', this.angryLabel, labels[Math.min(4, snap.angryStars)]);
+    this.setWidth(
+      'angryBar',
+      this.angryBarFill,
+      `${Math.min(100, (snap.angryLevel / 4) * 100).toFixed(1)}%`,
+    );
+
+    this.setClass(
+      'vignette',
+      this.alertVignette,
+      snap.angryStars >= 4 ? 'level-4' : snap.angryStars >= 3 ? 'level-3' : '',
+    );
+    this.setToggle('radarAlert', this.radarFrame, 'alert', snap.angryStars >= 3);
+
+    if (snap.meltdownTimer !== null) {
+      this.setToggle('mdHide', this.meltdownWarning, 'hidden', false);
+      this.setText('mdTimer', this.meltdownTimer, String(Math.ceil(snap.meltdownTimer)));
+    } else {
+      this.setToggle('mdHide', this.meltdownWarning, 'hidden', true);
+    }
+
+    this.setText('score', this.scoreReadout, snap.score.toLocaleString());
+    this.setToggle('comboHide', this.comboBadge, 'hidden', snap.combo <= 1.01);
+    this.setText('combo', this.comboBadge, `×${snap.combo.toFixed(2)}`);
 
     // Wake window
     const phaseMeta: Record<HudSnapshot['wakePhase'], { label: string; hint: string }> = {
@@ -614,38 +663,50 @@ export class HudController {
       nap: { label: 'NAP', hint: 'Golden bliss! Score free!' },
     };
     const pm = phaseMeta[snap.wakePhase];
-    this.wakePhaseLabel.textContent = pm.label;
-    this.wakePhaseLabel.className = `wake-pill ${snap.wakePhase}`;
-    this.wakePhaseHint.textContent = pm.hint;
-    this.wakeBarFill.style.width = `${Math.round(snap.wakeProgress * 100)}%`;
+    this.setText('wakeLabel', this.wakePhaseLabel, pm.label);
+    this.setClass('wakeCls', this.wakePhaseLabel, `wake-pill ${snap.wakePhase}`);
+    this.setText('wakeHint', this.wakePhaseHint, pm.hint);
+    this.setWidth('wakeBar', this.wakeBarFill, `${Math.round(snap.wakeProgress * 100)}%`);
 
-    this.energyPct.textContent = `${Math.round(snap.energy)}%`;
-    this.energyBarFill.style.width = `${Math.round(snap.energy)}%`;
+    const energyInt = Math.round(snap.energy);
+    this.setText('energyPct', this.energyPct, `${energyInt}%`);
+    this.setWidth('energyBar', this.energyBarFill, `${energyInt}%`);
 
-    this.radarGearName.textContent = GEAR_BY_ID[snap.gearId].shortName;
-    this.elevChip.textContent = snap.onPromenade
-      ? 'Promenade'
-      : snap.onPierLabel ?? `${snap.elevationM}m elev`;
-    this.elevChip.classList.toggle('promenade', snap.onPromenade || Boolean(snap.onPierLabel));
-    this.radarSpeed.textContent = `${snap.speedMph} mph`;
+    this.setText('radarGear', this.radarGearName, GEAR_BY_ID[snap.gearId].shortName);
+    this.setText(
+      'elevChip',
+      this.elevChip,
+      snap.onPromenade ? 'Promenade' : snap.onPierLabel ?? `${snap.elevationM}m elev`,
+    );
+    this.setToggle('elevProm', this.elevChip, 'promenade', snap.onPromenade || Boolean(snap.onPierLabel));
+    this.setText('radarSpeed', this.radarSpeed, `${snap.speedMph} mph`);
 
-    this.label3D.textContent = snap.groundMode === 'stylized' ? 'WORLD' : 'SAT';
-    this.labelLook.textContent = snap.lookAngle === 'forward' ? 'AHEAD' : 'DOWN';
-    this.labelCam.textContent =
+    this.setText('label3D', this.label3D, snap.groundMode === 'stylized' ? 'WORLD' : 'SAT');
+    this.setText('labelLook', this.labelLook, snap.lookAngle === 'forward' ? 'AHEAD' : 'DOWN');
+    this.setText(
+      'labelCam',
+      this.labelCam,
       snap.cameraMode === 'third-person'
         ? '3RD'
         : snap.cameraMode === 'chase'
           ? 'CHASE'
-          : 'MAP';
-    this.labelMute.textContent = snap.muted ? 'MUTE' : 'SFX';
+          : 'MAP',
+    );
+    this.setText('labelMute', this.labelMute, snap.muted ? 'MUTE' : 'SFX');
 
     // Quick dock cooldown indicators
-    this.dockFeedLabel.textContent =
-      snap.feedCooldownSec > 0 ? `FEED ${snap.feedCooldownSec}s` : 'FEED';
-    this.dockFeedBtn.classList.toggle('cooling', snap.feedCooldownSec > 0);
-    this.dockBurpLabel.textContent =
-      snap.burpCooldownSec > 0 ? `BURP ${snap.burpCooldownSec}s` : 'BURP';
-    this.dockBurpBtn.classList.toggle('cooling', snap.burpCooldownSec > 0);
+    this.setText(
+      'dockFeed',
+      this.dockFeedLabel,
+      snap.feedCooldownSec > 0 ? `FEED ${snap.feedCooldownSec}s` : 'FEED',
+    );
+    this.setToggle('dockFeedCool', this.dockFeedBtn, 'cooling', snap.feedCooldownSec > 0);
+    this.setText(
+      'dockBurp',
+      this.dockBurpLabel,
+      snap.burpCooldownSec > 0 ? `BURP ${snap.burpCooldownSec}s` : 'BURP',
+    );
+    this.setToggle('dockBurpCool', this.dockBurpBtn, 'cooling', snap.burpCooldownSec > 0);
 
     // Live-refresh open venue modal cooldown timers once per second
     if (this.lastVenueModalRef && !this.venueModal.classList.contains('hidden')) {
@@ -668,10 +729,10 @@ export class HudController {
 
     // Burp combo callout
     if (snap.burpReadyTimer > 0 && snap.activeMinigame === 'none') {
-      this.burpCallout.classList.remove('hidden');
-      this.burpTimer.textContent = `${Math.ceil(snap.burpReadyTimer)}s`;
+      this.setToggle('burpCallHide', this.burpCallout, 'hidden', false);
+      this.setText('burpCallTimer', this.burpTimer, `${Math.ceil(snap.burpReadyTimer)}s`);
     } else {
-      this.burpCallout.classList.add('hidden');
+      this.setToggle('burpCallHide', this.burpCallout, 'hidden', true);
     }
 
     // Venue prompt
@@ -686,18 +747,21 @@ export class HudController {
       const hotSuffix = this.isVenueHotSpot(snap.nearestVenue.id, snap.hotSpot.venueId)
         ? ' (2× HOT SPOT)'
         : '';
-      this.venuePromptName.textContent = snap.nearestVenue.name;
-      this.venuePromptMeta.textContent =
+      this.setText('vpName', this.venuePromptName, snap.nearestVenue.name);
+      this.setText(
+        'vpMeta',
+        this.venuePromptMeta,
         snap.venueCooldownSec > 0
           ? `${cat} • Visited recently (${formatMmSs(snap.venueCooldownSec)})${hotSuffix}`
-          : `${cat} • Press E to enter${hotSuffix}`;
-      this.venuePrompt.classList.remove('hidden');
+          : `${cat} • Press E to enter${hotSuffix}`,
+      );
+      this.setToggle('vpHide', this.venuePrompt, 'hidden', false);
     } else {
-      this.venuePrompt.classList.add('hidden');
+      this.setToggle('vpHide', this.venuePrompt, 'hidden', true);
     }
 
     // Active mini-game overlays
-    this.feedMinigame.classList.toggle('hidden', snap.activeMinigame !== 'feed');
+    this.setToggle('feedHide', this.feedMinigame, 'hidden', snap.activeMinigame !== 'feed');
     if (snap.activeMinigame === 'feed') {
       this.feedZone.style.left = `${snap.feedState.zoneStart * 100}%`;
       this.feedZone.style.width = `${snap.feedState.zoneWidth * 100}%`;
@@ -705,13 +769,17 @@ export class HudController {
       this.feedProgressFill.style.width = `${snap.feedState.progress * 100}%`;
     }
 
-    this.burpMinigame.classList.toggle('hidden', snap.activeMinigame !== 'burp');
+    this.setToggle('burpHide', this.burpMinigame, 'hidden', snap.activeMinigame !== 'burp');
     if (snap.activeMinigame === 'burp') {
       const { cursor, hits, feedback, inSweetZone, triesLeft } = snap.burpState;
       this.burpCursor.style.left = `${cursor * 100}%`;
-      this.burpCursor.classList.toggle('in-zone', inSweetZone);
-      this.burpSweet.classList.toggle('lit', inSweetZone);
-      this.burpPatBtn.textContent = inSweetZone ? 'PAT NOW! (SPACE)' : 'PAT (SPACE)';
+      this.setToggle('burpCurZone', this.burpCursor, 'in-zone', inSweetZone);
+      this.setToggle('burpSweetLit', this.burpSweet, 'lit', inSweetZone);
+      this.setText(
+        'burpPatText',
+        this.burpPatBtn,
+        inSweetZone ? 'PAT NOW! (SPACE)' : 'PAT (SPACE)',
+      );
 
       const misses = 5 - triesLeft - hits;
       const showTries =
@@ -719,14 +787,15 @@ export class HudController {
         hits < 3 &&
         triesLeft > 0 &&
         !feedback.includes('Tries left');
-      this.burpFeedback.textContent = showTries
-        ? `${feedback} · Tries left: ${triesLeft}`
-        : feedback;
+      this.setText(
+        'burpFeedback',
+        this.burpFeedback,
+        showTries ? `${feedback} · Tries left: ${triesLeft}` : feedback,
+      );
 
       for (let i = 0; i < 3; i++) {
         const pip = el(`burp-pip-${i}`);
-        pip.className = 'burp-pip';
-        if (i < hits) pip.classList.add('hit');
+        this.setClass(`burpPip:${i}`, pip, i < hits ? 'burp-pip hit' : 'burp-pip');
       }
     }
   }
