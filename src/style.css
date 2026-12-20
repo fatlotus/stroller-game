@@ -1,6 +1,6 @@
 :root {
   --bg-obsidian: #0f0d0c;
-  --surface: rgba(16, 14, 12, 0.86);
+  --surface: rgba(15, 12, 10, 0.90);
   --surface-strong: rgba(14, 12, 11, 0.94);
   --surface-elevated: rgba(29, 25, 22, 0.95);
   --border-subtle: rgba(242, 232, 213, 0.14);
@@ -415,7 +415,6 @@ kbd {
   background: var(--surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  backdrop-filter: blur(8px);
   box-shadow: var(--shadow-hud);
 }
 
@@ -749,7 +748,6 @@ kbd {
   font-size: 10px;
   font-weight: 700;
   cursor: pointer;
-  backdrop-filter: blur(8px);
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 
@@ -934,7 +932,6 @@ kbd {
   color: var(--text-primary);
   cursor: pointer;
   box-shadow: var(--shadow-hud);
-  backdrop-filter: blur(8px);
 }
 
 .prompt-key {
@@ -977,7 +974,6 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  backdrop-filter: blur(10px);
 }
 
 .minigame-head {
@@ -1147,7 +1143,6 @@ kbd {
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
-  backdrop-filter: blur(8px);
 }
 
 .dock-btn:hover {
@@ -1168,11 +1163,10 @@ kbd {
   font-family: var(--font-mono);
   font-size: 9px;
   color: rgba(246, 240, 228, 0.86);
-  background: rgba(14, 12, 11, 0.72);
+  background: rgba(15, 12, 10, 0.88);
   padding: 3px 10px;
   border-radius: 3px;
   text-align: center;
-  backdrop-filter: blur(4px);
 }
 
 /* Bottom-Right Touch Pad */
@@ -1201,7 +1195,6 @@ kbd {
   color: var(--text-primary);
   font-size: 13px;
   cursor: pointer;
-  backdrop-filter: blur(6px);
 }
 
 .pad-btn:active,

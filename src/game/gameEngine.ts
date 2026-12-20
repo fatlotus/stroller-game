@@ -110,6 +110,7 @@ export class GameEngine {
 
   private rafId: number | null = null;
   private lastTs = 0;
+  private avgFrameMs = 16.7;
   private lastHudPush = 0;
   private running = false;
   private idleRegroundCount = 0;
@@ -416,8 +417,11 @@ export class GameEngine {
     this.spawnNpcsAround(this.lng, this.lat);
 
     this.running = true;
-    (window as unknown as { __gtsPerf?: () => unknown }).__gtsPerf = () =>
-      this.layer3D.getPerfStats();
+    (window as unknown as { __gtsPerf?: () => unknown }).__gtsPerf = () => ({
+      ...this.layer3D.getPerfStats(),
+      frameMs: Math.round(this.avgFrameMs * 10) / 10,
+      fps: Math.round(1000 / Math.max(1, this.avgFrameMs)),
+    });
     this.lastTs = performance.now();
     this.mp.connect(this.playerName, this.gearId, this.neighborhood, this.lng, this.lat, this.heading);
     this.sound.venueChime();
@@ -949,7 +953,12 @@ export class GameEngine {
 
   private loop = (ts: number): void => {
     if (!this.running) return;
-    const dt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
+    const rawDelta = ts - this.lastTs;
+    if (rawDelta > 0) {
+      const clampedMs = Math.min(2000, rawDelta);
+      this.avgFrameMs = this.avgFrameMs * 0.9 + clampedMs * 0.1;
+    }
+    const dt = Math.min(0.05, Math.max(0.001, rawDelta / 1000));
     this.lastTs = ts;
 
     this.updatePhysics(dt);

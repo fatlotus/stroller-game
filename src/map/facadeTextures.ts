@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import type { BuildingStyle } from '../../shared/types';
 
 export interface CutawayUniforms {
   uPlayerPos: { value: THREE.Vector3 };
@@ -91,6 +90,27 @@ export function attachCutawayShader(
   return mat;
 }
 
+export const FACADE_LAYER_INDEX = {
+  brownstone: 0,
+  limestone: 1,
+  federal_brick: 2,
+  clapboard: 3,
+  prewar_apt: 4,
+  industrial: 5,
+  civic: 6,
+  modern: 7,
+  storefront: 8,
+  stoopBase: 9,
+  roof: 10,
+  slateRoof: 11,
+  solid: 12,
+} as const;
+
+export type FacadeLayerIndex = (typeof FACADE_LAYER_INDEX)[keyof typeof FACADE_LAYER_INDEX];
+
+const ATLAS_SIZE = 512;
+const ATLAS_LAYERS = 13;
+
 function seededRand(seed: number): () => number {
   let s = seed % 2147483647;
   if (s <= 0) s += 2147483646;
@@ -100,19 +120,17 @@ function seededRand(seed: number): () => number {
   };
 }
 
-function finalizeTexture(canvas: HTMLCanvasElement, repeat = true): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  if (repeat) {
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-  }
-  tex.anisotropy = 4;
-  tex.generateMipmaps = true;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.needsUpdate = true;
-  return tex;
+function tileCanvasTo512(src: HTMLCanvasElement): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = ATLAS_SIZE;
+  out.height = ATLAS_SIZE;
+  const ctx = out.getContext('2d')!;
+  const half = ATLAS_SIZE / 2;
+  ctx.drawImage(src, 0, 0, half, half);
+  ctx.drawImage(src, half, 0, half, half);
+  ctx.drawImage(src, 0, half, half, half);
+  ctx.drawImage(src, half, half, half, half);
+  return out;
 }
 
 function drawGlassPane(
@@ -344,7 +362,7 @@ function drawWindow(
 }
 
 // 1. Carved chocolate brownstone masonry, recessed tall arched parlor windows, warm curtains
-function makeBrownstoneTexture(): THREE.CanvasTexture {
+function makeBrownstoneTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -414,11 +432,11 @@ function makeBrownstoneTexture(): THREE.CanvasTexture {
     }
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // 2. Pale creamy Beaux-Arts carved limestone blocks, ornate keystones, dark-mullion windows
-function makeLimestoneTexture(): THREE.CanvasTexture {
+function makeLimestoneTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -482,11 +500,11 @@ function makeLimestoneTexture(): THREE.CanvasTexture {
     }
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // 3. Warm Brooklyn red brick, bright white wood lintels & white sash frames, dark forest/charcoal shutters
-function makeFederalBrickTexture(): THREE.CanvasTexture {
+function makeFederalBrickTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -540,11 +558,11 @@ function makeFederalBrickTexture(): THREE.CanvasTexture {
     }
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // 4. Painted horizontal wood-siding clapboard in warm light tint so vertex colors vary cream/sage/slate-blue
-function makeClapboardTexture(): THREE.CanvasTexture {
+function makeClapboardTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -610,11 +628,11 @@ function makeClapboardTexture(): THREE.CanvasTexture {
     }
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // 5. Warm buff/ochre pre-war apartment brick with stone belt courses & wrought-iron fire escapes
-function makePrewarAptTexture(): THREE.CanvasTexture {
+function makePrewarAptTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -715,11 +733,11 @@ function makePrewarAptTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // 6. Williamsburg weathered ochre/rust warehouse brick with wide steel-mullion factory loft windows
-function makeIndustrialTexture(): THREE.CanvasTexture {
+function makeIndustrialTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -772,11 +790,11 @@ function makeIndustrialTexture(): THREE.CanvasTexture {
     }
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // 7. Pale carved granite/sandstone institutional facade with tall Gothic/Romanesque arched windows
-function makeCivicTexture(): THREE.CanvasTexture {
+function makeCivicTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -840,11 +858,11 @@ function makeCivicTexture(): THREE.CanvasTexture {
     });
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // 8. Charcoal/limestone piers, floor-to-ceiling tinted reflective curtain-wall glass, glass balcony railings
-function makeModernTexture(): THREE.CanvasTexture {
+function makeModernTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -918,11 +936,11 @@ function makeModernTexture(): THREE.CanvasTexture {
     }
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // Specialized 1: Ground-floor Brooklyn retail/cafe storefront
-function makeStorefrontTexture(): THREE.CanvasTexture {
+function makeStorefrontTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -1041,11 +1059,11 @@ function makeStorefrontTexture(): THREE.CanvasTexture {
     ctx.fillRect(rand() * size, size - 22 - rand() * 14, 6 + rand() * 20, 36);
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // Specialized 2: Rusticated stone raised basement with wrought-iron railings & arched brownstone door
-function makeStoopBaseTexture(): THREE.CanvasTexture {
+function makeStoopBaseTexture(): HTMLCanvasElement {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -1151,11 +1169,11 @@ function makeStoopBaseTexture(): THREE.CanvasTexture {
     ctx.fill();
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // Specialized 3: Dark textured slate shingles for gabled, mansard, and spire roofs
-function makeSlateRoofTexture(): THREE.CanvasTexture {
+function makeSlateRoofTexture(): HTMLCanvasElement {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -1185,11 +1203,11 @@ function makeSlateRoofTexture(): THREE.CanvasTexture {
     }
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 // Tar-and-gravel flat roof
-function makeRoofTexture(): THREE.CanvasTexture {
+function makeRoofTexture(): HTMLCanvasElement {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -1215,123 +1233,147 @@ function makeRoofTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  return finalizeTexture(canvas);
+  return canvas;
 }
 
 export interface FacadeMaterialSet {
-  walls: Record<BuildingStyle, THREE.MeshLambertMaterial>;
-  storefront: THREE.MeshLambertMaterial;
-  stoopBase: THREE.MeshLambertMaterial;
-  roof: THREE.MeshLambertMaterial;
-  slateRoof: THREE.MeshLambertMaterial;
-  cornice: THREE.MeshLambertMaterial;
-  solidWalls: Record<BuildingStyle, THREE.MeshLambertMaterial>;
-  solidStorefront: THREE.MeshLambertMaterial;
-  solidStoopBase: THREE.MeshLambertMaterial;
-  solidRoof: THREE.MeshLambertMaterial;
-  solidSlateRoof: THREE.MeshLambertMaterial;
-  solidCornice: THREE.MeshLambertMaterial;
+  atlasSolid: THREE.MeshLambertMaterial;
+  atlasCutaway: THREE.MeshLambertMaterial;
   cutawayUniforms: CutawayUniforms;
   dispose: () => void;
 }
 
-export function createFacadeMaterials(): FacadeMaterialSet {
-  const wallTextures: Record<BuildingStyle, THREE.CanvasTexture> = {
-    brownstone: makeBrownstoneTexture(),
-    limestone: makeLimestoneTexture(),
-    federal_brick: makeFederalBrickTexture(),
-    clapboard: makeClapboardTexture(),
-    prewar_apt: makePrewarAptTexture(),
-    industrial: makeIndustrialTexture(),
-    civic: makeCivicTexture(),
-    modern: makeModernTexture(),
+function attachFacadeAtlasShader(
+  mat: THREE.MeshLambertMaterial,
+  facadeArrayTex: THREE.DataArrayTexture,
+  withCutaway: boolean,
+  uniforms: CutawayUniforms,
+): THREE.MeshLambertMaterial {
+  mat.customProgramCacheKey = () =>
+    withCutaway ? 'brooklyn-atlas-cutaway-v1' : 'brooklyn-atlas-solid-v1';
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uFacadeArray = { value: facadeArrayTex };
+    if (withCutaway) {
+      shader.uniforms.uPlayerPos = uniforms.uPlayerPos;
+      shader.uniforms.uCamPos = uniforms.uCamPos;
+      shader.uniforms.uCutawayOn = uniforms.uCutawayOn;
+    }
+
+    const vertPars = withCutaway
+      ? `attribute float aTexLayer;\nvarying vec2 vFacadeUv;\nvarying float vTexLayer;\n${CUTAWAY_VERT_PARS}`
+      : `attribute float aTexLayer;\nvarying vec2 vFacadeUv;\nvarying float vTexLayer;`;
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${vertPars}`)
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>\nvFacadeUv = uv;\nvTexLayer = aTexLayer;`,
+      );
+
+    if (withCutaway) {
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>\n${CUTAWAY_VERT_BODY}`,
+      );
+    }
+
+    const fragPars = withCutaway
+      ? `uniform mediump sampler2DArray uFacadeArray;\nvarying vec2 vFacadeUv;\nvarying float vTexLayer;\n${CUTAWAY_FRAG_PARS}`
+      : `uniform mediump sampler2DArray uFacadeArray;\nvarying vec2 vFacadeUv;\nvarying float vTexLayer;`;
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${fragPars}`)
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>\ndiffuseColor *= texture(uFacadeArray, vec3(vFacadeUv, floor(vTexLayer + 0.5)));`,
+      );
+
+    if (withCutaway) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>\n${CUTAWAY_FRAG_BODY}`,
+      );
+    }
   };
 
-  const storefrontTex = makeStorefrontTexture();
-  const stoopBaseTex = makeStoopBaseTexture();
-  const roofTex = makeRoofTexture();
-  const slateRoofTex = makeSlateRoofTexture();
+  return mat;
+}
 
-  const makeMat = (map?: THREE.CanvasTexture, color = '#ffffff') =>
-    attachCutawayShader(
-      new THREE.MeshLambertMaterial({
-        map,
-        color,
-        vertexColors: true,
-        side: THREE.DoubleSide,
-      }),
-      cutawayUniforms,
-    );
+export function createFacadeMaterials(): FacadeMaterialSet {
+  const layerCanvases: HTMLCanvasElement[] = [
+    makeBrownstoneTexture(),
+    makeLimestoneTexture(),
+    makeFederalBrickTexture(),
+    makeClapboardTexture(),
+    makePrewarAptTexture(),
+    makeIndustrialTexture(),
+    makeCivicTexture(),
+    makeModernTexture(),
+    makeStorefrontTexture(),
+    makeStoopBaseTexture(),
+    tileCanvasTo512(makeRoofTexture()),
+    tileCanvasTo512(makeSlateRoofTexture()),
+  ];
 
-  const makeSolidMat = (map?: THREE.CanvasTexture, color = '#ffffff') =>
+  const rowBytes = ATLAS_SIZE * 4;
+  const sliceBytes = ATLAS_SIZE * rowBytes;
+  const data = new Uint8Array(sliceBytes * ATLAS_LAYERS);
+
+  // Flip each 512x512 canvas vertically on copy because DataArrayTexture has flipY = false
+  for (let layerIdx = 0; layerIdx < layerCanvases.length; layerIdx++) {
+    const ctx = layerCanvases[layerIdx].getContext('2d')!;
+    const src = ctx.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data;
+    const layerOffset = layerIdx * sliceBytes;
+    for (let srcY = 0; srcY < ATLAS_SIZE; srcY++) {
+      const dstY = ATLAS_SIZE - 1 - srcY;
+      const srcStart = srcY * rowBytes;
+      const dstStart = layerOffset + dstY * rowBytes;
+      data.set(src.subarray(srcStart, srcStart + rowBytes), dstStart);
+    }
+  }
+
+  // Layer 12 (solid): pure white RGBA (255,255,255,255) for vertex-colored trims & rooftop props
+  data.fill(255, FACADE_LAYER_INDEX.solid * sliceBytes);
+
+  const facadeArrayTex = new THREE.DataArrayTexture(data, ATLAS_SIZE, ATLAS_SIZE, ATLAS_LAYERS);
+  facadeArrayTex.colorSpace = THREE.SRGBColorSpace;
+  facadeArrayTex.wrapS = THREE.RepeatWrapping;
+  facadeArrayTex.wrapT = THREE.RepeatWrapping;
+  facadeArrayTex.magFilter = THREE.LinearFilter;
+  facadeArrayTex.minFilter = THREE.LinearMipmapLinearFilter;
+  facadeArrayTex.generateMipmaps = true;
+  facadeArrayTex.anisotropy = 4;
+  facadeArrayTex.needsUpdate = true;
+
+  const atlasSolid = attachFacadeAtlasShader(
     new THREE.MeshLambertMaterial({
-      map,
-      color,
+      vertexColors: true,
+      side: THREE.FrontSide,
+    }),
+    facadeArrayTex,
+    false,
+    cutawayUniforms,
+  );
+
+  const atlasCutaway = attachFacadeAtlasShader(
+    new THREE.MeshLambertMaterial({
       vertexColors: true,
       side: THREE.DoubleSide,
-    });
-
-  const materials: FacadeMaterialSet = {
-    walls: {
-      brownstone: makeMat(wallTextures.brownstone),
-      limestone: makeMat(wallTextures.limestone),
-      federal_brick: makeMat(wallTextures.federal_brick),
-      clapboard: makeMat(wallTextures.clapboard),
-      prewar_apt: makeMat(wallTextures.prewar_apt),
-      industrial: makeMat(wallTextures.industrial),
-      civic: makeMat(wallTextures.civic),
-      modern: makeMat(wallTextures.modern),
-    },
-    storefront: makeMat(storefrontTex),
-    stoopBase: makeMat(stoopBaseTex),
-    roof: makeMat(roofTex),
-    slateRoof: makeMat(slateRoofTex),
-    cornice: attachCutawayShader(
-      new THREE.MeshLambertMaterial({
-        color: '#5c4b3f',
-        vertexColors: true,
-      }),
-      cutawayUniforms,
-    ),
-    solidWalls: {
-      brownstone: makeSolidMat(wallTextures.brownstone),
-      limestone: makeSolidMat(wallTextures.limestone),
-      federal_brick: makeSolidMat(wallTextures.federal_brick),
-      clapboard: makeSolidMat(wallTextures.clapboard),
-      prewar_apt: makeSolidMat(wallTextures.prewar_apt),
-      industrial: makeSolidMat(wallTextures.industrial),
-      civic: makeSolidMat(wallTextures.civic),
-      modern: makeSolidMat(wallTextures.modern),
-    },
-    solidStorefront: makeSolidMat(storefrontTex),
-    solidStoopBase: makeSolidMat(stoopBaseTex),
-    solidRoof: makeSolidMat(roofTex),
-    solidSlateRoof: makeSolidMat(slateRoofTex),
-    solidCornice: new THREE.MeshLambertMaterial({
-      color: '#5c4b3f',
-      vertexColors: true,
     }),
+    facadeArrayTex,
+    true,
+    cutawayUniforms,
+  );
+
+  return {
+    atlasSolid,
+    atlasCutaway,
     cutawayUniforms,
     dispose: () => {
-      Object.values(wallTextures).forEach((t) => t.dispose());
-      storefrontTex.dispose();
-      stoopBaseTex.dispose();
-      roofTex.dispose();
-      slateRoofTex.dispose();
-      Object.values(materials.walls).forEach((m) => m.dispose());
-      materials.storefront.dispose();
-      materials.stoopBase.dispose();
-      materials.roof.dispose();
-      materials.slateRoof.dispose();
-      materials.cornice.dispose();
-      Object.values(materials.solidWalls).forEach((m) => m.dispose());
-      materials.solidStorefront.dispose();
-      materials.solidStoopBase.dispose();
-      materials.solidRoof.dispose();
-      materials.solidSlateRoof.dispose();
-      materials.solidCornice.dispose();
+      facadeArrayTex.dispose();
+      atlasSolid.dispose();
+      atlasCutaway.dispose();
     },
   };
-
-  return materials;
 }

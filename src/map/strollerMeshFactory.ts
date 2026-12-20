@@ -425,6 +425,385 @@ const _npcGeo = {
 };
 
 let _leashLineMat: THREE.LineBasicMaterial | null = null;
+const _npcMergedMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+const _npcBodyGeoCache = new Map<string, THREE.BufferGeometry>();
+
+interface MergedPart {
+  geo: THREE.BufferGeometry;
+  color: string;
+  pos?: [number, number, number];
+  rot?: [number, number, number];
+  scale?: [number, number, number];
+  matrix?: THREE.Matrix4;
+}
+
+function mergeColoredParts(parts: MergedPart[]): THREE.BufferGeometry {
+  const prepared: Array<{ geo: THREE.BufferGeometry; shouldDispose: boolean; part: MergedPart }> = [];
+  let totalVerts = 0;
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    let g: THREE.BufferGeometry = part.geo;
+    let shouldDispose = false;
+    if (g.index !== null) {
+      g = g.toNonIndexed();
+      shouldDispose = true;
+    }
+    if (!g.getAttribute('normal')) {
+      if (!shouldDispose) {
+        g = g.clone();
+        shouldDispose = true;
+      }
+      g.computeVertexNormals();
+    }
+    const posAttr = g.getAttribute('position');
+    if (posAttr) {
+      totalVerts += posAttr.count;
+      prepared.push({ geo: g, shouldDispose, part });
+    } else if (shouldDispose) {
+      g.dispose();
+    }
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+
+  const tmpPos = new THREE.Vector3();
+  const tmpNorm = new THREE.Vector3();
+  const tmpQuat = new THREE.Quaternion();
+  const tmpEuler = new THREE.Euler();
+  const tmpScale = new THREE.Vector3();
+  const tmpMat = new THREE.Matrix4();
+  const tmpNormalMat = new THREE.Matrix3();
+  const tmpColor = new THREE.Color();
+
+  let offset = 0;
+  for (let p = 0; p < prepared.length; p++) {
+    const { geo, shouldDispose, part } = prepared[p];
+    const posAttr = geo.getAttribute('position');
+    const normAttr = geo.getAttribute('normal');
+    const count = posAttr.count;
+
+    if (part.matrix) {
+      tmpMat.copy(part.matrix);
+    } else {
+      const [px, py, pz] = part.pos ?? [0, 0, 0];
+      const [rx, ry, rz] = part.rot ?? [0, 0, 0];
+      const [sx, sy, sz] = part.scale ?? [1, 1, 1];
+      tmpPos.set(px, py, pz);
+      tmpEuler.set(rx, ry, rz);
+      tmpQuat.setFromEuler(tmpEuler);
+      tmpScale.set(sx, sy, sz);
+      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+    }
+
+    tmpNormalMat.getNormalMatrix(tmpMat);
+    tmpColor.set(part.color);
+    const cr = tmpColor.r;
+    const cg = tmpColor.g;
+    const cb = tmpColor.b;
+
+    for (let i = 0; i < count; i++) {
+      tmpPos.fromBufferAttribute(posAttr, i).applyMatrix4(tmpMat);
+      tmpNorm.fromBufferAttribute(normAttr, i).applyMatrix3(tmpNormalMat).normalize();
+
+      positions[offset] = tmpPos.x;
+      positions[offset + 1] = tmpPos.y;
+      positions[offset + 2] = tmpPos.z;
+
+      normals[offset] = tmpNorm.x;
+      normals[offset + 1] = tmpNorm.y;
+      normals[offset + 2] = tmpNorm.z;
+
+      colors[offset] = cr;
+      colors[offset + 1] = cg;
+      colors[offset + 2] = cb;
+
+      offset += 3;
+    }
+
+    if (shouldDispose) {
+      geo.dispose();
+    }
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+function makeTransformMatrix(
+  px: number,
+  py: number,
+  pz: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+): THREE.Matrix4 {
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz));
+  return m.compose(new THREE.Vector3(px, py, pz), q, new THREE.Vector3(1, 1, 1));
+}
+
+function getNpcBodyGeometry(kind: NpcKind, color: string): THREE.BufferGeometry {
+  const cacheKey = `${kind}:${color}`;
+  const cached = _npcBodyGeoCache.get(cacheKey);
+  if (cached) return cached;
+
+  const seed = hashNpcSeed(color);
+  const skinTones = ['#dfb89a', '#c6936e', '#ecd0b6', '#8d5b3c', '#b77f56'];
+  const hairTones = ['#2a1e16', '#3c2a1e', '#171514', '#5c3c24', '#85603c'];
+  const toteColors = ['#e6dcc8', '#d2a36b', '#526856', '#3d516b', '#b85a47'];
+  const scarfColors = ['#c95742', '#d4a146', '#4c6d5c', '#546e8a', '#dfd4c1'];
+
+  const skinColor = skinTones[seed % skinTones.length];
+  const hairColor = hairTones[(seed >> 2) % hairTones.length];
+  const coatColor = color;
+
+  const torsoGeo = (_npcGeo.torso ??= new THREE.BoxGeometry(0.42, 0.62, 0.25));
+  const headGeo = (_npcGeo.head ??= new THREE.SphereGeometry(0.18, 12, 10));
+  const hairGeo = (_npcGeo.hair ??= new THREE.SphereGeometry(
+    0.192,
+    10,
+    8,
+    0,
+    Math.PI * 2,
+    0,
+    Math.PI * 0.56,
+  ));
+  const armGeo = (_npcGeo.arm ??= new THREE.BoxGeometry(0.11, 0.5, 0.11));
+
+  // For prop-bearing NPCs we bake bodyMesh in group space so wheels/dogs stay planted on the sidewalk.
+  const personZ = kind === 'stroller_parent' ? 0.42 : 0;
+  const parts: MergedPart[] = [];
+
+  parts.push({ geo: torsoGeo, color: coatColor, pos: [0, 1.04, personZ] });
+  parts.push({ geo: headGeo, color: skinColor, pos: [0, 1.56, personZ] });
+  parts.push({ geo: hairGeo, color: hairColor, pos: [0, 1.58, personZ + 0.02] });
+
+  const leftArmRotX =
+    kind === 'bike'
+      ? 0.85
+      : kind === 'stroller_parent'
+        ? 0.88
+        : kind === 'jogger'
+          ? -0.35
+          : 0.12;
+  const rightArmRotX =
+    kind === 'dogwalker'
+      ? 0.52
+      : kind === 'bike'
+        ? 0.85
+        : kind === 'stroller_parent'
+          ? 0.88
+          : kind === 'coffee_walker'
+            ? 0.82
+            : kind === 'jogger'
+              ? 0.35
+              : -0.12;
+
+  const leftArmMat = makeTransformMatrix(-0.26, 1.28, personZ, leftArmRotX);
+  const rightArmMat = makeTransformMatrix(0.26, 1.28, personZ, rightArmRotX);
+  const armOffsetMat = makeTransformMatrix(0, -0.22, 0);
+
+  parts.push({
+    geo: armGeo,
+    color: coatColor,
+    matrix: leftArmMat.clone().multiply(armOffsetMat),
+  });
+  parts.push({
+    geo: armGeo,
+    color: coatColor,
+    matrix: rightArmMat.clone().multiply(armOffsetMat),
+  });
+
+  const addCanvasTote = (side: -1 | 1) => {
+    const toteColor = toteColors[(seed >> 1) % toteColors.length];
+    parts.push({
+      geo: (_npcGeo.tote ??= new THREE.BoxGeometry(0.1, 0.34, 0.28)),
+      color: toteColor,
+      pos: [side * 0.28, 0.88, personZ + 0.02],
+      rot: [0, 0, side * 0.08],
+    });
+    parts.push({
+      geo: (_npcGeo.toteStrap ??= new THREE.BoxGeometry(0.05, 0.28, 0.06)),
+      color: '#cbbca2',
+      pos: [side * 0.23, 1.18, personZ + 0.02],
+    });
+  };
+
+  if (kind === 'dogwalker') {
+    const dogFur = seed % 2 === 0 ? '#b98b5b' : '#4a3d33';
+    const dogX = 0.32;
+    const dogZ = -0.95;
+    parts.push({
+      geo: (_npcGeo.dogBody ??= new THREE.BoxGeometry(0.24, 0.23, 0.48)),
+      color: dogFur,
+      pos: [dogX, 0.29, dogZ],
+    });
+    parts.push({
+      geo: (_npcGeo.dogHead ??= new THREE.SphereGeometry(0.125, 8, 8)),
+      color: dogFur,
+      pos: [dogX, 0.43, dogZ - 0.25],
+    });
+    const dLegGeo = (_npcGeo.dogLeg ??= new THREE.BoxGeometry(0.06, 0.18, 0.06));
+    for (const [lx, lz] of [
+      [-0.08, -0.16],
+      [0.08, -0.16],
+      [-0.08, 0.16],
+      [0.08, 0.16],
+    ]) {
+      parts.push({
+        geo: dLegGeo,
+        color: dogFur,
+        pos: [dogX + lx, 0.09, dogZ + lz],
+      });
+    }
+  } else if (kind === 'bike') {
+    const wheelGeo = (_npcGeo.bikeWheel ??= new THREE.CylinderGeometry(0.32, 0.32, 0.06, 12));
+    parts.push({
+      geo: wheelGeo,
+      color: '#151515',
+      pos: [0, 0.32, -0.68],
+      rot: [0, 0, Math.PI / 2],
+    });
+    parts.push({
+      geo: wheelGeo,
+      color: '#151515',
+      pos: [0, 0.32, 0.54],
+      rot: [0, 0, Math.PI / 2],
+    });
+    parts.push({
+      geo: (_npcGeo.bikeFrame ??= new THREE.BoxGeometry(0.08, 0.14, 1.15)),
+      color: '#d95d39',
+      pos: [0, 0.56, -0.08],
+    });
+  } else if (kind === 'stroller_parent') {
+    const strollerPalettes = [
+      { body: '#404a4f', canopy: '#2b3236', accent: '#9e7045' },
+      { body: '#4f5d4f', canopy: '#344035', accent: '#b88b58' },
+      { body: '#6e5e56', canopy: '#4b3f39', accent: '#2c2c2c' },
+      { body: '#36495c', canopy: '#223140', accent: '#a8764a' },
+    ];
+    const pal = strollerPalettes[seed % strollerPalettes.length];
+
+    const addSwivelWheel = (x: number, r: number, z: number) => {
+      parts.push({
+        geo: getNpcStrollerWheelGeo(r),
+        color: '#151517',
+        pos: [x, r, z],
+        rot: [0, 0, Math.PI / 2],
+      });
+    };
+
+    // Compact Brooklyn stroller wheels
+    addSwivelWheel(-0.27, 0.13, -0.78);
+    addSwivelWheel(0.27, 0.13, -0.78);
+    addSwivelWheel(-0.29, 0.17, -0.18);
+    addSwivelWheel(0.29, 0.17, -0.18);
+
+    // Side rails leading up to handlebar
+    const strutGeo = (_npcGeo.strollerStrut ??= new THREE.CylinderGeometry(0.02, 0.02, 0.78, 6));
+    for (const sx of [-0.27, 0.27]) {
+      parts.push({
+        geo: strutGeo,
+        color: '#222427',
+        pos: [sx, 0.58, -0.09],
+        rot: [0.42, 0, 0],
+      });
+    }
+
+    // Compact bassinet body
+    parts.push({
+      geo: (_npcGeo.strollerBassinet ??= new THREE.BoxGeometry(0.54, 0.32, 0.74)),
+      color: pal.body,
+      pos: [0, 0.64, -0.5],
+    });
+
+    // Arched hood canopy
+    parts.push({
+      geo: (_npcGeo.strollerCanopy ??= new THREE.SphereGeometry(
+        0.29,
+        12,
+        8,
+        0,
+        Math.PI * 2,
+        0,
+        Math.PI * 0.52,
+      )),
+      color: pal.canopy,
+      pos: [0, 0.78, -0.34],
+      scale: [1, 0.9, 1.05],
+    });
+
+    // Baby peeking out
+    parts.push({
+      geo: (_npcGeo.strollerBaby ??= new THREE.SphereGeometry(0.095, 8, 8)),
+      color: '#f0dac8',
+      pos: [0, 0.82, -0.62],
+    });
+
+    // Handlebar positioned right at parent's hands
+    parts.push({
+      geo: (_npcGeo.strollerHandle ??= new THREE.CylinderGeometry(0.026, 0.026, 0.56, 8)),
+      color: pal.accent,
+      pos: [0, 0.94, 0.08],
+      rot: [0, 0, Math.PI / 2],
+    });
+  } else if (kind === 'coffee_walker') {
+    parts.push({
+      geo: (_npcGeo.scarfCoffee ??= new THREE.BoxGeometry(0.35, 0.12, 0.29)),
+      color: scarfColors[seed % scarfColors.length],
+      pos: [0, 1.33, personZ],
+    });
+
+    // Canvas tote bag on left shoulder
+    addCanvasTote(-1);
+
+    // Iced coffee / matcha cup held level in bent right hand
+    const isMatcha = seed % 2 === 0;
+    const cupMat = rightArmMat.clone().multiply(makeTransformMatrix(0, -0.44, -0.06, -0.82));
+    parts.push({
+      geo: (_npcGeo.coffeeCup ??= new THREE.CylinderGeometry(0.046, 0.036, 0.15, 10)),
+      color: isMatcha ? '#88b36d' : '#c9a684',
+      matrix: cupMat,
+    });
+    parts.push({
+      geo: (_npcGeo.coffeeLid ??= new THREE.CylinderGeometry(0.05, 0.05, 0.022, 10)),
+      color: '#f1ede6',
+      matrix: cupMat.clone().multiply(makeTransformMatrix(0, 0.082, 0)),
+    });
+    parts.push({
+      geo: (_npcGeo.coffeeStraw ??= new THREE.CylinderGeometry(0.008, 0.008, 0.1, 6)),
+      color: '#3d6a49',
+      matrix: cupMat.clone().multiply(makeTransformMatrix(0.008, 0.125, -0.008, 0.22)),
+    });
+  } else if (kind === 'pedestrian') {
+    if (seed % 2 === 0) {
+      addCanvasTote(seed % 4 === 0 ? -1 : 1);
+    } else {
+      parts.push({
+        geo: (_npcGeo.scarfPed ??= new THREE.BoxGeometry(0.34, 0.11, 0.28)),
+        color: scarfColors[seed % scarfColors.length],
+        pos: [0, 1.33, personZ],
+      });
+    }
+  } else if (kind === 'jogger') {
+    parts.push({
+      geo: (_npcGeo.headband ??= new THREE.CylinderGeometry(0.188, 0.188, 0.05, 12)),
+      color: scarfColors[seed % scarfColors.length],
+      pos: [0, 1.63, personZ],
+    });
+  }
+
+  const merged = mergeColoredParts(parts);
+  _npcBodyGeoCache.set(cacheKey, merged);
+  return merged;
+}
 
 const _beaconGeo = {
   disc: null as THREE.CircleGeometry | null,
@@ -439,11 +818,6 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
   group.scale.setScalar(1.25);
 
   const seed = hashNpcSeed(color);
-  const skinTones = ['#dfb89a', '#c6936e', '#ecd0b6', '#8d5b3c', '#b77f56'];
-  const hairTones = ['#2a1e16', '#3c2a1e', '#171514', '#5c3c24', '#85603c'];
-  const skinMat = lambertMat(skinTones[seed % skinTones.length]);
-  const hairMat = lambertMat(hairTones[(seed >> 2) % hairTones.length]);
-  const coatMat = lambertMat(color);
 
   const shadowRadius = kind === 'stroller_parent' ? 0.88 : kind === 'bike' ? 0.72 : 0.55;
   const shadow = new THREE.Mesh(getNpcShadowGeo(shadowRadius), _npcShadowMat);
@@ -475,96 +849,16 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
 
   person.add(leftLeg, rightLeg);
 
-  const torso = new THREE.Mesh(
-    (_npcGeo.torso ??= new THREE.BoxGeometry(0.42, 0.62, 0.25)),
-    coatMat,
-  );
-  torso.position.y = 1.04;
-  person.add(torso);
-
-  const head = new THREE.Mesh(
-    (_npcGeo.head ??= new THREE.SphereGeometry(0.18, 12, 10)),
-    skinMat,
-  );
-  head.position.y = 1.56;
-  person.add(head);
-
-  const hair = new THREE.Mesh(
-    (_npcGeo.hair ??= new THREE.SphereGeometry(0.192, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56)),
-    hairMat,
-  );
-  hair.position.set(0, 1.58, 0.02);
-  person.add(hair);
-
-  // Arms for natural walking silhouettes
-  const armGeo = (_npcGeo.arm ??= new THREE.BoxGeometry(0.11, 0.5, 0.11));
-  const leftArm = new THREE.Group();
-  leftArm.position.set(-0.26, 1.28, 0);
-  const laMesh = new THREE.Mesh(armGeo, coatMat);
-  laMesh.position.y = -0.22;
-  leftArm.add(laMesh);
-  person.add(leftArm);
-
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.26, 1.28, 0);
-  const raMesh = new THREE.Mesh(armGeo, coatMat);
-  raMesh.position.y = -0.22;
-  rightArm.add(raMesh);
-  person.add(rightArm);
-
-  const wheels: THREE.Object3D[] = [];
-  const toteColors = ['#e6dcc8', '#d2a36b', '#526856', '#3d516b', '#b85a47'];
-  const scarfColors = ['#c95742', '#d4a146', '#4c6d5c', '#546e8a', '#dfd4c1'];
-
-  const addCanvasTote = (side: -1 | 1) => {
-    const toteColor = toteColors[(seed >> 1) % toteColors.length];
-    const tote = new THREE.Mesh(
-      (_npcGeo.tote ??= new THREE.BoxGeometry(0.1, 0.34, 0.28)),
-      lambertMat(toteColor),
-    );
-    tote.position.set(side * 0.28, 0.88, 0.02);
-    tote.rotation.z = side * 0.08;
-    person.add(tote);
-    const strap = new THREE.Mesh(
-      (_npcGeo.toteStrap ??= new THREE.BoxGeometry(0.05, 0.28, 0.06)),
-      lambertMat('#cbbca2'),
-    );
-    strap.position.set(side * 0.23, 1.18, 0.02);
-    person.add(strap);
-  };
+  // Single merged draw call for torso, head, hair, posed arms, accessories, and props
+  const bodyMesh = new THREE.Mesh(getNpcBodyGeometry(kind, color), _npcMergedMat);
+  const isPropNpc = kind === 'dogwalker' || kind === 'bike' || kind === 'stroller_parent';
+  if (isPropNpc) {
+    group.add(bodyMesh);
+  } else {
+    person.add(bodyMesh);
+  }
 
   if (kind === 'dogwalker') {
-    // Dog on a subtle leash out front
-    const dog = new THREE.Group();
-    dog.position.set(0.32, 0, -0.95);
-    const dogFur = seed % 2 === 0 ? '#b98b5b' : '#4a3d33';
-    const dogMat = lambertMat(dogFur);
-    const body = new THREE.Mesh(
-      (_npcGeo.dogBody ??= new THREE.BoxGeometry(0.24, 0.23, 0.48)),
-      dogMat,
-    );
-    body.position.y = 0.29;
-    dog.add(body);
-    const dogHead = new THREE.Mesh(
-      (_npcGeo.dogHead ??= new THREE.SphereGeometry(0.125, 8, 8)),
-      dogMat,
-    );
-    dogHead.position.set(0, 0.43, -0.25);
-    dog.add(dogHead);
-    const dLegGeo = (_npcGeo.dogLeg ??= new THREE.BoxGeometry(0.06, 0.18, 0.06));
-    for (const [lx, lz] of [
-      [-0.08, -0.16],
-      [0.08, -0.16],
-      [-0.08, 0.16],
-      [0.08, 0.16],
-    ]) {
-      const dl = new THREE.Mesh(dLegGeo, dogMat);
-      dl.position.set(lx, 0.09, lz);
-      dog.add(dl);
-    }
-    group.add(dog);
-
-    rightArm.rotation.x = 0.52;
     const leashGeo = (_npcGeo.leash ??= new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0.26, 0.92, -0.2),
       new THREE.Vector3(0.32, 0.46, -1.08),
@@ -574,155 +868,6 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
       (_leashLineMat ??= new THREE.LineBasicMaterial({ color: '#b54c3a' })),
     );
     group.add(leash);
-  } else if (kind === 'bike') {
-    const wheelGeo = (_npcGeo.bikeWheel ??= new THREE.CylinderGeometry(0.32, 0.32, 0.06, 12));
-    const wm = lambertMat('#151515');
-    const fw = new THREE.Mesh(wheelGeo, wm);
-    fw.rotation.z = Math.PI / 2;
-    fw.position.set(0, 0.32, -0.68);
-    const rw = fw.clone();
-    rw.position.z = 0.54;
-    const frame = new THREE.Mesh(
-      (_npcGeo.bikeFrame ??= new THREE.BoxGeometry(0.08, 0.14, 1.15)),
-      lambertMat('#d95d39'),
-    );
-    frame.position.set(0, 0.56, -0.08);
-    leftArm.rotation.x = 0.85;
-    rightArm.rotation.x = 0.85;
-    wheels.push(fw, rw);
-    group.add(fw, rw, frame);
-  } else if (kind === 'stroller_parent') {
-    // Arms reaching forward to grip stroller handlebar
-    leftArm.rotation.x = 0.88;
-    rightArm.rotation.x = 0.88;
-
-    const strollerPalettes = [
-      { body: '#404a4f', canopy: '#2b3236', accent: '#9e7045' },
-      { body: '#4f5d4f', canopy: '#344035', accent: '#b88b58' },
-      { body: '#6e5e56', canopy: '#4b3f39', accent: '#2c2c2c' },
-      { body: '#36495c', canopy: '#223140', accent: '#a8764a' },
-    ];
-    const pal = strollerPalettes[seed % strollerPalettes.length];
-    const wheelMat = lambertMat('#151517');
-    const frameMat = lambertMat('#222427');
-    const bodyMat = lambertMat(pal.body);
-    const canopyMat = lambertMat(pal.canopy);
-    const accentMat = lambertMat(pal.accent);
-
-    const addSwivelWheel = (x: number, r: number, z: number) => {
-      const w = new THREE.Mesh(getNpcStrollerWheelGeo(r), wheelMat);
-      w.rotation.z = Math.PI / 2;
-      w.position.set(x, r, z);
-      group.add(w);
-      wheels.push(w);
-    };
-
-    // Compact Brooklyn stroller wheels
-    addSwivelWheel(-0.27, 0.13, -0.78);
-    addSwivelWheel(0.27, 0.13, -0.78);
-    addSwivelWheel(-0.29, 0.17, -0.18);
-    addSwivelWheel(0.29, 0.17, -0.18);
-
-    // Side rails leading up to handlebar
-    const strutGeo = (_npcGeo.strollerStrut ??= new THREE.CylinderGeometry(0.02, 0.02, 0.78, 6));
-    for (const sx of [-0.27, 0.27]) {
-      const strut = new THREE.Mesh(strutGeo, frameMat);
-      strut.position.set(sx, 0.58, -0.09);
-      strut.rotation.x = 0.42;
-      group.add(strut);
-    }
-
-    // Compact bassinet body
-    const bassinet = new THREE.Mesh(
-      (_npcGeo.strollerBassinet ??= new THREE.BoxGeometry(0.54, 0.32, 0.74)),
-      bodyMat,
-    );
-    bassinet.position.set(0, 0.64, -0.5);
-    group.add(bassinet);
-
-    // Arched hood canopy
-    const canopy = new THREE.Mesh(
-      (_npcGeo.strollerCanopy ??= new THREE.SphereGeometry(0.29, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52)),
-      canopyMat,
-    );
-    canopy.scale.set(1, 0.9, 1.05);
-    canopy.position.set(0, 0.78, -0.34);
-    group.add(canopy);
-
-    // Baby peeking out
-    const baby = new THREE.Mesh(
-      (_npcGeo.strollerBaby ??= new THREE.SphereGeometry(0.095, 8, 8)),
-      lambertMat('#f0dac8'),
-    );
-    baby.position.set(0, 0.82, -0.62);
-    group.add(baby);
-
-    // Handlebar positioned right at parent's hands
-    const handle = new THREE.Mesh(
-      (_npcGeo.strollerHandle ??= new THREE.CylinderGeometry(0.026, 0.026, 0.56, 8)),
-      accentMat,
-    );
-    handle.rotation.z = Math.PI / 2;
-    handle.position.set(0, 0.94, 0.08);
-    group.add(handle);
-  } else if (kind === 'coffee_walker') {
-    // Scarf accent on coffee walkers for cozy Brooklyn vibe
-    const scarf = new THREE.Mesh(
-      (_npcGeo.scarfCoffee ??= new THREE.BoxGeometry(0.35, 0.12, 0.29)),
-      lambertMat(scarfColors[seed % scarfColors.length]),
-    );
-    scarf.position.set(0, 1.33, 0);
-    person.add(scarf);
-
-    // Canvas tote bag on left shoulder
-    addCanvasTote(-1);
-
-    // Right arm bent holding iced coffee or matcha cup
-    rightArm.rotation.x = 0.82;
-    const isMatcha = seed % 2 === 0;
-    const cup = new THREE.Mesh(
-      (_npcGeo.coffeeCup ??= new THREE.CylinderGeometry(0.046, 0.036, 0.15, 10)),
-      lambertMat(isMatcha ? '#88b36d' : '#c9a684'),
-    );
-    cup.position.set(0, -0.44, -0.06);
-    cup.rotation.x = -0.82;
-
-    const lid = new THREE.Mesh(
-      (_npcGeo.coffeeLid ??= new THREE.CylinderGeometry(0.05, 0.05, 0.022, 10)),
-      lambertMat('#f1ede6'),
-    );
-    lid.position.set(0, 0.082, 0);
-    cup.add(lid);
-
-    const straw = new THREE.Mesh(
-      (_npcGeo.coffeeStraw ??= new THREE.CylinderGeometry(0.008, 0.008, 0.1, 6)),
-      lambertMat('#3d6a49'),
-    );
-    straw.position.set(0.008, 0.125, -0.008);
-    straw.rotation.x = 0.22;
-    cup.add(straw);
-
-    rightArm.add(cup);
-  } else if (kind === 'pedestrian') {
-    // Enrich Brooklyn pedestrians with either a canvas tote bag or scarf accent
-    if (seed % 2 === 0) {
-      addCanvasTote(seed % 4 === 0 ? -1 : 1);
-    } else {
-      const scarf = new THREE.Mesh(
-        (_npcGeo.scarfPed ??= new THREE.BoxGeometry(0.34, 0.11, 0.28)),
-        lambertMat(scarfColors[seed % scarfColors.length]),
-      );
-      scarf.position.set(0, 1.33, 0);
-      person.add(scarf);
-    }
-  } else if (kind === 'jogger') {
-    // Headband accent for joggers
-    const band = new THREE.Mesh(
-      (_npcGeo.headband ??= new THREE.CylinderGeometry(0.188, 0.188, 0.05, 12)),
-      lambertMat(scarfColors[seed % scarfColors.length]),
-    );
-    band.position.set(0, 1.63, 0);
-    person.add(band);
   }
 
   let phase = Math.random() * Math.PI * 2;
@@ -734,26 +879,10 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
       leftLeg.rotation.x = swing;
       rightLeg.rotation.x = -swing;
 
-      if (kind === 'pedestrian' || kind === 'jogger') {
-        leftArm.rotation.x = -swing * (kind === 'jogger' ? 0.85 : 0.5);
-        rightArm.rotation.x = swing * (kind === 'jogger' ? 0.85 : 0.5);
-      } else if (kind === 'coffee_walker') {
-        leftArm.rotation.x = -swing * 0.42;
-        rightArm.rotation.x = 0.82 + Math.sin(phase) * 0.05;
-      } else if (kind === 'dogwalker') {
-        leftArm.rotation.x = -swing * 0.45;
-      }
-
       if (kind === 'jogger') {
         person.position.y = Math.abs(Math.sin(phase)) * 0.06;
       } else if (kind !== 'bike') {
         person.position.y = Math.abs(Math.sin(phase)) * 0.03;
-      }
-
-      if (wheels.length > 0 && Math.abs(speed) > 0.1) {
-        for (const w of wheels) {
-          w.rotation.x -= dt * speed * 2.1;
-        }
       }
     },
   };

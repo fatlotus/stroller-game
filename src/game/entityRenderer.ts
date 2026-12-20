@@ -64,7 +64,7 @@ export class EntityRenderer {
   }
 
   public resize(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.canvas.width = Math.floor(w * dpr);

@@ -24,7 +24,7 @@ import {
   type EastRiverBridgesHandle,
 } from './brooklynBridges';
 import {
-  attachCutawayShader,
+  FACADE_LAYER_INDEX,
   createFacadeMaterials,
   type FacadeMaterialSet,
 } from './facadeTextures';
@@ -37,16 +37,10 @@ import {
   type VenueBeaconHandle,
 } from './strollerMeshFactory';
 
-const ALL_STYLES: BuildingStyle[] = [
-  'brownstone',
-  'limestone',
-  'federal_brick',
-  'clapboard',
-  'prewar_apt',
-  'industrial',
-  'civic',
-  'modern',
-];
+const CORNICE_BASE_COLOR = new THREE.Color('#5c4b3f');
+const WATER_TOWER_WOOD_COLOR = new THREE.Color('#7a5c44');
+const WATER_TOWER_ROOF_COLOR = new THREE.Color('#453e38');
+const WATER_TOWER_STEEL_COLOR = new THREE.Color('#2b2d30');
 
 const AWNING_PALETTE: Array<[number, number, number]> = [
   [0.12, 0.34, 0.24], // forest green
@@ -72,6 +66,7 @@ interface GeomAccum {
   norm: number[];
   uv: number[];
   col: number[];
+  layer: number[];
 }
 
 type ExtendedStoredBuilding = StoredBuilding & {
@@ -119,13 +114,7 @@ interface BuildingChunk {
   centerZ: number;
   buildings: StoredBuilding[];
   elevSamples: TileElevSample[];
-  wallMeshes: Array<{ mesh: THREE.Mesh; style: BuildingStyle }>;
-  storefrontMesh: THREE.Mesh | null;
-  stoopBaseMesh: THREE.Mesh | null;
-  roofMesh: THREE.Mesh | null;
-  slateRoofMesh: THREE.Mesh | null;
-  corniceMesh: THREE.Mesh | null;
-  awningMesh: THREE.Mesh | null;
+  mesh: THREE.Mesh | null;
   cutawayActive: boolean;
 }
 
@@ -140,7 +129,7 @@ function boxDistSqXZ(px: number, pz: number, box: THREE.Box3): number {
 }
 
 function makeAccum(): GeomAccum {
-  return { pos: [], norm: [], uv: [], col: [] };
+  return { pos: [], norm: [], uv: [], col: [], layer: [] };
 }
 
 function pushTri(
@@ -150,11 +139,24 @@ function pushTri(
   cx: number, cy: number, cz: number, cu: number, cv: number,
   nx: number, ny: number, nz: number,
   r: number, g: number, b: number,
+  layer: number,
 ): void {
-  acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  // Enforce guaranteed outward CCW front-facing winding relative to (nx, ny, nz)
+  const ux = bx - ax, uy = by - ay, uz = bz - az;
+  const vx = cx - ax, vy = cy - ay, vz = cz - az;
+  const crossX = uy * vz - uz * vy;
+  const crossY = uz * vx - ux * vz;
+  const crossZ = ux * vy - uy * vx;
+  if (crossX * nx + crossY * ny + crossZ * nz < 0) {
+    acc.pos.push(ax, ay, az, cx, cy, cz, bx, by, bz);
+    acc.uv.push(au, av, cu, cv, bu, bv);
+  } else {
+    acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    acc.uv.push(au, av, bu, bv, cu, cv);
+  }
   acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
-  acc.uv.push(au, av, bu, bv, cu, cv);
   acc.col.push(r, g, b, r, g, b, r, g, b);
+  acc.layer.push(layer, layer, layer);
 }
 
 function pushQuad(
@@ -165,9 +167,10 @@ function pushQuad(
   x3: number, y3: number, z3: number, u3: number, v3: number,
   nx: number, ny: number, nz: number,
   r: number, g: number, b: number,
+  layer: number,
 ): void {
-  pushTri(acc, x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, nx, ny, nz, r, g, b);
-  pushTri(acc, x0, y0, z0, u0, v0, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3, nx, ny, nz, r, g, b);
+  pushTri(acc, x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, nx, ny, nz, r, g, b, layer);
+  pushTri(acc, x0, y0, z0, u0, v0, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3, nx, ny, nz, r, g, b, layer);
 }
 
 function computeTriNormal(
@@ -212,6 +215,7 @@ function accumToGeometry(acc: GeomAccum): THREE.BufferGeometry | null {
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(acc.norm, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(acc.uv, 2));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
+  geo.setAttribute('aTexLayer', new THREE.Float32BufferAttribute(acc.layer, 1));
   geo.computeBoundingSphere();
   return geo;
 }
@@ -279,7 +283,7 @@ function buildingTint(style: BuildingStyle, id: string): [number, number, number
 }
 
 function pushFlatRoofCap(
-  roofAccum: GeomAccum,
+  acc: GeomAccum,
   poly: Point2D[],
   holes: Point2D[][],
   y: number,
@@ -301,12 +305,13 @@ function pushFlatRoofCap(
       const pb = allPts[ib];
       const pc = allPts[ic];
       pushTri(
-        roofAccum,
+        acc,
         pa.x, y, pa.y, pa.x / 12, pa.y / 12,
         pb.x, y, pb.y, pb.x / 12, pb.y / 12,
         pc.x, y, pc.y, pc.x / 12, pc.y / 12,
         0, 1, 0,
         rr, rg, rb,
+        FACADE_LAYER_INDEX.roof,
       );
     }
   } catch {
@@ -315,7 +320,7 @@ function pushFlatRoofCap(
 }
 
 function pushCorniceBand(
-  corniceAccum: GeomAccum,
+  acc: GeomAccum,
   poly: Point2D[],
   yBase: number,
   corniceDepth: number,
@@ -326,6 +331,9 @@ function pushCorniceBand(
 ): void {
   const cBottom = yBase - 0.12;
   const cTop = yBase + corniceH;
+  const br = cr * CORNICE_BASE_COLOR.r;
+  const bg = cg * CORNICE_BASE_COLOR.g;
+  const bb = cb * CORNICE_BASE_COLOR.b;
   for (let i = 0; i < poly.length; i++) {
     const a = poly[i];
     const c = poly[(i + 1) % poly.length];
@@ -340,28 +348,30 @@ function pushCorniceBand(
     const oz = nz * corniceDepth;
 
     pushQuad(
-      corniceAccum,
+      acc,
       a.x + ox, cBottom, a.z + oz, 0, 0,
       c.x + ox, cBottom, c.z + oz, 1, 0,
       c.x + ox, cTop, c.z + oz, 1, 1,
       a.x + ox, cTop, a.z + oz, 0, 1,
       nx, 0, nz,
-      cr, cg, cb,
+      br, bg, bb,
+      FACADE_LAYER_INDEX.solid,
     );
     pushQuad(
-      corniceAccum,
+      acc,
       a.x, cTop, a.z, 0, 0,
       c.x, cTop, c.z, 1, 0,
       c.x + ox, cTop, c.z + oz, 1, 1,
       a.x + ox, cTop, a.z + oz, 0, 1,
       0, 1, 0,
-      cr * 1.08, cg * 1.08, cb * 1.08,
+      br * 1.08, bg * 1.08, bb * 1.08,
+      FACADE_LAYER_INDEX.solid,
     );
   }
 }
 
 function pushSpireCone(
-  slateAccum: GeomAccum,
+  acc: GeomAccum,
   cx: number,
   baseY: number,
   cz: number,
@@ -382,12 +392,136 @@ function pushSpireCone(
     const z1 = cz + Math.sin(a1) * radius;
     const [nx, ny, nz] = computeTriNormal(x0, baseY, z0, x1, baseY, z1, cx, peakY, cz);
     pushTri(
-      slateAccum,
+      acc,
       x0, baseY, z0, 0, 0,
       x1, baseY, z1, 1, 0,
       cx, peakY, cz, 0.5, height / 3.5,
       nx, ny, nz,
       r, g, b,
+      FACADE_LAYER_INDEX.slateRoof,
+    );
+  }
+}
+
+function pushStaticBox(
+  acc: GeomAccum,
+  cx: number,
+  cy: number,
+  cz: number,
+  w: number,
+  h: number,
+  d: number,
+  r: number,
+  g: number,
+  b: number,
+): void {
+  const hw = w * 0.5;
+  const hh = h * 0.5;
+  const hd = d * 0.5;
+  const x0 = cx - hw, x1 = cx + hw;
+  const y0 = cy - hh, y1 = cy + hh;
+  const z0 = cz - hd, z1 = cz + hd;
+  const layer = FACADE_LAYER_INDEX.solid;
+
+  // Front (+Z), Back (-Z), Right (+X), Left (-X), Top (+Y)
+  pushQuad(acc, x0, y0, z1, 0, 0, x1, y0, z1, 1, 0, x1, y1, z1, 1, 1, x0, y1, z1, 0, 1, 0, 0, 1, r, g, b, layer);
+  pushQuad(acc, x1, y0, z0, 0, 0, x0, y0, z0, 1, 0, x0, y1, z0, 1, 1, x1, y1, z0, 0, 1, 0, 0, -1, r, g, b, layer);
+  pushQuad(acc, x1, y0, z1, 0, 0, x1, y0, z0, 1, 0, x1, y1, z0, 1, 1, x1, y1, z1, 0, 1, 1, 0, 0, r, g, b, layer);
+  pushQuad(acc, x0, y0, z0, 0, 0, x0, y0, z1, 1, 0, x0, y1, z1, 1, 1, x0, y1, z0, 0, 1, -1, 0, 0, r, g, b, layer);
+  pushQuad(acc, x0, y1, z1, 0, 0, x1, y1, z1, 1, 0, x1, y1, z0, 1, 1, x0, y1, z0, 0, 1, 0, 1, 0, r, g, b, layer);
+}
+
+function pushStaticCylinder(
+  acc: GeomAccum,
+  cx: number,
+  baseY: number,
+  cz: number,
+  rBottom: number,
+  rTop: number,
+  height: number,
+  sides: number,
+  r: number,
+  g: number,
+  b: number,
+): void {
+  const topY = baseY + height;
+  const layer = FACADE_LAYER_INDEX.solid;
+  for (let i = 0; i < sides; i++) {
+    const a0 = (i / sides) * Math.PI * 2;
+    const a1 = ((i + 1) / sides) * Math.PI * 2;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0);
+    const c1 = Math.cos(a1), s1 = Math.sin(a1);
+    const cm = Math.cos((a0 + a1) * 0.5);
+    const sm = Math.sin((a0 + a1) * 0.5);
+
+    const bx0 = cx + c0 * rBottom, bz0 = cz + s0 * rBottom;
+    const bx1 = cx + c1 * rBottom, bz1 = cz + s1 * rBottom;
+    const tx0 = cx + c0 * rTop, tz0 = cz + s0 * rTop;
+    const tx1 = cx + c1 * rTop, tz1 = cz + s1 * rTop;
+
+    pushQuad(
+      acc,
+      bx0, baseY, bz0, 0, 0,
+      bx1, baseY, bz1, 1, 0,
+      tx1, topY, tz1, 1, 1,
+      tx0, topY, tz0, 0, 1,
+      cm, 0, sm,
+      r, g, b,
+      layer,
+    );
+    // Bottom cap so upward street views see solid water tower underside
+    pushTri(
+      acc,
+      cx, baseY, cz, 0.5, 0.5,
+      bx0, baseY, bz0, 0, 0,
+      bx1, baseY, bz1, 1, 0,
+      0, -1, 0,
+      r * 0.85, g * 0.85, b * 0.85,
+      layer,
+    );
+  }
+}
+
+function pushStaticCone(
+  acc: GeomAccum,
+  cx: number,
+  baseY: number,
+  cz: number,
+  radius: number,
+  height: number,
+  sides: number,
+  r: number,
+  g: number,
+  b: number,
+): void {
+  const peakY = baseY + height;
+  const layer = FACADE_LAYER_INDEX.solid;
+  for (let i = 0; i < sides; i++) {
+    const a0 = (i / sides) * Math.PI * 2;
+    const a1 = ((i + 1) / sides) * Math.PI * 2;
+    const x0 = cx + Math.cos(a0) * radius;
+    const z0 = cz + Math.sin(a0) * radius;
+    const x1 = cx + Math.cos(a1) * radius;
+    const z1 = cz + Math.sin(a1) * radius;
+    const [nx, ny, nz] = computeTriNormal(x0, baseY, z0, x1, baseY, z1, cx, peakY, cz);
+    pushTri(
+      acc,
+      x0, baseY, z0, 0, 0,
+      x1, baseY, z1, 1, 0,
+      cx, peakY, cz, 0.5, 1,
+      nx, ny, nz,
+      r, g, b,
+      layer,
+    );
+    // Bottom cap for overhanging cone eaves
+    pushTri(
+      acc,
+      cx, baseY, cz, 0.5, 0.5,
+      x0, baseY, z0, 0, 0,
+      x1, baseY, z1, 1, 0,
+      0, -1, 0,
+      r * 0.8, g * 0.8, b * 0.8,
+      layer,
     );
   }
 }
@@ -403,8 +537,6 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private camera = new THREE.Camera();
   private worldMatrix = new THREE.Matrix4();
   private materials: FacadeMaterialSet | null = null;
-  private awningMat: THREE.MeshLambertMaterial | null = null;
-  private solidAwningMat: THREE.MeshLambertMaterial | null = null;
 
   private buildingsRoot = new THREE.Group();
   private buildingChunks = new Map<string, BuildingChunk>();
@@ -423,26 +555,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private venueBeacons = new Map<string, VenueBeaconHandle>();
   private venuePositions = new Map<string, { x: number; z: number }>();
 
-  private waterTowerWoodMat = new THREE.MeshLambertMaterial({ color: '#7a5c44' });
-  private waterTowerRoofMat = new THREE.MeshLambertMaterial({ color: '#453e38' });
-  private waterTowerSteelMat = new THREE.MeshLambertMaterial({ color: '#2b2d30' });
   private trunkMat = new THREE.MeshLambertMaterial({ color: '#4e3c2e' });
-  private leafMats = [
-    new THREE.MeshLambertMaterial({ color: '#4f7342' }), // deep Brooklyn plane tree green
-    new THREE.MeshLambertMaterial({ color: '#64854a' }), // sunlit park green
-    new THREE.MeshLambertMaterial({ color: '#7b9452' }), // warm olive
-    new THREE.MeshLambertMaterial({ color: '#a88442' }), // golden honey autumn
-    new THREE.MeshLambertMaterial({ color: '#9c6239' }), // warm amber oak
-  ];
 
-  private sharedTowerBarrel = new THREE.CylinderGeometry(1.55, 1.65, 3.2, 10);
-  private sharedTowerCone = new THREE.ConeGeometry(1.85, 1.45, 10);
-  private sharedTowerLeg = new THREE.BoxGeometry(0.18, 2.2, 0.18);
-  private sharedBulkhead = new THREE.BoxGeometry(3.2, 2.4, 3.8);
-  private sharedPenthouse = new THREE.BoxGeometry(4.4, 2.8, 4.8);
-  private sharedTrunk = new THREE.CylinderGeometry(0.11, 0.25, 3.2, 6);
-  private sharedCanopy = new THREE.DodecahedronGeometry(1.85, 0);
-  private sharedCanopySub = new THREE.DodecahedronGeometry(1.32, 0);
+  private sharedTrunk = new THREE.CylinderGeometry(0.11, 0.25, 3.2, 5, 1, true);
+  private sharedCanopy = new THREE.IcosahedronGeometry(1.85, 0);
 
   private placedTreeCells = new Set<string>();
   private censusTreeEntries: TreeEntry[] = [];
@@ -514,19 +630,6 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   public onAdd(map: maplibregl.Map, gl: WebGLRenderingContext): void {
     this.map = map;
     this.materials = createFacadeMaterials();
-    this.awningMat = attachCutawayShader(
-      new THREE.MeshLambertMaterial({
-        color: '#ffffff',
-        vertexColors: true,
-        side: THREE.DoubleSide,
-      }),
-      this.materials.cutawayUniforms,
-    );
-    this.solidAwningMat = new THREE.MeshLambertMaterial({
-      color: '#ffffff',
-      vertexColors: true,
-      side: THREE.DoubleSide,
-    });
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: map.getCanvas(),
@@ -590,10 +693,6 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   public onRemove(): void {
     this.materials?.dispose();
     this.materials = null;
-    this.awningMat?.dispose();
-    this.awningMat = null;
-    this.solidAwningMat?.dispose();
-    this.solidAwningMat = null;
     this.renderer = null;
     this.map = null;
   }
@@ -627,39 +726,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private setChunkCutaway(chunk: BuildingChunk, wantCutaway: boolean): void {
     if (chunk.cutawayActive === wantCutaway || !this.materials) return;
     chunk.cutawayActive = wantCutaway;
-    for (let i = 0; i < chunk.wallMeshes.length; i++) {
-      const wm = chunk.wallMeshes[i];
-      wm.mesh.material = wantCutaway
-        ? this.materials.walls[wm.style]
-        : this.materials.solidWalls[wm.style];
-    }
-    if (chunk.storefrontMesh) {
-      chunk.storefrontMesh.material = wantCutaway
-        ? this.materials.storefront
-        : this.materials.solidStorefront;
-    }
-    if (chunk.stoopBaseMesh) {
-      chunk.stoopBaseMesh.material = wantCutaway
-        ? this.materials.stoopBase
-        : this.materials.solidStoopBase;
-    }
-    if (chunk.roofMesh) {
-      chunk.roofMesh.material = wantCutaway
-        ? this.materials.roof
-        : this.materials.solidRoof;
-    }
-    if (chunk.slateRoofMesh) {
-      chunk.slateRoofMesh.material = wantCutaway
-        ? this.materials.slateRoof
-        : this.materials.solidSlateRoof;
-    }
-    if (chunk.corniceMesh) {
-      chunk.corniceMesh.material = wantCutaway
-        ? this.materials.cornice
-        : this.materials.solidCornice;
-    }
-    if (chunk.awningMesh && this.awningMat && this.solidAwningMat) {
-      chunk.awningMesh.material = wantCutaway ? this.awningMat : this.solidAwningMat;
+    if (chunk.mesh) {
+      chunk.mesh.material = wantCutaway
+        ? this.materials.atlasCutaway
+        : this.materials.atlasSolid;
     }
   }
 
@@ -671,25 +741,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     tileTreesOut?: TreeEntry[],
   ): BuildingChunk {
     const group = new THREE.Group();
-    const wallAccums: Record<BuildingStyle, GeomAccum> = {
-      brownstone: makeAccum(),
-      limestone: makeAccum(),
-      federal_brick: makeAccum(),
-      clapboard: makeAccum(),
-      prewar_apt: makeAccum(),
-      industrial: makeAccum(),
-      civic: makeAccum(),
-      modern: makeAccum(),
-    };
-    const storefrontAccum = makeAccum();
-    const stoopBaseAccum = makeAccum();
-    const roofAccum = makeAccum();
-    const slateRoofAccum = makeAccum();
-    const corniceAccum = makeAccum();
-    const awningAccum = makeAccum();
-    const waterTowers: Array<{ x: number; y: number; z: number }> = [];
-    const bulkheads: Array<{ x: number; y: number; z: number }> = [];
-    const penthouses: Array<{ x: number; y: number; z: number }> = [];
+    const accum = makeAccum();
     const elevSamples: TileElevSample[] = [];
     const sampleStep = Math.max(1, Math.floor(buildings.length / 12));
 
@@ -703,12 +755,12 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     for (let bi = 0; bi < buildings.length; bi++) {
       const b = buildings[bi];
       const ext = b as ExtendedStoredBuilding;
-      const style: BuildingStyle = b.style in wallAccums ? b.style : 'brownstone';
+      const style: BuildingStyle = b.style in FACADE_LAYER_INDEX ? b.style : 'brownstone';
+      const wallLayer = FACADE_LAYER_INDEX[style];
       const floors = ext.floors ?? Math.max(1, Math.round(b.height / 3.4));
       const roofShape: RoofShape = ext.roofShape ?? 'flat';
       const storefront = ext.storefront ?? false;
 
-      const wallAcc = wallAccums[style];
       const [tr, tg, tb] = buildingTint(style, b.id);
       const h = b.height;
       const poly = b.outerMeters;
@@ -719,7 +771,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       if (baseY === 0 && typeof b.groundElev === 'number' && Number.isFinite(b.groundElev)) {
         baseY = Math.max(0, b.groundElev * TERRAIN_EXAGGERATION);
       }
-      const skirtY = baseY - 6.0;
+      const hasSkirt = baseY > 1.0;
+      const skirtY = hasSkirt ? baseY - 6.0 : baseY;
       if (bi % sampleStep === 0 && elevSamples.length < 12) {
         elevSamples.push({ lng: cLng, lat: cLat, buildY: baseY });
       }
@@ -770,7 +823,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           longestIdx = i;
         }
 
-        // Outward normal for CCW polygon in (x, z)
+        // Outward normal for normalized polygon in (x, z)
         const nx = dz / edgeLen;
         const nz = -dx / edgeLen;
         const u0 = cumU / 9.5;
@@ -778,48 +831,55 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         const gu0 = cumU / 8.5;
         const gu1 = (cumU + edgeLen) / 8.5;
 
-        // Masonry foundation skirt (-6.0m below baseY) so hills never expose floating edges
-        pushQuad(
-          stoopBaseAccum,
-          a.x, skirtY, a.z, gu0, 0,
-          c.x, skirtY, c.z, gu1, 0,
-          c.x, baseY, c.z, gu1, 1.5,
-          a.x, baseY, a.z, gu0, 1.5,
-          nx, 0, nz,
-          0.60, 0.57, 0.54,
-        );
+        // Masonry foundation skirt (-6.0m below baseY) only on sloped hillside buildings
+        if (hasSkirt) {
+          pushQuad(
+            accum,
+            a.x, skirtY, a.z, gu0, 0,
+            c.x, skirtY, c.z, gu1, 0,
+            c.x, baseY, c.z, gu1, 1.5,
+            a.x, baseY, a.z, gu0, 1.5,
+            nx, 0, nz,
+            0.60, 0.57, 0.54,
+            FACADE_LAYER_INDEX.stoopBase,
+          );
+        }
 
         if (splitGround) {
-          const groundAcc = storefront ? storefrontAccum : stoopBaseAccum;
+          const groundLayer = storefront
+            ? FACADE_LAYER_INDEX.storefront
+            : FACADE_LAYER_INDEX.stoopBase;
           const gr = storefront ? 0.96 + (tr - 1) * 0.2 : tr * 0.94;
           const gg = storefront ? 0.95 + (tg - 1) * 0.2 : tg * 0.92;
           const gb = storefront ? 0.94 + (tb - 1) * 0.2 : tb * 0.9;
           pushQuad(
-            groundAcc,
+            accum,
             a.x, baseY, a.z, gu0, 0,
             c.x, baseY, c.z, gu1, 0,
             c.x, yBaseH, c.z, gu1, 1,
             a.x, yBaseH, a.z, gu0, 1,
             nx, 0, nz,
             gr, gg, gb,
+            groundLayer,
           );
         }
 
         // Upper floors wall matching real PLUTO floor count
         pushQuad(
-          wallAcc,
+          accum,
           a.x, yBaseH, a.z, u0, 0,
           c.x, yBaseH, c.z, u1, 0,
           c.x, yUpperTop, c.z, u1, upperFloors,
           a.x, yUpperTop, a.z, u0, upperFloors,
           nx, 0, nz,
           tr, tg, tb,
+          wallLayer,
         );
 
         cumU += edgeLen;
       }
 
-      // Subtle 3D colored fabric awning on longest edge of storefront buildings
+      // Subtle 3D colored fabric awning on longest edge of storefront buildings (front + back faces for FrontSide culling)
       if (storefront && splitGround && longestIdx >= 0 && longestLen >= 3.2) {
         const a = poly[longestIdx];
         const c = poly[(longestIdx + 1) % poly.length];
@@ -839,30 +899,52 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         const yValance = yFront - 0.24;
         const [ar, ag, ab] = AWNING_PALETTE[bh % AWNING_PALETTE.length];
 
-        // Sloped canopy
+        // Sloped canopy (top + underside)
         const [anx, any, anz] = computeTriNormal(
           ax, yBack, az,
           cx, yBack, cz,
           cx + nx * proj, yFront, cz + nz * proj,
         );
         pushQuad(
-          awningAccum,
+          accum,
           ax, yBack, az, 0, 0,
           cx, yBack, cz, 1, 0,
           cx + nx * proj, yFront, cz + nz * proj, 1, 1,
           ax + nx * proj, yFront, az + nz * proj, 0, 1,
           anx, any, anz,
           ar, ag, ab,
+          FACADE_LAYER_INDEX.solid,
         );
-        // Front valance lip
         pushQuad(
-          awningAccum,
+          accum,
+          ax, yBack, az, 0, 0,
+          cx, yBack, cz, 1, 0,
+          cx + nx * proj, yFront, cz + nz * proj, 1, 1,
+          ax + nx * proj, yFront, az + nz * proj, 0, 1,
+          -anx, -any, -anz,
+          ar * 0.72, ag * 0.72, ab * 0.72,
+          FACADE_LAYER_INDEX.solid,
+        );
+        // Front valance lip (front + inner back)
+        pushQuad(
+          accum,
           ax + nx * proj, yValance, az + nz * proj, 0, 0,
           cx + nx * proj, yValance, cz + nz * proj, 1, 0,
           cx + nx * proj, yFront, cz + nz * proj, 1, 1,
           ax + nx * proj, yFront, az + nz * proj, 0, 1,
           nx, 0, nz,
           ar * 0.82, ag * 0.82, ab * 0.82,
+          FACADE_LAYER_INDEX.solid,
+        );
+        pushQuad(
+          accum,
+          ax + nx * proj, yValance, az + nz * proj, 0, 0,
+          cx + nx * proj, yValance, cz + nz * proj, 1, 0,
+          cx + nx * proj, yFront, cz + nz * proj, 1, 1,
+          ax + nx * proj, yFront, az + nz * proj, 0, 1,
+          -nx, 0, -nz,
+          ar * 0.65, ag * 0.65, ab * 0.65,
+          FACADE_LAYER_INDEX.solid,
         );
       }
 
@@ -872,9 +954,34 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       const cg = tg * 0.72;
       const cb = tb * 0.7;
 
+      const bakeWaterTower = (wx: number, wy: number, wz: number) => {
+        for (const lx of [-0.95, 0.95]) {
+          for (const lz of [-0.95, 0.95]) {
+            pushStaticBox(
+              accum,
+              wx + lx, wy + 1.1, wz + lz,
+              0.18, 2.2, 0.18,
+              WATER_TOWER_STEEL_COLOR.r, WATER_TOWER_STEEL_COLOR.g, WATER_TOWER_STEEL_COLOR.b,
+            );
+          }
+        }
+        pushStaticCylinder(
+          accum,
+          wx, wy + 2.1, wz,
+          1.65, 1.55, 3.2, 8,
+          WATER_TOWER_WOOD_COLOR.r, WATER_TOWER_WOOD_COLOR.g, WATER_TOWER_WOOD_COLOR.b,
+        );
+        pushStaticCone(
+          accum,
+          wx, wy + 5.275, wz,
+          1.85, 1.45, 8,
+          WATER_TOWER_ROOF_COLOR.r, WATER_TOWER_ROOF_COLOR.g, WATER_TOWER_ROOF_COLOR.b,
+        );
+      };
+
       // 3D Roof Shapes
       if (roofShape === 'gabled') {
-        pushCorniceBand(corniceAccum, poly, yRoof, 0.38, 0.36, cr, cg, cb);
+        pushCorniceBand(accum, poly, yRoof, 0.38, 0.36, cr, cg, cb);
         const peakY = yRoof + 2.2;
         if (peakY > topY) topY = peakY;
         const sr = 0.92 + (tr - 1) * 0.22;
@@ -891,16 +998,17 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
             b.centroidX, peakY, b.centroidZ,
           );
           pushTri(
-            slateRoofAccum,
+            accum,
             a.x, yRoof, a.z, 0, 0,
             c.x, yRoof, c.z, edgeLen / 4.5, 0,
             b.centroidX, peakY, b.centroidZ, edgeLen / 9.0, 1.4,
             nx, ny, nz,
             sr, sg, sb,
+            FACADE_LAYER_INDEX.slateRoof,
           );
         }
       } else if (roofShape === 'mansard') {
-        pushCorniceBand(corniceAccum, poly, yUpperTop, 0.48, 0.44, cr, cg, cb);
+        pushCorniceBand(accum, poly, yUpperTop, 0.48, 0.44, cr, cg, cb);
         const mansardTop = yRoof + 0.4;
         if (mansardTop > topY) topY = mansardTop;
         const insetPoly = insetPolygon(poly, b.centroidX, b.centroidZ, 0.12);
@@ -921,20 +1029,21 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
             c1.x, mansardTop, c1.z,
           );
           pushQuad(
-            slateRoofAccum,
+            accum,
             a0.x, yUpperTop, a0.z, 0, 0,
             c0.x, yUpperTop, c0.z, edgeLen / 4.5, 0,
             c1.x, mansardTop, c1.z, edgeLen / 4.5, 1.2,
             a1.x, mansardTop, a1.z, 0, 1.2,
             nx, ny, nz,
             sr, sg, sb,
+            FACADE_LAYER_INDEX.slateRoof,
           );
         }
-        pushFlatRoofCap(roofAccum, insetPoly, [], mansardTop + 0.04, tr, tg, tb);
+        pushFlatRoofCap(accum, insetPoly, [], mansardTop + 0.04, tr, tg, tb);
       } else if (roofShape === 'setback') {
         // Wedding-cake NYC setback
-        pushCorniceBand(corniceAccum, poly, yUpperTop, corniceDepth * 0.9, 0.55, cr, cg, cb);
-        pushFlatRoofCap(roofAccum, poly, b.holesMeters, yUpperTop + 0.04, tr, tg, tb);
+        pushCorniceBand(accum, poly, yUpperTop, corniceDepth * 0.9, 0.55, cr, cg, cb);
+        pushFlatRoofCap(accum, poly, b.holesMeters, yUpperTop + 0.04, tr, tg, tb);
 
         const insetPoly = insetPolygon(poly, b.centroidX, b.centroidZ, 0.16);
         const topFloors = Math.max(0.5, (floors * 0.24) / 2);
@@ -951,29 +1060,35 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           const u0 = topU / 9.5;
           const u1 = (topU + edgeLen) / 9.5;
           pushQuad(
-            wallAcc,
+            accum,
             a.x, yUpperTop, a.z, u0, 0,
             c.x, yUpperTop, c.z, u1, 0,
             c.x, yRoof, c.z, u1, topFloors,
             a.x, yRoof, a.z, u0, topFloors,
             nx, 0, nz,
             tr, tg, tb,
+            wallLayer,
           );
           topU += edgeLen;
         }
-        pushCorniceBand(corniceAccum, insetPoly, yRoof, corniceDepth * 0.85, corniceH, cr, cg, cb);
-        pushFlatRoofCap(roofAccum, insetPoly, [], yRoof + 0.04, tr, tg, tb);
+        pushCorniceBand(accum, insetPoly, yRoof, corniceDepth * 0.85, corniceH, cr, cg, cb);
+        pushFlatRoofCap(accum, insetPoly, [], yRoof + 0.04, tr, tg, tb);
 
-        // Instanced penthouse / water tower on setback crown
+        // Baked penthouse / water tower on setback crown
         if (bh % 2 === 0) {
-          penthouses.push({ x: b.centroidX, y: yRoof + 1.4, z: b.centroidZ });
+          pushStaticBox(
+            accum,
+            b.centroidX, yRoof + 1.4, b.centroidZ,
+            4.4, 2.8, 4.8,
+            WATER_TOWER_ROOF_COLOR.r, WATER_TOWER_ROOF_COLOR.g, WATER_TOWER_ROOF_COLOR.b,
+          );
           if (yRoof + 2.8 > topY) topY = yRoof + 2.8;
         } else {
-          waterTowers.push({ x: b.centroidX, y: yRoof, z: b.centroidZ });
+          bakeWaterTower(b.centroidX, yRoof, b.centroidZ);
           if (yRoof + 6.8 > topY) topY = yRoof + 6.8;
         }
       } else if (roofShape === 'spire') {
-        pushCorniceBand(corniceAccum, poly, yRoof, 0.42, 0.48, cr, cg, cb);
+        pushCorniceBand(accum, poly, yRoof, 0.42, 0.48, cr, cg, cb);
         const peakY = yRoof + 2.2;
         const sr = 0.85;
         const sg = 0.9;
@@ -989,12 +1104,13 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
             b.centroidX, peakY, b.centroidZ,
           );
           pushTri(
-            slateRoofAccum,
+            accum,
             a.x, yRoof, a.z, 0, 0,
             c.x, yRoof, c.z, edgeLen / 4.5, 0,
             b.centroidX, peakY, b.centroidZ, edgeLen / 9.0, 1.4,
             nx, ny, nz,
             sr, sg, sb,
+            FACADE_LAYER_INDEX.slateRoof,
           );
         }
         // Tall tapered church steeple rising +9.5m above roof at centroid
@@ -1003,7 +1119,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         // Oxidized Brooklyn copper-verdigris or dark slate steeple
         const copper = bh % 2 === 0;
         pushSpireCone(
-          slateRoofAccum,
+          accum,
           b.centroidX,
           yRoof + 0.8,
           b.centroidZ,
@@ -1016,14 +1132,19 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         if (yRoof + 9.5 > topY) topY = yRoof + 9.5;
       } else {
         // Classic flat tar-and-gravel roof + overhanging cornice + water towers / stair bulkheads
-        pushCorniceBand(corniceAccum, poly, yRoof, corniceDepth, corniceH, cr, cg, cb);
-        pushFlatRoofCap(roofAccum, poly, b.holesMeters, yRoof + 0.04, tr, tg, tb);
+        pushCorniceBand(accum, poly, yRoof, corniceDepth, corniceH, cr, cg, cb);
+        pushFlatRoofCap(accum, poly, b.holesMeters, yRoof + 0.04, tr, tg, tb);
 
         if (h >= 15 && bh % 3 === 0) {
-          waterTowers.push({ x: b.centroidX, y: yRoof, z: b.centroidZ });
+          bakeWaterTower(b.centroidX, yRoof, b.centroidZ);
           if (yRoof + 6.8 > topY) topY = yRoof + 6.8;
         } else if (h >= 11 && bh % 4 === 1) {
-          bulkheads.push({ x: b.centroidX, y: yRoof + 1.2, z: b.centroidZ });
+          pushStaticBox(
+            accum,
+            b.centroidX, yRoof + 1.2, b.centroidZ,
+            3.2, 2.4, 3.8,
+            WATER_TOWER_ROOF_COLOR.r, WATER_TOWER_ROOF_COLOR.g, WATER_TOWER_ROOF_COLOR.b,
+          );
           if (yRoof + 2.4 > topY) topY = yRoof + 2.4;
         }
       }
@@ -1058,92 +1179,13 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       }
     }
 
-    // Build chunk meshes using Early-Z solid materials initially (cutawayActive = false)
-    const wallMeshes: Array<{ mesh: THREE.Mesh; style: BuildingStyle }> = [];
-    ALL_STYLES.forEach((style) => {
-      const geo = accumToGeometry(wallAccums[style]);
-      if (geo) {
-        const mesh = new THREE.Mesh(geo, this.materials!.solidWalls[style]);
-        mesh.frustumCulled = false;
-        group.add(mesh);
-        wallMeshes.push({ mesh, style });
-      }
-    });
-
-    const pushMesh = (acc: GeomAccum, mat: THREE.Material | null): THREE.Mesh | null => {
-      if (!mat) return null;
-      const geo = accumToGeometry(acc);
-      if (!geo) return null;
-      const mesh = new THREE.Mesh(geo, mat);
+    // Build ONE single draw-call mesh for the entire 180m building chunk
+    let mesh: THREE.Mesh | null = null;
+    const geo = accumToGeometry(accum);
+    if (geo) {
+      mesh = new THREE.Mesh(geo, this.materials!.atlasSolid);
       mesh.frustumCulled = false;
       group.add(mesh);
-      return mesh;
-    };
-
-    const storefrontMesh = pushMesh(storefrontAccum, this.materials!.solidStorefront);
-    const stoopBaseMesh = pushMesh(stoopBaseAccum, this.materials!.solidStoopBase);
-    const roofMesh = pushMesh(roofAccum, this.materials!.solidRoof);
-    const slateRoofMesh = pushMesh(slateRoofAccum, this.materials!.solidSlateRoof);
-    const corniceMesh = pushMesh(corniceAccum, this.materials!.solidCornice);
-    const awningMesh = pushMesh(awningAccum, this.solidAwningMat);
-
-    // Instanced rooftop water towers, stair bulkheads & setback penthouses per chunk
-    const dummy = new THREE.Object3D();
-    if (waterTowers.length > 0) {
-      const legsInst = new THREE.InstancedMesh(this.sharedTowerLeg, this.waterTowerSteelMat, waterTowers.length * 4);
-      const barrelInst = new THREE.InstancedMesh(this.sharedTowerBarrel, this.waterTowerWoodMat, waterTowers.length);
-      const coneInst = new THREE.InstancedMesh(this.sharedTowerCone, this.waterTowerRoofMat, waterTowers.length);
-      let li = 0;
-      for (let i = 0; i < waterTowers.length; i++) {
-        const wt = waterTowers[i];
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        for (const lx of [-0.95, 0.95]) {
-          for (const lz of [-0.95, 0.95]) {
-            dummy.position.set(wt.x + lx, wt.y + 1.1, wt.z + lz);
-            dummy.updateMatrix();
-            legsInst.setMatrixAt(li++, dummy.matrix);
-          }
-        }
-        dummy.position.set(wt.x, wt.y + 3.7, wt.z);
-        dummy.updateMatrix();
-        barrelInst.setMatrixAt(i, dummy.matrix);
-        dummy.position.set(wt.x, wt.y + 6.0, wt.z);
-        dummy.updateMatrix();
-        coneInst.setMatrixAt(i, dummy.matrix);
-      }
-      legsInst.frustumCulled = false;
-      barrelInst.frustumCulled = false;
-      coneInst.frustumCulled = false;
-      group.add(legsInst, barrelInst, coneInst);
-    }
-
-    if (bulkheads.length > 0) {
-      const bulkInst = new THREE.InstancedMesh(this.sharedBulkhead, this.waterTowerRoofMat, bulkheads.length);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      for (let i = 0; i < bulkheads.length; i++) {
-        const bk = bulkheads[i];
-        dummy.position.set(bk.x, bk.y, bk.z);
-        dummy.updateMatrix();
-        bulkInst.setMatrixAt(i, dummy.matrix);
-      }
-      bulkInst.frustumCulled = false;
-      group.add(bulkInst);
-    }
-
-    if (penthouses.length > 0) {
-      const pentInst = new THREE.InstancedMesh(this.sharedPenthouse, this.waterTowerRoofMat, penthouses.length);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      for (let i = 0; i < penthouses.length; i++) {
-        const ph = penthouses[i];
-        dummy.position.set(ph.x, ph.y, ph.z);
-        dummy.updateMatrix();
-        pentInst.setMatrixAt(i, dummy.matrix);
-      }
-      pentInst.frustumCulled = false;
-      group.add(pentInst);
     }
 
     const bounds = new THREE.Box3();
@@ -1164,13 +1206,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       centerZ,
       buildings,
       elevSamples,
-      wallMeshes,
-      storefrontMesh,
-      stoopBaseMesh,
-      roofMesh,
-      slateRoofMesh,
-      corniceMesh,
-      awningMesh,
+      mesh,
       cutawayActive: false,
     };
   }
@@ -1276,17 +1312,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     group.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
         const geo = obj.geometry;
-        if (
-          geo &&
-          geo !== this.sharedTowerBarrel &&
-          geo !== this.sharedTowerCone &&
-          geo !== this.sharedTowerLeg &&
-          geo !== this.sharedBulkhead &&
-          geo !== this.sharedPenthouse &&
-          geo !== this.sharedTrunk &&
-          geo !== this.sharedCanopy &&
-          geo !== this.sharedCanopySub
-        ) {
+        if (geo && geo !== this.sharedTrunk && geo !== this.sharedCanopy) {
           geo.dispose();
         }
       }
@@ -1373,43 +1399,28 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       dummy.updateMatrix();
       trunkInst.setMatrixAt(i, dummy.matrix);
 
-      // Primary crown
+      // Primary fuller crown
       dummy.position.set(t.x, baseY + 3.95 * scale, t.z);
       dummy.rotation.set(0, ((t.seed % 360) * Math.PI) / 180, 0);
-      dummy.scale.set(scale * 1.12, scale * 0.92, scale * 1.08);
+      dummy.scale.set(scale * 1.18, scale * 0.98, scale * 1.14);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
       if (setColors) canopyInst.setColorAt(ci, this.leafPalette[colorIdx]);
       ci++;
 
-      // Secondary offset cluster
+      // Secondary fuller offset cluster
       const angA = ((t.seed * 73) % 360) * (Math.PI / 180);
       dummy.position.set(
         t.x + Math.cos(angA) * 1.05 * scale,
-        baseY + (3.55 + ((t.seed % 12) / 25)) * scale,
+        baseY + (3.65 + ((t.seed % 12) / 25)) * scale,
         t.z + Math.sin(angA) * 1.05 * scale,
       );
       dummy.rotation.set(0, angA, 0);
-      dummy.scale.set(scale * 0.72, scale * 0.65, scale * 0.72);
+      dummy.scale.set(scale * 0.82, scale * 0.74, scale * 0.82);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
       if (setColors) canopyInst.setColorAt(ci, this.leafPalette[(colorIdx + 1) % paletteLen]);
       ci++;
-
-      if (t.seed % 3 !== 0) {
-        const angB = angA + 2.25;
-        dummy.position.set(
-          t.x + Math.cos(angB) * 0.92 * scale,
-          baseY + (4.35 + ((t.seed % 10) / 30)) * scale,
-          t.z + Math.sin(angB) * 0.92 * scale,
-        );
-        dummy.rotation.set(0, angB, 0);
-        dummy.scale.set(scale * 0.62, scale * 0.58, scale * 0.64);
-        dummy.updateMatrix();
-        canopyInst.setMatrixAt(ci, dummy.matrix);
-        if (setColors) canopyInst.setColorAt(ci, this.leafPalette[(colorIdx + 2) % paletteLen]);
-        ci++;
-      }
     }
 
     canopyInst.count = ci;
@@ -1426,7 +1437,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private buildTreeChunk(key: string, trees: TreeEntry[]): TreeChunk {
     const group = new THREE.Group();
     const trunkInst = new THREE.InstancedMesh(this.sharedTrunk, this.trunkMat, trees.length);
-    const maxCanopies = trees.length * 3;
+    const maxCanopies = trees.length * 2;
     const canopyInst = new THREE.InstancedMesh(this.sharedCanopy, this.leafInstMat, maxCanopies);
 
     const { minY, maxY } = this.populateTreeChunkMatrices(trunkInst, canopyInst, trees, true);
@@ -1891,9 +1902,9 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
 
     const mode = this.cameraMode;
     const bldgMaxDistSq =
-      mode === 'third-person' ? 900 * 900 : mode === 'chase' ? 1500 * 1500 : 2600 * 2600;
+      mode === 'third-person' ? 580 * 580 : mode === 'chase' ? 1200 * 1200 : 2200 * 2200;
     const treeMaxDistSq =
-      mode === 'third-person' ? 560 * 560 : mode === 'chase' ? 1000 * 1000 : 1600 * 1600;
+      mode === 'third-person' ? 380 * 380 : mode === 'chase' ? 800 * 800 : 1300 * 1300;
     const beaconNormalSq = mode === 'third-person' ? 450 * 450 : 1200 * 1200;
     const beaconHotSq = mode === 'third-person' ? 850 * 850 : 1200 * 1200;
     const npcMaxDistSq =

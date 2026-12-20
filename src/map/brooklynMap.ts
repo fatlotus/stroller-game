@@ -165,6 +165,7 @@ function createBrooklynStyle(): StyleSpecification {
         id: 'terrain-hillshade',
         type: 'hillshade',
         source: 'brooklyn-dem',
+        maxzoom: 17,
         paint: {
           'hillshade-exaggeration': 0.28,
           'hillshade-highlight-color': '#fff4dc',
@@ -212,8 +213,8 @@ function createBrooklynStyle(): StyleSpecification {
           false,
         ],
         layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
+          'line-cap': 'butt',
+          'line-join': 'miter',
         },
         paint: {
           'line-color': '#b2a898',
@@ -241,8 +242,8 @@ function createBrooklynStyle(): StyleSpecification {
           false,
         ],
         layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
+          'line-cap': 'butt',
+          'line-join': 'miter',
         },
         paint: {
           'line-color': '#dfd6c7',
@@ -270,8 +271,8 @@ function createBrooklynStyle(): StyleSpecification {
           false,
         ],
         layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
+          'line-cap': 'butt',
+          'line-join': 'miter',
         },
         paint: {
           'line-color': '#8f877b',
@@ -319,8 +320,8 @@ function createBrooklynStyle(): StyleSpecification {
           false,
         ],
         layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
+          'line-cap': 'butt',
+          'line-join': 'miter',
         },
         paint: {
           'line-color': '#e2dbcf',
@@ -368,8 +369,8 @@ function createBrooklynStyle(): StyleSpecification {
           false,
         ],
         layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
+          'line-cap': 'butt',
+          'line-join': 'miter',
         },
         paint: {
           'line-color': '#373533',
@@ -574,6 +575,11 @@ export class BrooklynMap {
   private currentLookAheadM = LOOK_ANGLE_TARGETS.forward.lookAheadM;
   private cameraPullback = 0;
   private layer3D: Brooklyn3DLayer | null = null;
+  private lastJumpLng = NaN;
+  private lastJumpLat = NaN;
+  private lastJumpBearing = NaN;
+  private lastJumpPitch = NaN;
+  private lastJumpZoom = NaN;
 
   constructor(
     container: HTMLElement,
@@ -598,8 +604,8 @@ export class BrooklynMap {
       maxPitch: 85,
       minZoom: 12.5,
       maxZoom: 23.0,
-      pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
-      canvasContextAttributes: { antialias: true },
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 1.25),
+      canvasContextAttributes: { antialias: true, powerPreference: 'high-performance' },
       attributionControl: { compact: true },
       dragRotate: true,
       keyboard: false,
@@ -694,12 +700,29 @@ export class BrooklynMap {
       const camLng = lng + (Math.sin(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LNG;
       const camLat = lat + (Math.cos(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LAT;
 
-      this.map.jumpTo({
-        center: [camLng, camLat],
-        bearing: this.currentBearing,
-        pitch: this.currentPitch,
-        zoom: this.currentZoom,
-      });
+      const changed =
+        Number.isNaN(this.lastJumpLng) ||
+        Math.abs(camLng - this.lastJumpLng) > 1e-7 ||
+        Math.abs(camLat - this.lastJumpLat) > 1e-7 ||
+        Math.abs(this.currentBearing - this.lastJumpBearing) > 0.02 ||
+        Math.abs(this.currentPitch - this.lastJumpPitch) > 0.02 ||
+        Math.abs(this.currentZoom - this.lastJumpZoom) > 0.0005;
+
+      if (changed) {
+        this.lastJumpLng = camLng;
+        this.lastJumpLat = camLat;
+        this.lastJumpBearing = this.currentBearing;
+        this.lastJumpPitch = this.currentPitch;
+        this.lastJumpZoom = this.currentZoom;
+        this.map.jumpTo({
+          center: [camLng, camLat],
+          bearing: this.currentBearing,
+          pitch: this.currentPitch,
+          zoom: this.currentZoom,
+        });
+      } else {
+        this.map.triggerRepaint();
+      }
     } else if (this.cameraMode === 'chase') {
       const targetBearing = (headingRad * 180) / Math.PI;
       const diff = ((targetBearing - this.currentBearing + 540) % 360) - 180;
@@ -712,16 +735,54 @@ export class BrooklynMap {
       const camLng = lng + (Math.sin(headingRad) * lookAheadM) / METERS_PER_DEG_LNG;
       const camLat = lat + (Math.cos(headingRad) * lookAheadM) / METERS_PER_DEG_LAT;
 
-      this.map.jumpTo({
-        center: [camLng, camLat],
-        bearing: this.currentBearing,
-        pitch: this.currentPitch,
-        zoom: this.currentZoom,
-      });
+      const changed =
+        Number.isNaN(this.lastJumpLng) ||
+        Math.abs(camLng - this.lastJumpLng) > 1e-7 ||
+        Math.abs(camLat - this.lastJumpLat) > 1e-7 ||
+        Math.abs(this.currentBearing - this.lastJumpBearing) > 0.02 ||
+        Math.abs(this.currentPitch - this.lastJumpPitch) > 0.02 ||
+        Math.abs(this.currentZoom - this.lastJumpZoom) > 0.0005;
+
+      if (changed) {
+        this.lastJumpLng = camLng;
+        this.lastJumpLat = camLat;
+        this.lastJumpBearing = this.currentBearing;
+        this.lastJumpPitch = this.currentPitch;
+        this.lastJumpZoom = this.currentZoom;
+        this.map.jumpTo({
+          center: [camLng, camLat],
+          bearing: this.currentBearing,
+          pitch: this.currentPitch,
+          zoom: this.currentZoom,
+        });
+      } else {
+        this.map.triggerRepaint();
+      }
     } else {
-      this.map.jumpTo({
-        center: [lng, lat],
-      });
+      const bearing = this.map.getBearing();
+      const pitch = this.map.getPitch();
+      const zoom = this.map.getZoom();
+
+      const changed =
+        Number.isNaN(this.lastJumpLng) ||
+        Math.abs(lng - this.lastJumpLng) > 1e-7 ||
+        Math.abs(lat - this.lastJumpLat) > 1e-7 ||
+        Math.abs(bearing - this.lastJumpBearing) > 0.02 ||
+        Math.abs(pitch - this.lastJumpPitch) > 0.02 ||
+        Math.abs(zoom - this.lastJumpZoom) > 0.0005;
+
+      if (changed) {
+        this.lastJumpLng = lng;
+        this.lastJumpLat = lat;
+        this.lastJumpBearing = bearing;
+        this.lastJumpPitch = pitch;
+        this.lastJumpZoom = zoom;
+        this.map.jumpTo({
+          center: [lng, lat],
+        });
+      } else {
+        this.map.triggerRepaint();
+      }
     }
   }
 
@@ -734,6 +795,11 @@ export class BrooklynMap {
     const hood = NEIGHBORHOOD_BY_ID[id];
     const angleTarget = LOOK_ANGLE_TARGETS[this.lookAngle];
     this.flying = true;
+    this.lastJumpLng = NaN;
+    this.lastJumpLat = NaN;
+    this.lastJumpBearing = NaN;
+    this.lastJumpPitch = NaN;
+    this.lastJumpZoom = NaN;
     this.currentBearing = hood.bearing;
     this.cameraPullback = 0;
 
@@ -821,6 +887,11 @@ export class BrooklynMap {
   }
 
   public cycleCameraMode(): CameraMode {
+    this.lastJumpLng = NaN;
+    this.lastJumpLat = NaN;
+    this.lastJumpBearing = NaN;
+    this.lastJumpPitch = NaN;
+    this.lastJumpZoom = NaN;
     if (this.cameraMode === 'third-person') {
       this.cameraMode = 'chase';
       this.map.easeTo({ pitch: 58, zoom: 18.2, duration: 480 });
