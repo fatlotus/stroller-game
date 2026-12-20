@@ -30,6 +30,11 @@ import {
   type BrooklynWaterfrontHandle,
 } from './brooklynWaterfront';
 import {
+  DOMINO_CUSTOM_LANDMARK_BINS,
+  createDominoWaterfront,
+  type DominoWaterfrontHandle,
+} from './dominoWaterfront';
+import {
   FACADE_LAYER_INDEX,
   createFacadeMaterials,
   type FacadeMaterialSet,
@@ -47,6 +52,38 @@ const CORNICE_BASE_COLOR = new THREE.Color('#5c4b3f');
 const WATER_TOWER_WOOD_COLOR = new THREE.Color('#7a5c44');
 const WATER_TOWER_ROOF_COLOR = new THREE.Color('#453e38');
 const WATER_TOWER_STEEL_COLOR = new THREE.Color('#2b2d30');
+
+const WB_SHORELINE_PTS: ReadonlyArray<readonly [number, number]> = [
+  [40.7060, -73.9698],
+  [40.7105, -73.9694],
+  [40.713213, -73.968849],
+  [40.716484, -73.967364],
+  [40.7195, -73.9648],
+  [40.7215, -73.9630],
+  [40.7240, -73.9608],
+];
+
+function isWestOfWilliamsburgShoreline(lng: number, lat: number): boolean {
+  if (lat < 40.7060 || lat > 40.7240) return false;
+  for (let i = 0; i < WB_SHORELINE_PTS.length - 1; i++) {
+    const [lat0, lng0] = WB_SHORELINE_PTS[i];
+    const [lat1, lng1] = WB_SHORELINE_PTS[i + 1];
+    if (lat >= lat0 && lat <= lat1) {
+      const t = (lat - lat0) / (lat1 - lat0);
+      const shoreLng = lng0 + t * (lng1 - lng0);
+      return lng < shoreLng;
+    }
+  }
+  return false;
+}
+
+function isInsideDominoZone(lng: number, lat: number): boolean {
+  const dE = (lng - -73.968849) * 84410;
+  const dN = (lat - 40.713213) * 111132;
+  const s = dE * 0.3260 + dN * 0.9454;
+  const u = dE * 0.9454 - dN * 0.3260;
+  return s >= -22 && s <= 390 && u >= -5 && u <= 106;
+}
 
 const AWNING_PALETTE: Array<[number, number, number]> = [
   [0.12, 0.34, 0.24], // forest green
@@ -419,6 +456,50 @@ function buildingTint(style: BuildingStyle, id: string): [number, number, number
       return [0.98 + t * 0.6, 0.95 + t * 0.55, 0.92 + t * 0.5];
     case 'civic':
       return [0.99 + t * 0.28, 0.98 + t * 0.26, 0.95 + t * 0.24];
+    case 'glass_tower': {
+      // Crisp cool-blue, teal-tinted, and neutral silver curtain walls
+      const swatches: Array<[number, number, number]> = [
+        [0.90, 0.96, 1.04],
+        [0.86, 0.95, 0.98],
+        [0.94, 0.97, 1.00],
+        [0.92, 0.94, 0.99],
+      ];
+      const [sr, sg, sb] = swatches[h % swatches.length];
+      return [sr + t * 0.14, sg + t * 0.14, sb + t * 0.14];
+    }
+    case 'white_precast': {
+      // Pearlescent white, warm alabaster, light limestone precast
+      const swatches: Array<[number, number, number]> = [
+        [1.00, 1.00, 0.99],
+        [0.98, 0.97, 0.94],
+        [0.95, 0.96, 0.96],
+        [1.02, 1.00, 0.97],
+      ];
+      const [sr, sg, sb] = swatches[h % swatches.length];
+      return [sr + t * 0.10, sg + t * 0.10, sb + t * 0.10];
+    }
+    case 'loft_brick': {
+      // Charcoal, kiln red-brown, dark ironspot, smoked buff
+      const swatches: Array<[number, number, number]> = [
+        [0.94, 0.90, 0.88],
+        [1.02, 0.88, 0.82],
+        [0.86, 0.85, 0.86],
+        [0.98, 0.92, 0.85],
+      ];
+      const [sr, sg, sb] = swatches[h % swatches.length];
+      return [sr + t * 0.18, sg + t * 0.16, sb + t * 0.14];
+    }
+    case 'concrete_loft': {
+      // Raw board-formed grey, warm greige, weathered concrete
+      const swatches: Array<[number, number, number]> = [
+        [0.94, 0.94, 0.93],
+        [0.98, 0.96, 0.92],
+        [0.88, 0.90, 0.91],
+        [0.96, 0.94, 0.90],
+      ];
+      const [sr, sg, sb] = swatches[h % swatches.length];
+      return [sr + t * 0.14, sg + t * 0.14, sb + t * 0.14];
+    }
     case 'modern':
     default:
       return [0.98 + t * 0.38, 0.99 + t * 0.38, 1.02 + t * 0.42];
@@ -730,6 +811,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private bqe: BqePromenadeHandle | null = null;
   private bqeBounds: THREE.Box3 | null = null;
   private bqeCorridorBounds: Array<{ object: THREE.Object3D; bounds: THREE.Box3 }> | null = null;
+  private domino: DominoWaterfrontHandle | null = null;
+  private dominoElevSamples: [number, number, number] = [0, 0, 0];
   private time = 0;
 
   // Preallocated scratch objects for zero-alloc frustum culling and screen projection
@@ -926,6 +1009,15 @@ if (uCanopyFadeOn > 0.5) {
       }));
     }
 
+    // Add bespoke Domino Park Waterfront, SKATE rink, cranes, and hero buildings
+    if (!this.domino && this.materials) {
+      this.dominoElevSamples = this.readDominoElevSamples();
+      this.domino = createDominoWaterfront(this.materials, (lng, lat) =>
+        this.elevationField?.getTerrainY(lng, lat) ?? 0,
+      );
+      this.scene.add(this.domino.group);
+    }
+
     // Initial local parent+stroller
     this.ensureLocalEntity(this.localGearId);
   }
@@ -961,6 +1053,8 @@ if (uCanopyFadeOn > 0.5) {
     this.pendingTreeRegrounds = [];
     this.pendingBuildingRegroundChecks = [];
     this.pendingChunkRebuilds = [];
+    this.domino?.dispose();
+    this.domino = null;
     this.materials?.dispose();
     this.materials = null;
     this.renderer = null;
@@ -1089,10 +1183,15 @@ if (uCanopyFadeOn > 0.5) {
 
     for (let bi = 0; bi < buildings.length; bi++) {
       const b = buildings[bi];
-      if (BESPOKE_WATERFRONT_BINS.has(b.id)) continue;
+      if (BESPOKE_WATERFRONT_BINS.has(b.id) || DOMINO_CUSTOM_LANDMARK_BINS.has(b.id)) continue;
       const ext = b as ExtendedStoredBuilding;
       const style: BuildingStyle = b.style in FACADE_LAYER_INDEX ? b.style : 'brownstone';
       const wallLayer = FACADE_LAYER_INDEX[style];
+      const isModernStyle =
+        style === 'modern' ||
+        style === 'glass_tower' ||
+        style === 'white_precast' ||
+        style === 'loft_brick';
       const floors = ext.floors ?? Math.max(1, Math.round(b.height / 3.4));
       const roofShape: RoofShape = ext.roofShape ?? 'flat';
       const storefront = ext.storefront ?? false;
@@ -1188,12 +1287,14 @@ if (uCanopyFadeOn > 0.5) {
         }
 
         if (splitGround) {
-          const groundLayer = storefront
-            ? FACADE_LAYER_INDEX.storefront
-            : FACADE_LAYER_INDEX.stoopBase;
-          const gr = storefront ? 0.96 + (tr - 1) * 0.2 : tr * 0.94;
-          const gg = storefront ? 0.95 + (tg - 1) * 0.2 : tg * 0.92;
-          const gb = storefront ? 0.94 + (tb - 1) * 0.2 : tb * 0.9;
+          const groundLayer = isModernStyle
+            ? FACADE_LAYER_INDEX.modernBase
+            : storefront
+              ? FACADE_LAYER_INDEX.storefront
+              : FACADE_LAYER_INDEX.stoopBase;
+          const gr = isModernStyle ? 0.96 : storefront ? 0.96 + (tr - 1) * 0.2 : tr * 0.94;
+          const gg = isModernStyle ? 0.96 : storefront ? 0.95 + (tg - 1) * 0.2 : tg * 0.92;
+          const gb = isModernStyle ? 0.97 : storefront ? 0.94 + (tb - 1) * 0.2 : tb * 0.9;
           pushQuad(
             accum,
             a.x, baseY, a.z, gu1, 0,
@@ -1221,8 +1322,8 @@ if (uCanopyFadeOn > 0.5) {
         cumU += edgeLen;
       }
 
-      // Subtle 3D colored fabric awning on longest edge of storefront buildings (front + back faces for FrontSide culling)
-      if (storefront && splitGround && longestIdx >= 0 && longestLen >= 3.2) {
+      // Subtle 3D colored fabric awning on longest edge of traditional storefront buildings (front + back faces for FrontSide culling)
+      if (!isModernStyle && storefront && splitGround && longestIdx >= 0 && longestLen >= 3.2) {
         const a = poly[longestIdx];
         const c = poly[(longestIdx + 1) % poly.length];
         const dx = c.x - a.x;
@@ -1290,11 +1391,11 @@ if (uCanopyFadeOn > 0.5) {
         );
       }
 
-      const corniceDepth = style === 'modern' ? 0.25 : 0.45;
-      const corniceH = style === 'modern' ? 0.55 : 0.72;
-      const cr = tr * 0.76;
-      const cg = tg * 0.72;
-      const cb = tb * 0.7;
+      const corniceDepth = isModernStyle ? 0.22 : 0.45;
+      const corniceH = isModernStyle ? 0.45 : 0.72;
+      const cr = isModernStyle ? 0.82 : tr * 0.76;
+      const cg = isModernStyle ? 0.82 : tg * 0.72;
+      const cb = isModernStyle ? 0.84 : tb * 0.7;
 
       const bakeWaterTower = (wx: number, wy: number, wz: number) => {
         for (const lx of [-0.95, 0.95]) {
@@ -1477,9 +1578,17 @@ if (uCanopyFadeOn > 0.5) {
         pushCorniceBand(accum, poly, yRoof, corniceDepth, corniceH, cr, cg, cb);
         pushFlatRoofCap(accum, poly, b.holesMeters, yRoof + 0.04, tr, tg, tb);
 
-        if (h >= 15 && bh % 3 === 0) {
+        if (!isModernStyle && h >= 15 && bh % 3 === 0) {
           bakeWaterTower(b.centroidX, yRoof, b.centroidZ);
           if (yRoof + 6.8 > topY) topY = yRoof + 6.8;
+        } else if (isModernStyle && h >= 15 && bh % 3 === 0) {
+          pushStaticBox(
+            accum,
+            b.centroidX, yRoof + 1.4, b.centroidZ,
+            4.4, 2.8, 4.8,
+            WATER_TOWER_ROOF_COLOR.r, WATER_TOWER_ROOF_COLOR.g, WATER_TOWER_ROOF_COLOR.b,
+          );
+          if (yRoof + 2.8 > topY) topY = yRoof + 2.8;
         } else if (h >= 11 && bh % 4 === 1) {
           pushStaticBox(
             accum,
@@ -1505,7 +1614,11 @@ if (uCanopyFadeOn > 0.5) {
         const cellKey = `${Math.round(tx / 6)}:${Math.round(tz / 6)}`;
         if (!this.placedTreeCells.has(cellKey)) {
           const ll = localToLngLat(tx, tz);
-          if (!this.buildingStore.isInsideAnyBuilding(ll.lng, ll.lat, 1.4)) {
+          if (
+            !isWestOfWilliamsburgShoreline(ll.lng, ll.lat) &&
+            !isInsideDominoZone(ll.lng, ll.lat) &&
+            !this.buildingStore.isInsideAnyBuilding(ll.lng, ll.lat, 1.4)
+          ) {
             this.placedTreeCells.add(cellKey);
             tileTreesOut.push({
               lng: ll.lng,
@@ -1865,6 +1978,45 @@ if (uCanopyFadeOn > 0.5) {
     });
     this.pendingBuildingRegroundChecks = allBuildings;
 
+    // 4. Re-ground Domino Park bespoke waterfront if DEM terrain settled
+    this.checkRegroundDomino();
+
+    this.map?.triggerRepaint();
+  }
+
+  private static readonly DOMINO_ELEV_POINTS: ReadonlyArray<readonly [number, number]> = [
+    [-73.96812, 40.71450], // Water Square / Park
+    [-73.96750, 40.71392], // Domino Square / SKATE rink
+    [-73.96715, 40.71380], // Domino Square / Kent Ave edge
+  ];
+
+  private readDominoElevSamples(): [number, number, number] {
+    const pts = Brooklyn3DLayer.DOMINO_ELEV_POINTS;
+    return [
+      this.elevationField?.getTerrainY(pts[0][0], pts[0][1]) ?? 0,
+      this.elevationField?.getTerrainY(pts[1][0], pts[1][1]) ?? 0,
+      this.elevationField?.getTerrainY(pts[2][0], pts[2][1]) ?? 0,
+    ];
+  }
+
+  private checkRegroundDomino(): void {
+    if (!this.domino || !this.materials || !this.elevationField) return;
+    const live = this.readDominoElevSamples();
+    let drifted = false;
+    for (let i = 0; i < 3; i++) {
+      if (live[i] > 0.05 && Math.abs(live[i] - this.dominoElevSamples[i]) > 0.35) {
+        drifted = true;
+        break;
+      }
+    }
+    if (!drifted) return;
+    this.scene.remove(this.domino.group);
+    this.domino.dispose();
+    this.dominoElevSamples = live;
+    this.domino = createDominoWaterfront(this.materials, (lng, lat) =>
+      this.elevationField?.getTerrainY(lng, lat) ?? 0,
+    );
+    this.scene.add(this.domino.group);
     this.map?.triggerRepaint();
   }
 
@@ -2245,13 +2397,22 @@ if (uCanopyFadeOn > 0.5) {
         scaleBoost: 1.22,
       },
       {
-        name: 'domino-ersp',
-        minLat: 40.714,
-        maxLat: 40.722,
-        minLng: -73.9685,
-        maxLng: -73.9605,
-        count: 110,
-        scaleBoost: 1.10,
+        name: 'marsha-p-johnson',
+        minLat: 40.7204,
+        maxLat: 40.7224,
+        minLng: -73.9628,
+        maxLng: -73.9608,
+        count: 42,
+        scaleBoost: 1.12,
+      },
+      {
+        name: 'grand-ferry',
+        minLat: 40.7165,
+        maxLat: 40.7171,
+        minLng: -73.9671,
+        maxLng: -73.9665,
+        count: 14,
+        scaleBoost: 1.05,
       },
     ];
 
@@ -2278,6 +2439,8 @@ if (uCanopyFadeOn > 0.5) {
         // Reject any candidate that falls in the East River water (or outside pier deck when required)
         if (z.requirePier && !isOnAllowedWaterfrontPier(lng, lat)) continue;
         if (isInEastRiverWater(lng, lat)) continue;
+        if (isWestOfWilliamsburgShoreline(lng, lat)) continue;
+        if (isInsideDominoZone(lng, lat)) continue;
         if (this.buildingStore.isInsideAnyBuilding(lng, lat, 1.8)) continue;
 
         const pos = lngLatToLocal(lng, lat);
@@ -2628,6 +2791,14 @@ if (uCanopyFadeOn > 0.5) {
         this.bqe.animate(dt, this.time);
       }
     }
+
+    // 7. Domino Park water jets, SKATE ice skaters, and festoon lights
+    if (this.domino && this.domino.group.visible) {
+      if (this.npcFrameCounter % 30 === 0) {
+        this.checkRegroundDomino();
+      }
+      this.domino.animate(dt, this.time);
+    }
   }
 
   public render(_gl: WebGLRenderingContext, args: CustomRenderMethodInput): void {
@@ -2793,6 +2964,13 @@ if (uCanopyFadeOn > 0.5) {
           boxDistSqXZ(px, pz, this.bqeBounds) <= landmarkDistSq &&
           this.tmpFrustum.intersectsBox(this.bqeBounds);
       }
+    }
+
+    // 8. Cull Domino Park Waterfront & Hero Buildings
+    if (this.domino) {
+      this.domino.group.visible =
+        boxDistSqXZ(px, pz, this.domino.bounds) <= landmarkDistSq &&
+        this.tmpFrustum.intersectsBox(this.domino.bounds);
     }
 
     this.renderer.resetState();

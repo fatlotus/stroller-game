@@ -25,80 +25,145 @@ function hashString(str: string): number {
   return Math.abs(h >>> 0);
 }
 
+const EXCLUDED_BINS = new Set<string>(['3426897']);
+
+const LANDMARK_OVERRIDES: Record<string, { style: BuildingStyle; roofShape: RoofShape }> = {
+  '3398150': { style: 'glass_tower', roofShape: 'flat' },
+  '3397447': { style: 'glass_tower', roofShape: 'flat' },
+  '3391008': { style: 'glass_tower', roofShape: 'flat' },
+  '3413765': { style: 'glass_tower', roofShape: 'flat' },
+  '3062358': { style: 'concrete_loft', roofShape: 'flat' },
+  '3059506': { style: 'concrete_loft', roofShape: 'flat' },
+  '3062888': { style: 'concrete_loft', roofShape: 'flat' },
+  '3418297': { style: 'glass_tower', roofShape: 'flat' },
+  '3425676': { style: 'glass_tower', roofShape: 'flat' },
+  '3396741': { style: 'loft_brick', roofShape: 'flat' },
+  '3425680': { style: 'glass_tower', roofShape: 'flat' },
+  '3429925': { style: 'white_precast', roofShape: 'flat' },
+  '3387992': { style: 'loft_brick', roofShape: 'flat' },
+  '3387990': { style: 'loft_brick', roofShape: 'flat' },
+  '3387991': { style: 'loft_brick', roofShape: 'flat' },
+  '3335796': { style: 'industrial', roofShape: 'flat' },
+  '3425049': { style: 'white_precast', roofShape: 'flat' },
+  '3425050': { style: 'white_precast', roofShape: 'flat' },
+  '3425051': { style: 'glass_tower', roofShape: 'flat' },
+  '3424711': { style: 'loft_brick', roofShape: 'flat' },
+};
+
 function classifyBuildingRecord(
   bin: string,
   year: number,
   heightMeters: number,
   lat: number,
+  lng: number,
 ): { floors: number; style: BuildingStyle; roofShape: RoofShape; storefront: boolean } {
   const hash = hashString(bin);
   const bucket = hash % 100;
   const floors = Math.max(1, Math.min(60, Math.round(heightMeters / 3.4)));
+  const isWbWaterfront = lat >= 40.706 && lat <= 40.726 && Number.isFinite(lng) && lng <= -73.957;
 
+  const override = LANDMARK_OVERRIDES[bin];
   let style: BuildingStyle;
-  if (year >= 1998 || heightMeters >= 32) {
-    style = 'modern';
-  } else if (lat >= 40.706 && year <= 1965 && heightMeters >= 12) {
-    style = bucket < 72 ? 'industrial' : bucket < 88 ? 'prewar_apt' : 'federal_brick';
-  } else if (floors <= 2.5 && heightMeters < 10.5) {
-    style = 'clapboard';
-  } else if (heightMeters >= 16 && floors >= 5) {
-    style = bucket < 68 ? 'prewar_apt' : bucket < 86 ? 'civic' : 'modern';
-  } else if (lat >= 40.706) {
-    style =
-      bucket < 30
-        ? 'federal_brick'
-        : bucket < 55
-          ? 'industrial'
-          : bucket < 75
-            ? 'prewar_apt'
-            : bucket < 88
-              ? 'clapboard'
-              : 'brownstone';
-  } else if (year > 0 && year <= 1905) {
-    style =
-      bucket < 50
-        ? 'brownstone'
-        : bucket < 74
-          ? 'limestone'
-          : bucket < 92
-            ? 'federal_brick'
-            : 'clapboard';
-  } else {
-    style =
-      bucket < 38
-        ? 'brownstone'
-        : bucket < 66
-          ? 'federal_brick'
-          : bucket < 82
-            ? 'limestone'
-            : bucket < 93
-              ? 'prewar_apt'
-              : 'clapboard';
-  }
-
   let roofShape: RoofShape;
-  if (style === 'civic' && hash % 4 === 0) {
-    roofShape = 'spire';
-  } else if (heightMeters >= 22 && floors >= 6) {
-    roofShape = 'setback';
-  } else if ((style === 'clapboard' || floors <= 2.5) && heightMeters < 11.5) {
-    roofShape = 'gabled';
-  } else if (
-    (style === 'brownstone' || style === 'limestone') &&
-    year > 0 &&
-    year <= 1885 &&
-    hash % 3 === 0
-  ) {
-    roofShape = 'mansard';
+
+  if (override) {
+    style = override.style;
+    roofShape = override.roofShape;
   } else {
-    roofShape = 'flat';
+    if (isWbWaterfront && year > 0 && year <= 1945 && heightMeters >= 16) {
+      style = bucket < 52 ? 'concrete_loft' : 'industrial';
+    } else if (year > 0 && year <= 1945 && heightMeters >= 32) {
+      style = lat >= 40.706 ? (bucket < 55 ? 'concrete_loft' : 'industrial') : 'prewar_apt';
+    } else if (isWbWaterfront && (year >= 2000 || (year === 0 && heightMeters >= 20) || heightMeters >= 32)) {
+      if (heightMeters >= 34) {
+        style = bucket < 55 ? 'glass_tower' : bucket < 80 ? 'white_precast' : 'modern';
+      } else if (heightMeters >= 13) {
+        style = bucket < 45 ? 'loft_brick' : bucket < 75 ? 'modern' : 'white_precast';
+      } else {
+        style = bucket < 55 ? 'loft_brick' : 'modern';
+      }
+    } else if (year >= 1998 || heightMeters >= 32) {
+      style = 'modern';
+    } else if (lat >= 40.706 && year <= 1965 && heightMeters >= 12) {
+      style = isWbWaterfront && bucket < 35 ? 'concrete_loft' : bucket < 72 ? 'industrial' : bucket < 88 ? 'prewar_apt' : 'federal_brick';
+    } else if (floors <= 2.5 && heightMeters < 10.5) {
+      style = 'clapboard';
+    } else if (heightMeters >= 16 && floors >= 5) {
+      style = bucket < 68 ? 'prewar_apt' : bucket < 86 ? 'civic' : 'modern';
+    } else if (lat >= 40.706) {
+      style =
+        bucket < 30
+          ? 'federal_brick'
+          : bucket < 55
+            ? 'industrial'
+            : bucket < 75
+              ? 'prewar_apt'
+              : bucket < 88
+                ? 'clapboard'
+                : 'brownstone';
+    } else if (year > 0 && year <= 1905) {
+      style =
+        bucket < 50
+          ? 'brownstone'
+          : bucket < 74
+            ? 'limestone'
+            : bucket < 92
+              ? 'federal_brick'
+              : 'clapboard';
+    } else {
+      style =
+        bucket < 38
+          ? 'brownstone'
+          : bucket < 66
+            ? 'federal_brick'
+            : bucket < 82
+              ? 'limestone'
+              : bucket < 93
+                ? 'prewar_apt'
+                : 'clapboard';
+    }
+
+    const isFlatModernOrIndustrial =
+      style === 'modern' ||
+      style === 'glass_tower' ||
+      style === 'white_precast' ||
+      style === 'loft_brick' ||
+      style === 'industrial' ||
+      style === 'concrete_loft';
+
+    if (style === 'civic' && hash % 4 === 0) {
+      roofShape = 'spire';
+    } else if (isFlatModernOrIndustrial) {
+      roofShape = 'flat';
+    } else if (
+      (style === 'prewar_apt' || style === 'civic' || style === 'limestone' || style === 'brownstone') &&
+      (year === 0 || year <= 1960) &&
+      heightMeters >= 22 &&
+      floors >= 6
+    ) {
+      roofShape = 'setback';
+    } else if (style === 'clapboard' && heightMeters < 11.5) {
+      roofShape = 'gabled';
+    } else if (
+      (style === 'brownstone' || style === 'limestone') &&
+      year > 0 &&
+      year <= 1885 &&
+      hash % 3 === 0
+    ) {
+      roofShape = 'mansard';
+    } else {
+      roofShape = 'flat';
+    }
   }
 
   // Deterministic ground-floor retail heuristic when PLUTO isn't joined live
   const storefront =
     style === 'modern' ||
+    style === 'glass_tower' ||
+    style === 'white_precast' ||
+    style === 'loft_brick' ||
     style === 'industrial' ||
+    style === 'concrete_loft' ||
     (style === 'prewar_apt' && hash % 3 === 0) ||
     (lat >= 40.706 && hash % 2 === 0) ||
     hash % 5 === 0;
@@ -172,6 +237,7 @@ async function fetchNycBuildings(
     const rawYear = parseInt(String(props.construction_year ?? ''), 10);
     const year = Number.isFinite(rawYear) && rawYear > 1700 ? rawYear : 0;
     const baseId = props.bin ? String(props.bin) : `b-${key}-${i}`;
+    if (EXCLUDED_BINS.has(baseId)) continue;
 
     const polygons: number[][][][] =
       f.geometry.type === 'MultiPolygon'
@@ -186,12 +252,15 @@ async function fetchNycBuildings(
         ring.map((pt) => [round6(pt[0]), round6(pt[1])]),
       );
       const id = polygons.length > 1 ? `${baseId}-${pIdx}` : baseId;
+      if (EXCLUDED_BINS.has(id)) continue;
+      const sampleLng = rings[0][0][0];
       const sampleLat = rings[0][0][1];
       const { floors, style, roofShape, storefront } = classifyBuildingRecord(
         id,
         year,
         height,
         sampleLat,
+        sampleLng,
       );
       buildings.push({
         id,

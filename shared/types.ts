@@ -18,7 +18,11 @@ export type BuildingStyle =
   | 'prewar_apt'
   | 'industrial'
   | 'civic'
-  | 'modern';
+  | 'modern'
+  | 'glass_tower'
+  | 'white_precast'
+  | 'loft_brick'
+  | 'concrete_loft';
 
 export type RoofShape = 'flat' | 'gabled' | 'mansard' | 'setback' | 'spire';
 
