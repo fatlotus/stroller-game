@@ -12,15 +12,19 @@ const TREES_ENDPOINT = 'https://data.cityofnewyork.us/resource/uvpi-gqnh.json';
 const TREES_OUT_FILE = 'trees_brooklyn.json';
 const MAX_TREES = 6000;
 
+const NON_SOLID_CANOPY_BINS = new Set(['3423335']); // Pier 2 open-air shed canopy
+
 const NEIGHBORHOOD_BOXES = [
   {
     name: 'Brooklyn Heights',
     outFile: 'buildings_bh.json',
     boxes: [
-      [-73.998, 40.689, -73.992, 40.696],
-      [-73.992, 40.689, -73.987, 40.696],
-      [-73.998, 40.696, -73.992, 40.704],
-      [-73.992, 40.696, -73.987, 40.704],
+      [-74.005, 40.689, -73.997, 40.697], // Pier 5-6, One BBP, Quay Tower, The Landing
+      [-74.002, 40.695, -73.997, 40.7045], // Piers 1-4 waterfront
+      [-73.999, 40.689, -73.991, 40.697], // South Brooklyn Heights
+      [-73.993, 40.689, -73.987, 40.697], // East Brooklyn Heights / Cadman
+      [-73.999, 40.695, -73.990, 40.7055], // North Heights + Pier 1 + Fulton Ferry + Empire Stores
+      [-73.9935, 40.695, -73.9835, 40.7055], // DUMBO (Water/Plymouth/Front/York/Jay/Bridge St)
     ],
   },
   {
@@ -46,9 +50,11 @@ const NEIGHBORHOOD_BOXES = [
   },
 ];
 
-// Slight edge expansions around Brooklyn Heights Promenade, Prospect Park West, and McCarren Park
+// Slight edge expansions around Brooklyn Heights Promenade, BBP/DUMBO, Prospect Park West, and McCarren Park
 const TREE_EXTRA_BOXES = [
   [-74.000, 40.688, -73.998, 40.704], // Brooklyn Heights Promenade / BBP edge
+  [-74.004, 40.691, -73.998, 40.704], // Brooklyn Bridge Park waterfront & uplands
+  [-73.995, 40.703, -73.9835, 40.706], // DUMBO waterfront & Furman/Water/Plymouth
   [-73.971, 40.666, -73.964, 40.680], // Prospect Park West edge
   [-73.955, 40.717, -73.947, 40.725], // McCarren Park edge
 ];
@@ -80,7 +86,7 @@ function parseYear(raw) {
   return Number.isFinite(y) && y > 1700 ? y : 0;
 }
 
-function classifyBuilding({ bin, rawHeightFeet, rawYear, lat, pluto }) {
+function classifyBuilding({ bin, rawHeightFeet, rawYear, lat, lng, pluto }) {
   const height =
     Number.isFinite(rawHeightFeet) && rawHeightFeet > 0
       ? Math.max(4, Math.min(180, +(rawHeightFeet * 0.3048).toFixed(2)))
@@ -104,6 +110,17 @@ function classifyBuilding({ bin, rawHeightFeet, rawYear, lat, pluto }) {
   const hash = hashString(String(bin ?? ''));
   const bucket = hash % 100;
 
+  const isDumboLoft =
+    lat >= 40.7010 &&
+    lat <= 40.7060 &&
+    Number.isFinite(lng) &&
+    lng >= -73.9950 &&
+    lng <= -73.9830 &&
+    year > 0 &&
+    year <= 1945 &&
+    height >= 14 &&
+    !/^(A|B)/.test(bldgclass);
+
   let style;
   if (/^(M|W|P|Q)/.test(bldgclass)) {
     style = 'civic';
@@ -111,6 +128,7 @@ function classifyBuilding({ bin, rawHeightFeet, rawYear, lat, pluto }) {
     style = 'modern';
   } else if (
     /^(E|F)/.test(bldgclass) ||
+    isDumboLoft ||
     (lat >= 40.706 && year <= 1965 && height >= 12 && !/^(A|B)/.test(bldgclass))
   ) {
     style = 'industrial';
@@ -476,7 +494,12 @@ async function bakeNeighborhood(nb) {
       if (!f?.geometry) continue;
 
       const props = f.properties ?? {};
+      const numericBin = props.bin !== null && props.bin !== undefined && props.bin !== '' ? Number(props.bin) : NaN;
+      if (Number.isFinite(numericBin) && (numericBin < 3000000 || numericBin >= 4000000)) {
+        continue; // Skip non-Brooklyn features (e.g. Lower Manhattan Seaport inside NW box corner)
+      }
       const baseId = props.bin ? String(props.bin) : `b-${nb.outFile}-${box[0]}-${box[1]}-${i}`;
+      if (NON_SOLID_CANOPY_BINS.has(baseId)) continue;
       const bblKey = normalizeBbl(props.mappluto_bbl);
       const pluto = plutoAvailable && bblKey ? plutoMap.get(bblKey) : undefined;
       if (pluto) matchedPluto++;
@@ -494,6 +517,7 @@ async function bakeNeighborhood(nb) {
         if (!poly || !poly[0] || poly[0].length < 4) continue;
 
         const rings = poly.map((ring) => ring.map((pt) => [round6(pt[0]), round6(pt[1])]));
+        const sampleLng = rings[0][0][0];
         const sampleLat = rings[0][0][1];
 
         const classified = classifyBuilding({
@@ -501,6 +525,7 @@ async function bakeNeighborhood(nb) {
           rawHeightFeet: Number(props.height_roof),
           rawYear: props.construction_year,
           lat: sampleLat,
+          lng: sampleLng,
           pluto,
         });
 

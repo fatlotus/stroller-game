@@ -1,5 +1,6 @@
 import maplibregl from 'maplibre-gl';
 import type { BuildingRecord, BuildingStyle, RoofShape } from '../../shared/types';
+import { NON_SOLID_CANOPY_BINS } from '../map/brooklynWaterfront';
 
 export const BROOKLYN_ORIGIN = {
   lng: -73.9785,
@@ -227,6 +228,7 @@ export class BuildingStore {
 
     for (const rec of records) {
       if (this.buildings.has(rec.id)) continue;
+      if (NON_SOLID_CANOPY_BINS.has(rec.id)) continue;
       if (!rec.rings || rec.rings.length === 0) continue;
 
       const rawOuter = stripClosingPoint(rec.rings[0]);

@@ -1,5 +1,6 @@
 import type maplibregl from 'maplibre-gl';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from '../../shared/brooklynData';
+import { WATERFRONT_PIER_ZONES } from '../map/brooklynWaterfront';
 
 export const TERRAIN_EXAGGERATION = 1.4;
 
@@ -10,6 +11,24 @@ const PROMENADE_MIN_TERRAIN_Y = 12.0;
 const SLOPE_HALF_SPAN_M = 3.5;
 const SLOPE_SPAN_M = SLOPE_HALF_SPAN_M * 2.0;
 const MAX_PITCH_RAD = 0.28;
+
+function pointInLngLatPolygon(
+  lng: number,
+  lat: number,
+  poly: ReadonlyArray<readonly [number, number]>,
+): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const intersect =
+      yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
 
 // Brooklyn Heights Promenade centerline (WGS84 [lng, lat])
 const PROMENADE_CENTERLINE: ReadonlyArray<readonly [number, number]> = [
@@ -123,19 +142,31 @@ export class ElevationField {
     return 0;
   }
 
+  public getPierDeckY(lng: number, lat: number): number | null {
+    for (let i = 0; i < WATERFRONT_PIER_ZONES.length; i++) {
+      const zone = WATERFRONT_PIER_ZONES[i];
+      if (pointInLngLatPolygon(lng, lat, zone.polygon)) {
+        return zone.deckY;
+      }
+    }
+    return null;
+  }
+
   public isOnPromenadeDeck(lng: number, lat: number): boolean {
     return distanceToPromenadeMeters(lng, lat) < PROMENADE_OUTER_RADIUS_M;
   }
 
   public getPlayerGroundY(lng: number, lat: number): number {
     const terrainY = this.getTerrainY(lng, lat);
+    const pierY = this.getPierDeckY(lng, lat);
+    const baseSurfaceY = pierY !== null ? Math.max(terrainY, pierY) : terrainY;
     if (terrainY <= PROMENADE_MIN_TERRAIN_Y) {
-      return terrainY;
+      return baseSurfaceY;
     }
 
     const dist = distanceToPromenadeMeters(lng, lat);
     if (dist >= PROMENADE_OUTER_RADIUS_M) {
-      return terrainY;
+      return baseSurfaceY;
     }
     if (dist <= PROMENADE_FULL_RADIUS_M) {
       return PROMENADE_DECK_Y;
@@ -145,7 +176,7 @@ export class ElevationField {
       (PROMENADE_OUTER_RADIUS_M - dist) /
       (PROMENADE_OUTER_RADIUS_M - PROMENADE_FULL_RADIUS_M);
     const weight = u * u * (3 - 2 * u);
-    return terrainY + (PROMENADE_DECK_Y - terrainY) * weight;
+    return baseSurfaceY + (PROMENADE_DECK_Y - baseSurfaceY) * weight;
   }
 
   public getForwardSlope(

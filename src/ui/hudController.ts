@@ -553,7 +553,9 @@ export class HudController {
 
   public updateHud(snap: HudSnapshot): void {
     const hood = NEIGHBORHOOD_BY_ID[snap.neighborhood];
-    this.hoodName.textContent = hood.name.toUpperCase();
+    this.hoodName.textContent = snap.subZone
+      ? `${hood.name.toUpperCase()} · ${snap.subZone.toUpperCase()}`
+      : hood.name.toUpperCase();
     this.ftButtons.forEach((btn, id) => {
       btn.classList.toggle('active', id === snap.neighborhood);
     });
@@ -621,8 +623,10 @@ export class HudController {
     this.energyBarFill.style.width = `${Math.round(snap.energy)}%`;
 
     this.radarGearName.textContent = GEAR_BY_ID[snap.gearId].shortName;
-    this.elevChip.textContent = snap.onPromenade ? 'Promenade' : `${snap.elevationM}m elev`;
-    this.elevChip.classList.toggle('promenade', snap.onPromenade);
+    this.elevChip.textContent = snap.onPromenade
+      ? 'Promenade'
+      : snap.onPierLabel ?? `${snap.elevationM}m elev`;
+    this.elevChip.classList.toggle('promenade', snap.onPromenade || Boolean(snap.onPierLabel));
     this.radarSpeed.textContent = `${snap.speedMph} mph`;
 
     this.label3D.textContent = snap.groundMode === 'stylized' ? 'WORLD' : 'SAT';

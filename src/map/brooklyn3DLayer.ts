@@ -24,6 +24,11 @@ import {
   type EastRiverBridgesHandle,
 } from './brooklynBridges';
 import {
+  BESPOKE_WATERFRONT_BINS,
+  createBrooklynWaterfront,
+  type BrooklynWaterfrontHandle,
+} from './brooklynWaterfront';
+import {
   FACADE_LAYER_INDEX,
   createFacadeMaterials,
   type FacadeMaterialSet,
@@ -578,6 +583,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   ];
   private bridges: EastRiverBridgesHandle | null = null;
   private bridgeBounds: Array<{ obj: THREE.Object3D; bounds: THREE.Box3 }> = [];
+  private waterfront: BrooklynWaterfrontHandle | null = null;
+  private waterfrontBounds: Array<{ obj: THREE.Object3D; bounds: THREE.Box3 }> = [];
   private bqe: BqePromenadeHandle | null = null;
   private bqeBounds: THREE.Box3 | null = null;
   private time = 0;
@@ -681,6 +688,17 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.bqeBounds = new THREE.Box3().setFromObject(this.bqe.group);
     }
 
+    // Add photo-accurate Brooklyn Bridge Park waterfront & DUMBO landmarks
+    if (!this.waterfront) {
+      this.waterfront = createBrooklynWaterfront();
+      this.scene.add(this.waterfront.group);
+      this.waterfront.group.updateMatrixWorld(true);
+      this.waterfrontBounds = this.waterfront.group.children.map((obj) => ({
+        obj,
+        bounds: new THREE.Box3().setFromObject(obj),
+      }));
+    }
+
     // Re-ground buildings, trees, and beacons once DEM tiles finish loading
     map.once('idle', () => {
       this.regroundAll();
@@ -754,6 +772,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
 
     for (let bi = 0; bi < buildings.length; bi++) {
       const b = buildings[bi];
+      if (BESPOKE_WATERFRONT_BINS.has(b.id)) continue;
       const ext = b as ExtendedStoredBuilding;
       const style: BuildingStyle = b.style in FACADE_LAYER_INDEX ? b.style : 'brownstone';
       const wallLayer = FACADE_LAYER_INDEX[style];
@@ -1611,13 +1630,49 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         scaleBoost: 1.28,
       },
       {
-        name: 'brooklyn-bridge-park',
-        minLat: 40.690,
-        maxLat: 40.703,
-        minLng: -73.999,
-        maxLng: -73.995,
-        count: 160,
+        name: 'bbp-pier1-uplands',
+        minLat: 40.7005,
+        maxLat: 40.7030,
+        minLng: -73.9968,
+        maxLng: -73.9955,
+        count: 45,
         scaleBoost: 1.15,
+      },
+      {
+        name: 'bbp-pier2-3-uplands',
+        minLat: 40.6962,
+        maxLat: 40.6998,
+        minLng: -73.9985,
+        maxLng: -73.9968,
+        count: 55,
+        scaleBoost: 1.15,
+      },
+      {
+        name: 'bbp-pier5-6-uplands',
+        minLat: 40.6922,
+        maxLat: 40.6956,
+        minLng: -74.0005,
+        maxLng: -73.9988,
+        count: 50,
+        scaleBoost: 1.14,
+      },
+      {
+        name: 'bbp-pier6-flower-field',
+        minLat: 40.6928,
+        maxLat: 40.6936,
+        minLng: -74.0031,
+        maxLng: -74.0017,
+        count: 28,
+        scaleBoost: 1.04,
+      },
+      {
+        name: 'bbp-main-st-park',
+        minLat: 40.7040,
+        maxLat: 40.7048,
+        minLng: -73.9907,
+        maxLng: -73.9888,
+        count: 28,
+        scaleBoost: 1.12,
       },
       {
         name: 'bh-promenade',
@@ -1682,6 +1737,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         attempts++;
         const lat = z.minLat + nextRand() * (z.maxLat - z.minLat);
         const lng = z.minLng + nextRand() * (z.maxLng - z.minLng);
+        // Keep Pier 2 courts & Pier 5 soccer fields completely clear of random park trees
+        const inPier2 = lat >= 40.6987 && lat <= 40.7003 && lng >= -74.0000 && lng <= -73.9975;
+        const inPier5 = lat >= 40.6941 && lat <= 40.6957 && lng >= -74.0030 && lng <= -74.0003;
+        if (inPier2 || inPier5) continue;
         if (this.buildingStore.isInsideAnyBuilding(lng, lat, 1.8)) continue;
 
         const pos = lngLatToLocal(lng, lat);
@@ -1870,6 +1929,20 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       }
     }
 
+    // 5b. Brooklyn Bridge Park Waterfront & DUMBO (animated carousel & bobbing boats)
+    if (this.waterfront) {
+      let anyWaterfrontVisible = false;
+      for (let i = 0; i < this.waterfrontBounds.length; i++) {
+        if (this.waterfrontBounds[i].obj.visible) {
+          anyWaterfrontVisible = true;
+          break;
+        }
+      }
+      if (anyWaterfrontVisible) {
+        this.waterfront.animate(dt, this.time);
+      }
+    }
+
     // 6. Triple-Cantilever BQE & Brooklyn Heights Promenade traffic + lamps
     if (this.bqe && this.bqe.group.visible) {
       this.bqe.animate(dt, this.time);
@@ -1999,6 +2072,14 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     // 6. Cull East River Bridge children
     for (let i = 0; i < this.bridgeBounds.length; i++) {
       const entry = this.bridgeBounds[i];
+      entry.obj.visible =
+        boxDistSqXZ(px, pz, entry.bounds) <= landmarkDistSq &&
+        this.tmpFrustum.intersectsBox(entry.bounds);
+    }
+
+    // 6b. Cull Brooklyn Bridge Park Waterfront & DUMBO sections
+    for (let i = 0; i < this.waterfrontBounds.length; i++) {
+      const entry = this.waterfrontBounds[i];
       entry.obj.visible =
         boxDistSqXZ(px, pz, entry.bounds) <= landmarkDistSq &&
         this.tmpFrustum.intersectsBox(entry.bounds);

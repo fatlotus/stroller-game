@@ -24,6 +24,7 @@ import type {
 import { SoundEngine } from '../audio/soundEngine';
 import { Brooklyn3DLayer } from '../map/brooklyn3DLayer';
 import { BrooklynMap, type CameraMode, type GroundMode, type LookAngle } from '../map/brooklynMap';
+import { getWaterfrontSubZone } from '../map/brooklynWaterfront';
 import { MultiplayerClient } from '../network/multiplayerClient';
 import { BuildingStore } from './buildingStore';
 import { ElevationField } from './elevationField';
@@ -32,6 +33,8 @@ import { EntityRenderer, type AmbientNpc } from './entityRenderer';
 export interface HudSnapshot {
   name: string;
   neighborhood: NeighborhoodId;
+  subZone: string | null;
+  onPierLabel: string | null;
   gearId: GearId;
   score: number;
   combo: number;
@@ -1375,10 +1378,18 @@ export class GameEngine {
     }
     const elevationM = Math.round(this.currentGroundY);
     const onPromenade = this.elevationField.isOnPromenadeDeck(this.lng, this.lat);
+    const wfZone =
+      this.neighborhood === 'brooklyn-heights'
+        ? getWaterfrontSubZone(this.lng, this.lat)
+        : null;
+    const subZone = wfZone?.label ?? null;
+    const onPierLabel = wfZone?.onPier ? wfZone.label : null;
 
     this.ui.onHudUpdate({
       name: this.playerName,
       neighborhood: this.neighborhood,
+      subZone,
+      onPierLabel,
       gearId: this.gearId,
       score: this.score,
       combo: this.combo,
