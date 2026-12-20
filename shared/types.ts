@@ -1,0 +1,210 @@
+export type NeighborhoodId = 'brooklyn-heights' | 'park-slope' | 'williamsburg';
+
+export type VenueCategory = 'cafe' | 'library' | 'gallery' | 'restaurant';
+
+export type GearId =
+  | 'uppababy'
+  | 'bugaboo'
+  | 'doona'
+  | 'thule'
+  | 'artipoppe'
+  | 'wonderfold';
+
+export type BuildingStyle =
+  | 'brownstone'
+  | 'limestone'
+  | 'federal_brick'
+  | 'clapboard'
+  | 'prewar_apt'
+  | 'industrial'
+  | 'civic'
+  | 'modern';
+
+export type RoofShape = 'flat' | 'gabled' | 'mansard' | 'setback' | 'spire';
+
+export interface BuildingRecord {
+  id: string;
+  height: number; // meters
+  year: number;
+  floors: number; // exact real PLUTO numfloors (or height / 3.4 fallback)
+  style: BuildingStyle;
+  roofShape: RoofShape;
+  storefront: boolean; // real PLUTO commercial ground floor
+  name: string | null;
+  rings: number[][][]; // [outerRing, ...holes] of [lng, lat]
+}
+
+export type WakePhase = 'fresh' | 'hungry' | 'witching' | 'nap';
+
+export interface NeighborhoodDef {
+  id: NeighborhoodId;
+  name: string;
+  shortName: string;
+  tagline: string;
+  lng: number;
+  lat: number;
+  bearing: number;
+  pitch: number;
+  zoom: number;
+  accent: string;
+  hotkey: string;
+}
+
+export interface GearModel {
+  id: GearId;
+  name: string;
+  shortName: string;
+  tagline: string;
+  type: 'stroller' | 'carrier' | 'wagon';
+  msrp: string;
+  neighborhoodTag: string;
+  image: string;
+  accentColor: string;
+  primaryColor: string;
+  secondaryColor: string;
+  maxSpeed: number; // scaled m/s for arcade traversal across Brooklyn
+  accel: number;
+  turnRate: number; // rad/s
+  suspension: number; // 0.5 - 1.0 (higher absorbs bumps better)
+  calmFactor: number; // multiplier on angry baby gain (lower = calmer)
+  socialBonus: number; // multiplier on venue social points
+  speedStat: number; // 1-100 display bar
+  comfortStat: number; // 1-100 display bar
+  bougieStat: number; // 1-100 display bar
+}
+
+export interface VenueAction {
+  id: string;
+  label: string;
+  subtitle: string;
+  socialPoints: number;
+  energyDelta: number; // caffeine delta
+  angryDelta: number; // positive adds fussiness, negative calms baby
+  maxStarsAllowed: number; // 0..4
+  durationSec: number;
+  isCare?: boolean;
+}
+
+export interface Venue {
+  id: string;
+  name: string;
+  category: VenueCategory;
+  neighborhood: NeighborhoodId;
+  address: string;
+  lng: number;
+  lat: number;
+  vibe: string;
+  image: string;
+  actions: VenueAction[];
+}
+
+export interface RemotePlayer {
+  id: string;
+  name: string;
+  gearId: GearId;
+  lng: number;
+  lat: number;
+  heading: number;
+  speed: number;
+  score: number;
+  angryStars: number;
+  statusText: string;
+  inVenueId: string | null;
+  neighborhood: NeighborhoodId;
+  lastSeen: number;
+}
+
+export type FeedEventKind = 'social' | 'care' | 'meltdown' | 'hotspot' | 'join' | 'playdate';
+
+export interface FeedEvent {
+  id: string;
+  text: string;
+  kind: FeedEventKind;
+  timestamp: number;
+}
+
+export interface LeaderboardEntry {
+  name: string;
+  score: number;
+  gearId: GearId;
+  neighborhood: NeighborhoodId;
+  venuesVisited: number;
+  burpsLanded: number;
+  updatedAt: number;
+}
+
+export interface HotspotState {
+  venueId: string;
+  expiresAt: number;
+}
+
+export interface PlayerStatePayload {
+  lng: number;
+  lat: number;
+  heading: number;
+  speed: number;
+  score: number;
+  angryStars: number;
+  gearId: GearId;
+  statusText: string;
+  inVenueId: string | null;
+  neighborhood: NeighborhoodId;
+}
+
+export type ClientMessage =
+  | {
+      type: 'join';
+      name: string;
+      gearId: GearId;
+      neighborhood: NeighborhoodId;
+      lng: number;
+      lat: number;
+      heading: number;
+    }
+  | ({
+      type: 'state';
+    } & PlayerStatePayload)
+  | {
+      type: 'action_event';
+      kind: FeedEventKind;
+      text: string;
+      venueId?: string | null;
+    }
+  | {
+      type: 'score_submit';
+      entry: Omit<LeaderboardEntry, 'updatedAt'>;
+    };
+
+export type ServerMessage =
+  | {
+      type: 'welcome';
+      playerId: string;
+      players: RemotePlayer[];
+      hotspot: HotspotState;
+      leaderboard: LeaderboardEntry[];
+      feed: FeedEvent[];
+    }
+  | {
+      type: 'snapshot';
+      players: RemotePlayer[];
+      serverTime: number;
+    }
+  | {
+      type: 'event';
+      event: FeedEvent;
+    }
+  | {
+      type: 'hotspot';
+      hotspot: HotspotState;
+      venueName: string;
+    }
+  | {
+      type: 'leaderboard';
+      leaderboard: LeaderboardEntry[];
+    }
+  | {
+      type: 'playdate_bonus';
+      partnerName: string;
+      venueId: string;
+      bonus: number;
+    };
