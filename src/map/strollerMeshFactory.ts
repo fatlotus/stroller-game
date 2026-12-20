@@ -999,9 +999,12 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
   };
 }
 
+export type BeaconHighlight = 'normal' | 'hotspot' | 'errand';
+
 export interface VenueBeaconHandle {
   group: THREE.Group;
   setHotSpot: (isHotSpot: boolean) => void;
+  setHighlight: (mode: BeaconHighlight) => void;
   animate: (time: number) => void;
 }
 
@@ -1013,20 +1016,21 @@ interface BeaconMaterialBundle {
 }
 
 const _beaconMatCache = new Map<string, BeaconMaterialBundle>();
-function getBeaconMaterials(color: string, isHotSpot: boolean): BeaconMaterialBundle {
-  const key = isHotSpot ? '__hotspot__' : color;
+function getBeaconMaterials(color: string, mode: BeaconHighlight): BeaconMaterialBundle {
+  const key = mode === 'hotspot' ? '__hotspot__' : mode === 'errand' ? '__errand__' : color;
   let bundle = _beaconMatCache.get(key);
   if (!bundle) {
-    const col = isHotSpot ? '#f3c969' : color;
-    const emissive = isHotSpot ? '#e5a93c' : color;
+    const col = mode === 'hotspot' ? '#f3c969' : mode === 'errand' ? '#45d99c' : color;
+    const emissive = mode === 'hotspot' ? '#e5a93c' : mode === 'errand' ? '#25b87d' : color;
+    const beamOpacity = mode === 'errand' ? 0.2 : mode === 'hotspot' ? 0.16 : 0.09;
     bundle = {
-      disc: basicMat(col, 0.3),
-      ring: basicMat(col, 0.8),
+      disc: basicMat(col, mode === 'normal' ? 0.3 : 0.38),
+      ring: basicMat(col, mode === 'normal' ? 0.8 : 0.92),
       beam: markShared(
         new THREE.MeshBasicMaterial({
           color: col,
           transparent: true,
-          opacity: isHotSpot ? 0.16 : 0.09,
+          opacity: beamOpacity,
           side: THREE.DoubleSide,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
@@ -1036,7 +1040,7 @@ function getBeaconMaterials(color: string, isHotSpot: boolean): BeaconMaterialBu
         new THREE.MeshLambertMaterial({
           color: col,
           emissive,
-          emissiveIntensity: 0.65,
+          emissiveIntensity: mode === 'normal' ? 0.65 : 0.85,
         }),
       ),
     };
@@ -1047,8 +1051,10 @@ function getBeaconMaterials(color: string, isHotSpot: boolean): BeaconMaterialBu
 
 export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueBeaconHandle {
   const group = new THREE.Group();
-  const baseMats = getBeaconMaterials(color, false);
-  const hotMats = getBeaconMaterials(color, true);
+  const baseMats = getBeaconMaterials(color, 'normal');
+  const hotMats = getBeaconMaterials(color, 'hotspot');
+  const errandMats = getBeaconMaterials(color, 'errand');
+  let currentMode: BeaconHighlight = isHotSpot ? 'hotspot' : 'normal';
   const initMats = isHotSpot ? hotMats : baseMats;
 
   // Ground entry disc
@@ -1090,23 +1096,25 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
   gem.scale.setScalar(isHotSpot ? 1.3 : 1.0);
   group.add(gem);
 
-  let currentHot = isHotSpot;
+  const applyMode = (mode: BeaconHighlight) => {
+    if (mode === currentMode) return;
+    currentMode = mode;
+    const mats = mode === 'errand' ? errandMats : mode === 'hotspot' ? hotMats : baseMats;
+    disc.material = mats.disc;
+    ring.material = mats.ring;
+    beam.material = mats.beam;
+    gem.material = mats.gem;
+    gem.scale.setScalar(mode === 'normal' ? 1.0 : 1.3);
+  };
+
   return {
     group,
-    setHotSpot: (hot: boolean) => {
-      if (hot === currentHot) return;
-      currentHot = hot;
-      const mats = hot ? hotMats : baseMats;
-      disc.material = mats.disc;
-      ring.material = mats.ring;
-      beam.material = mats.beam;
-      gem.material = mats.gem;
-      gem.scale.setScalar(hot ? 1.3 : 1.0);
-    },
+    setHotSpot: (hot: boolean) => applyMode(hot ? 'hotspot' : 'normal'),
+    setHighlight: applyMode,
     animate: (time: number) => {
-      gem.rotation.y = time * 1.9;
-      gem.position.y = 4.6 + Math.sin(time * 2.8) * 0.4;
-      const s = 1 + Math.sin(time * 3.2) * (currentHot ? 0.14 : 0.06);
+      gem.rotation.y = time * (currentMode === 'errand' ? 2.4 : 1.9);
+      gem.position.y = 4.6 + Math.sin(time * 2.8) * (currentMode === 'errand' ? 0.5 : 0.4);
+      const s = 1 + Math.sin(time * 3.2) * (currentMode !== 'normal' ? 0.15 : 0.06);
       ring.scale.set(s, s, 1);
     },
   };

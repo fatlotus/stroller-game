@@ -1,6 +1,8 @@
 import { NEIGHBORHOODS, NEIGHBORHOOD_BY_ID, VENUE_BY_ID, VENUE_CATEGORY_META } from '../../shared/brooklynData';
 import { GEAR_BY_ID, GEAR_MODELS } from '../../shared/gear';
 import type {
+  ErrandItem,
+  ErrandListState,
   FeedEvent,
   GearId,
   LeaderboardEntry,
@@ -83,6 +85,22 @@ export class HudController {
   private hotspotArrow = el('hotspot-arrow');
   private hotspotDist = el('hotspot-dist');
   private hotspotTimer = el('hotspot-timer');
+
+  private todoCard = el('todo-card');
+  private todoListTitle = el('todo-list-title');
+  private todoProgress = el('todo-progress');
+  private todoBonusHint = el('todo-bonus-hint');
+  private todoSwitchHoodBtn = el<HTMLButtonElement>('todo-switch-hood-btn');
+  private todoToggleBtn = el<HTMLButtonElement>('todo-toggle-btn');
+  private todoToggleIcon = el('todo-toggle-icon');
+  private todoCollapsedBar = el('todo-collapsed-bar');
+  private todoCollapsedArrow = el('todo-collapsed-arrow');
+  private todoCollapsedTask = el('todo-collapsed-task');
+  private todoCollapsedDist = el('todo-collapsed-dist');
+  private todoListItems = el('todo-list-items');
+  private todoCollapsed = false;
+  private lastTodoRenderSig = '';
+
   private angryStarsEl = el('angry-stars');
   private angryLabel = el('angry-label');
   private angryBarFill = el('angry-bar-fill');
@@ -300,7 +318,7 @@ export class HudController {
       }
     });
 
-    // Global Enter on splash screen & G (Gear) / L (Leaderboard) during gameplay
+    // Global Enter on splash screen & G (Gear) / L (Leaderboard) / T (Errands) during gameplay
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !this.splashScreen.classList.contains('hidden')) {
         if (e.repeat) return;
@@ -313,9 +331,19 @@ export class HudController {
       if (e.repeat) return;
       if (e.code === 'KeyG') this.toggleGearModal();
       else if (e.code === 'KeyL') this.toggleLeaderboardModal();
+      else if (e.code === 'KeyT') this.toggleTodoCollapsed();
     });
 
     el('hotspot-banner').addEventListener('click', () => this.engine?.flyToHotSpot());
+    this.todoToggleBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement).blur();
+      this.toggleTodoCollapsed();
+    });
+    this.todoCollapsedBar.addEventListener('click', () => this.toggleTodoCollapsed());
+    this.todoSwitchHoodBtn.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement).blur();
+      this.engine?.refreshErrandListForCurrentNeighborhood();
+    });
     el('btn-gear').addEventListener('click', () => this.toggleGearModal());
     el('btn-leaderboard').addEventListener('click', () => this.toggleLeaderboardModal());
     el('btn-3d').addEventListener('click', () => this.engine?.toggleGroundStyle());
@@ -427,6 +455,15 @@ export class HudController {
     return Math.round(basePoints * gear.socialBonus * combo * (isHotSpot ? 2 : 1));
   }
 
+  public toggleTodoCollapsed(): void {
+    this.todoCollapsed = !this.todoCollapsed;
+    this.todoCard.classList.toggle('collapsed', this.todoCollapsed);
+    this.todoListItems.classList.toggle('hidden', this.todoCollapsed);
+    this.todoCollapsedBar.classList.toggle('hidden', !this.todoCollapsed);
+    this.todoToggleBtn.setAttribute('aria-expanded', String(!this.todoCollapsed));
+    this.todoToggleIcon.textContent = this.todoCollapsed ? '▸' : '▾';
+  }
+
   public openVenueModal(
     venue: Venue,
     hotSpotVenueId: string | readonly string[] | ReadonlySet<string>,
@@ -448,26 +485,40 @@ export class HudController {
     this.lastModalTickSec = Math.floor(Date.now() / 1000);
     const meta = VENUE_CATEGORY_META[venue.category];
     const isHotSpot = this.isVenueHotSpot(venue.id, this.lastVenueHotSpotId);
+    const activeErrand = this.engine?.getActiveErrandForVenue(venue.id) ?? null;
 
     this.venueModalImg.src = venue.image;
     el('venue-modal-cat').textContent = meta.label.toUpperCase();
     el('venue-modal-cat').style.background = meta.color;
+    el('venue-modal-errand').classList.toggle('hidden', !activeErrand);
     this.setToggle('vmHotspotHide', this.venueModalHotspot, 'hidden', !isHotSpot);
     const pdPill = el('venue-modal-playdate');
     pdPill.classList.toggle('hidden', !nearbyParent);
     if (nearbyParent) pdPill.textContent = `PLAYDATE: ${nearbyParent}`;
 
+    const errandBanner = el('venue-errand-banner');
+    errandBanner.classList.toggle('hidden', !activeErrand);
+    if (activeErrand) {
+      el('venue-errand-task').textContent = activeErrand.taskLabel;
+      el('venue-errand-reward').textContent = `+${activeErrand.rewardPts} BONUS`;
+    }
+
     el('venue-modal-title').textContent = venue.name;
     el('venue-modal-address').textContent = venue.address;
     el('venue-modal-vibe').textContent = venue.vibe;
 
-    this.renderVenueActions(venue, this.lastVenueHotSpotId, angryStars);
+    this.renderVenueActions(venue, this.lastVenueHotSpotId, angryStars, activeErrand);
 
     this.venueModal.classList.remove('hidden');
     this.engine?.setModalOpen(true);
   }
 
-  private renderVenueActions(venue: Venue, hotSpotVenueId: string, angryStars: number): void {
+  private renderVenueActions(
+    venue: Venue,
+    hotSpotVenueId: string,
+    angryStars: number,
+    activeErrand: ErrandItem | null = null,
+  ): void {
     const list = this.venueActionsList;
     list.innerHTML = '';
     const isHotSpot = this.isVenueHotSpot(venue.id, hotSpotVenueId);
@@ -476,9 +527,16 @@ export class HudController {
       const cdSec = this.engine?.getActionCooldownRemainingSec(venue.id, action.id) ?? 0;
       const onCooldown = cdSec > 0;
       const locked = !onCooldown && angryStars > action.maxStarsAllowed;
+      const completesErrand = Boolean(activeErrand && !action.isCare);
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = onCooldown ? 'venue-action-btn on-cooldown' : 'venue-action-btn';
+      btn.className = [
+        'venue-action-btn',
+        onCooldown ? 'on-cooldown' : '',
+        completesErrand && !onCooldown ? 'errand-action' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
       btn.disabled = onCooldown || locked;
 
       const subtitle = onCooldown
@@ -500,9 +558,14 @@ export class HudController {
             : `+${action.angryDelta.toFixed(1)}★ RISK`;
       const previewPts = this.computeActionPreviewPoints(action.socialPoints, isHotSpot);
 
+      const errandTag =
+        completesErrand && !onCooldown
+          ? `<span class="va-errand-tag">✓ COMPLETES ERRAND (+${activeErrand!.rewardPts})</span>`
+          : '';
+
       btn.innerHTML = `
         <div class="va-left">
-          <strong>${action.label}</strong>
+          <strong>${action.label} ${errandTag}</strong>
           <small>${subtitle}</small>
         </div>
         <div class="va-right">
@@ -527,14 +590,22 @@ export class HudController {
   private updateVenueActionStates(venue: Venue, hotSpotVenueId: string, angryStars: number): void {
     const list = this.venueActionsList;
     const isHotSpot = this.isVenueHotSpot(venue.id, hotSpotVenueId);
+    const activeErrand = this.engine?.getActiveErrandForVenue(venue.id) ?? null;
     for (const action of venue.actions) {
       const btn = list.querySelector<HTMLButtonElement>(`[data-action-id="${action.id}"]`);
       if (!btn) continue;
       const cdSec = this.engine?.getActionCooldownRemainingSec(venue.id, action.id) ?? 0;
       const onCooldown = cdSec > 0;
       const locked = !onCooldown && angryStars > action.maxStarsAllowed;
+      const completesErrand = Boolean(activeErrand && !action.isCare);
 
-      btn.className = onCooldown ? 'venue-action-btn on-cooldown' : 'venue-action-btn';
+      btn.className = [
+        'venue-action-btn',
+        onCooldown ? 'on-cooldown' : '',
+        completesErrand && !onCooldown ? 'errand-action' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
       btn.disabled = onCooldown || locked;
 
       const small = btn.querySelector('.va-left small');
@@ -579,7 +650,7 @@ export class HudController {
     const container = el('leaderboard-rows');
     container.innerHTML = '';
     if (!entries.length) {
-      container.innerHTML = '<div class="mono-dim" style="padding:12px">No scores yet. Go land a Perfect Burp!</div>';
+      container.innerHTML = '<div class="mono-dim" style="padding:12px">No scores yet. Go clear your first errand list!</div>';
       return;
     }
     const selfLower = this.latestPlayerName.trim().toLowerCase();
@@ -591,6 +662,9 @@ export class HudController {
       const hoodName = NEIGHBORHOOD_BY_ID[entry.neighborhood]?.shortName ?? entry.neighborhood;
       const spotUnit = entry.venuesVisited === 1 ? 'spot' : 'spots';
       const burpUnit = entry.burpsLanded === 1 ? 'burp' : 'burps';
+      const errandUnit = entry.errandsDone === 1 ? 'errand' : 'errands';
+      const errandPart =
+        entry.errandsDone && entry.errandsDone > 0 ? `${entry.errandsDone} ${errandUnit} &bull; ` : '';
       const youBadge = isSelf ? '<span class="lb-you-badge">YOU</span>' : '';
       row.innerHTML = `
         <span class="lb-rank">#${idx + 1}</span>
@@ -598,7 +672,7 @@ export class HudController {
           <strong>${escapeHtml(entry.name)}${youBadge}</strong>
           <small>${escapeHtml(gearName)} &bull; ${escapeHtml(hoodName)}</small>
         </div>
-        <span class="lb-meta">${entry.venuesVisited} ${spotUnit} &bull; ${entry.burpsLanded} ${burpUnit}</span>
+        <span class="lb-meta">${errandPart}${entry.venuesVisited} ${spotUnit} &bull; ${entry.burpsLanded} ${burpUnit}</span>
         <span class="lb-score">${entry.score.toLocaleString()}</span>
       `;
       container.appendChild(row);
@@ -677,6 +751,8 @@ export class HudController {
     this.setTransform('hsArrow', this.hotspotArrow, `rotate(${(snap.hotSpotArrowDeg - 90).toFixed(1)}deg)`);
     const remSec = Math.max(0, Math.floor((snap.hotSpot.expiresAt - Date.now()) / 1000));
     this.setText('hsTimer', this.hotspotTimer, formatMmSs(remSec));
+
+    this.updateTodoHud(snap);
 
     // Angry Baby 4-Star Meter
     for (let idx = 0; idx < this.starNodes.length; idx++) {
@@ -805,13 +881,19 @@ export class HudController {
       const hotSuffix = this.isVenueHotSpot(snap.nearestVenue.id, snap.hotSpot.venueId)
         ? ' (2× HOT SPOT)'
         : '';
+      const activeErrand = snap.errandList.items.find(
+        (i) => !i.completed && i.venueId === snap.nearestVenue!.id,
+      );
+      this.setToggle('vpErrand', this.venuePrompt, 'is-errand', Boolean(activeErrand));
       this.setText('vpName', this.venuePromptName, snap.nearestVenue.name);
       this.setText(
         'vpMeta',
         this.venuePromptMeta,
-        snap.venueCooldownSec > 0
-          ? `${cat} • Visited recently (${formatMmSs(snap.venueCooldownSec)})${hotSuffix}`
-          : `${cat} • Press E to enter${hotSuffix}`,
+        activeErrand
+          ? `★ ERRAND: ${activeErrand.taskLabel} • Press E${hotSuffix}`
+          : snap.venueCooldownSec > 0
+            ? `${cat} • Visited recently (${formatMmSs(snap.venueCooldownSec)})${hotSuffix}`
+            : `${cat} • Press E to enter${hotSuffix}`,
       );
       this.setToggle('vpHide', this.venuePrompt, 'hidden', false);
     } else {
@@ -878,6 +960,112 @@ export class HudController {
     }
   }
 
+  private updateTodoHud(snap: HudSnapshot): void {
+    const list: ErrandListState = snap.errandList;
+    const listHood = NEIGHBORHOOD_BY_ID[list.neighborhood];
+    const inOtherHood = list.neighborhood !== snap.neighborhood && !list.nextListPending;
+
+    this.setText(
+      'todoTitle',
+      this.todoListTitle,
+      `LIST #${list.listNumber} · ${list.listTitle.toUpperCase()}`,
+    );
+    this.setText(
+      'todoProgress',
+      this.todoProgress,
+      `${list.completedCount}/${list.totalCount} DONE`,
+    );
+    this.setText(
+      'todoBonus',
+      this.todoBonusHint,
+      list.nextListPending
+        ? 'DEALING NEXT LIST...'
+        : inOtherHood
+          ? `IN ${listHood.shortName.toUpperCase()}`
+          : `CLEAR FOR +${list.completionBonusPts.toLocaleString()}`,
+    );
+    this.setToggle('todoSwitchHood', this.todoSwitchHoodBtn, 'hidden', !inOtherHood);
+    if (inOtherHood) {
+      const curHoodShort = NEIGHBORHOOD_BY_ID[snap.neighborhood].shortName.toUpperCase();
+      this.setText('todoSwitchTxt', this.todoSwitchHoodBtn, `NEW (${curHoodShort})`);
+    }
+
+    // Tracked item for collapsed summary bar
+    const tracked =
+      list.items.find((i) => i.id === list.trackedItemId && !i.completed) ??
+      list.items.find((i) => !i.completed) ??
+      null;
+    const arrowTransform = `rotate(${(snap.trackedErrandArrowDeg - 90).toFixed(1)}deg)`;
+    if (tracked) {
+      this.setText('todoColTask', this.todoCollapsedTask, tracked.taskLabel);
+      this.setText('todoColDist', this.todoCollapsedDist, `${snap.trackedErrandDistMeters}m`);
+      this.setTransform('todoColArrow', this.todoCollapsedArrow, arrowTransform);
+    } else {
+      this.setText('todoColTask', this.todoCollapsedTask, 'All errands cleared!');
+      this.setText('todoColDist', this.todoCollapsedDist, '✓');
+    }
+
+    // Rebuild list rows only when structural state changes (new list, completion, or tracked selection)
+    const sig = `${list.listNumber}|${list.neighborhood}|${list.trackedItemId ?? ''}|${list.items
+      .map((i) => `${i.id}:${i.completed ? 1 : 0}`)
+      .join(',')}`;
+    if (sig !== this.lastTodoRenderSig) {
+      this.lastTodoRenderSig = sig;
+      this.todoListItems.innerHTML = '';
+      for (const item of list.items) {
+        const isTracked = !item.completed && item.id === tracked?.id;
+        const meta = VENUE_CATEGORY_META[item.category];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `todo-item${item.completed ? ' done' : ''}${isTracked ? ' tracked' : ''}`;
+        btn.dataset.errandId = item.id;
+        btn.disabled = item.completed;
+        btn.title = item.completed
+          ? `Completed at ${item.venueName}`
+          : `Click to track ${item.venueName} on radar & compass`;
+        btn.innerHTML = `
+          <span class="todo-check" style="${item.completed ? '' : `border-color:${meta.color}`}">${item.completed ? '✓' : ''}</span>
+          <span class="todo-item-copy">
+            <span class="todo-task">${escapeHtml(item.taskLabel)}</span>
+            <span class="todo-venue">${escapeHtml(item.venueName)}</span>
+          </span>
+          <span class="todo-item-right">
+            ${isTracked ? `<span class="todo-arrow todo-row-arrow" aria-hidden="true">&#10148;</span>` : ''}
+            <span class="todo-dist mono-dim">${item.completed ? 'DONE' : `${snap.errandDistances[item.id] ?? 0}m`}</span>
+          </span>
+        `;
+        if (!item.completed) {
+          btn.addEventListener('click', (e) => {
+            (e.currentTarget as HTMLElement).blur();
+            this.engine?.selectTrackedErrand(item.id);
+          });
+        }
+        this.todoListItems.appendChild(btn);
+      }
+      // Clear cached per-row values after DOM rebuild
+      for (const key of Array.from(this.hudCache.keys())) {
+        if (key.startsWith('todoRow:')) this.hudCache.delete(key);
+      }
+    }
+
+    // Live-update distances and tracked compass arrow without DOM rebuild
+    for (const item of list.items) {
+      if (item.completed) continue;
+      const row = this.todoListItems.querySelector<HTMLElement>(`[data-errand-id="${item.id}"]`);
+      if (!row) continue;
+      const distNode = row.querySelector<HTMLElement>('.todo-dist');
+      if (distNode) {
+        this.setText(`todoRow:dist:${item.id}`, distNode, `${snap.errandDistances[item.id] ?? 0}m`);
+      }
+      if (item.id === tracked?.id) {
+        const arrowNode = row.querySelector<HTMLElement>('.todo-row-arrow');
+        if (arrowNode) {
+          this.setTransform(`todoRow:arrow:${item.id}`, arrowNode, arrowTransform);
+        }
+      }
+    }
+  }
+
   public addFeedEvent(evt: FeedEvent): void {
     const item = document.createElement('div');
     item.className = `feed-item ${evt.kind}`;
@@ -898,7 +1086,7 @@ export class HudController {
     }, 3200);
   }
 
-  public showBanner(title: string, subtitle: string, kind: 'nap' | 'meltdown'): void {
+  public showBanner(title: string, subtitle: string, kind: 'nap' | 'meltdown' | 'errand'): void {
     this.cinematicTitle.textContent = title;
     this.cinematicSub.textContent = subtitle;
     this.cinematicBanner.className = `cinematic-banner ${kind}`;

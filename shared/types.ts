@@ -1,6 +1,15 @@
 export type NeighborhoodId = 'brooklyn-heights' | 'park-slope' | 'williamsburg';
 
-export type VenueCategory = 'cafe' | 'library' | 'gallery' | 'restaurant';
+export type VenueCategory =
+  | 'cafe'
+  | 'library'
+  | 'gallery'
+  | 'restaurant'
+  | 'grocery'
+  | 'post_office'
+  | 'barber'
+  | 'pharmacy'
+  | 'cleaners';
 
 export type GearId =
   | 'uppababy'
@@ -105,6 +114,31 @@ export interface Venue {
   actions: VenueAction[];
 }
 
+export interface ErrandItem {
+  id: string;
+  taskLabel: string;
+  venueId: string;
+  venueName: string;
+  neighborhood: NeighborhoodId;
+  category: VenueCategory;
+  rewardPts: number;
+  completed: boolean;
+}
+
+export interface ErrandListState {
+  listNumber: number;
+  listTitle: string;
+  neighborhood: NeighborhoodId;
+  items: ErrandItem[];
+  trackedItemId: string | null;
+  completionBonusPts: number;
+  completedCount: number;
+  totalCount: number;
+  listsCleared: number;
+  totalErrandsDone: number;
+  nextListPending: boolean;
+}
+
 export interface RemotePlayer {
   id: string;
   name: string;
@@ -121,7 +155,14 @@ export interface RemotePlayer {
   lastSeen: number;
 }
 
-export type FeedEventKind = 'social' | 'care' | 'meltdown' | 'hotspot' | 'join' | 'playdate';
+export type FeedEventKind =
+  | 'social'
+  | 'care'
+  | 'meltdown'
+  | 'hotspot'
+  | 'join'
+  | 'playdate'
+  | 'errand';
 
 export interface FeedEvent {
   id: string;
@@ -137,6 +178,7 @@ export interface LeaderboardEntry {
   neighborhood: NeighborhoodId;
   venuesVisited: number;
   burpsLanded: number;
+  errandsDone?: number;
   updatedAt: number;
 }
 

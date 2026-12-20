@@ -106,4 +106,18 @@ export class SoundEngine {
   public bump(): void {
     this.tone(115, 0.08, 'square', 0.05, 58);
   }
+
+  public errandComplete(): void {
+    this.tone(587.33, 0.14, 'triangle', 0.08, 587.33, 0);
+    this.tone(783.99, 0.16, 'triangle', 0.08, 783.99, 0.07);
+    this.tone(1174.66, 0.28, 'sine', 0.09, 1174.66, 0.15);
+  }
+
+  public listComplete(): void {
+    this.tone(261.63, 0.48, 'triangle', 0.1, 261.63, 0);
+    this.tone(523.25, 0.22, 'triangle', 0.08, 523.25, 0.04);
+    this.tone(659.25, 0.22, 'triangle', 0.08, 659.25, 0.12);
+    this.tone(783.99, 0.24, 'triangle', 0.09, 783.99, 0.2);
+    this.tone(1046.5, 0.52, 'sine', 0.1, 1046.5, 0.3);
+  }
 }

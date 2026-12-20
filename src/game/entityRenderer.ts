@@ -40,6 +40,8 @@ export interface LocalRenderState {
   wakePhase: string;
   hotSpotVenueId: string | null;
   hotSpotVenueIds?: ReadonlySet<string> | string[];
+  errandVenueIds?: ReadonlySet<string> | string[];
+  trackedErrandVenueId?: string | null;
   nearestVenueId: string | null;
   inVenueId: string | null;
   pointerSteer?: PointerSteerIndicator | null;
@@ -142,6 +144,7 @@ export class EntityRenderer {
     }
 
     const hotSpotIds = this.getHotSpotSet(local);
+    const errandIds = this.getErrandSet(local);
     const camCenter = mapEngine.map.getCenter();
     const bearingDeg = mapEngine.getBearing();
     const pitchDeg = mapEngine.map.getPitch();
@@ -169,6 +172,8 @@ export class EntityRenderer {
     }
     let hsKey = local.hotSpotVenueId ?? '';
     for (const id of hotSpotIds) hsKey += `,${id}`;
+    let errKey = local.trackedErrandVenueId ?? '';
+    for (const id of errandIds) errKey += `,${id}`;
 
     const isAnimatedOverlay =
       this.trail.length > 0 ||
@@ -176,7 +181,7 @@ export class EntityRenderer {
       Boolean(local.pointerSteer?.active);
     const overlayKey = isAnimatedOverlay
       ? ''
-      : `${w}x${h}|${Math.round(local.lng * 1e5)},${Math.round(local.lat * 1e5)}|${Math.round(camCenter.lng * 1e6)},${Math.round(camCenter.lat * 1e6)}|${bearingDeg.toFixed(2)},${pitchDeg.toFixed(2)},${zoom.toFixed(3)}|${mapEngine.cameraMode}|${fastProject ? 1 : 0}:${fastProjectReady ? 1 : 0}|${mapEngine.isFlying() ? 1 : 0}|${local.nearestVenueId ?? ''}|${hsKey}|${remoteKey}`;
+      : `${w}x${h}|${Math.round(local.lng * 1e5)},${Math.round(local.lat * 1e5)}|${Math.round(camCenter.lng * 1e6)},${Math.round(camCenter.lat * 1e6)}|${bearingDeg.toFixed(2)},${pitchDeg.toFixed(2)},${zoom.toFixed(3)}|${mapEngine.cameraMode}|${fastProject ? 1 : 0}:${fastProjectReady ? 1 : 0}|${mapEngine.isFlying() ? 1 : 0}|${local.nearestVenueId ?? ''}|${hsKey}|${errKey}|${remoteKey}`;
 
     if (isAnimatedOverlay || overlayKey !== this.lastOverlayKey) {
       this.lastOverlayKey = overlayKey;
@@ -208,6 +213,7 @@ export class EntityRenderer {
             extraBottom: number;
             venue: Venue;
             isHotSpot: boolean;
+            isErrand: boolean;
             isNearest: boolean;
             labelText: string;
           }
@@ -231,27 +237,38 @@ export class EntityRenderer {
         const dist = distanceMeters(local.lng, local.lat, venue.lng, venue.lat);
         const isActiveHotSpot = venue.id === local.hotSpotVenueId;
         const isHotSpot = hotSpotIds.has(venue.id);
+        const isErrand = errandIds.has(venue.id);
+        const isTrackedErrand = venue.id === local.trackedErrandVenueId;
         const isNearest = venue.id === local.nearestVenueId;
 
-        if (isActiveHotSpot) {
+        if (isTrackedErrand || isActiveHotSpot) {
           if (!isNearest && dist > 1200) continue;
+        } else if (isErrand) {
+          if (!isNearest && dist > 520) continue;
         } else if (!isNearest && dist > 155) {
           continue;
         }
 
         const pt = project(venue.lng, venue.lat, 3.0);
         if (!pt) continue;
-        if (pt.x < -80 || pt.x > w + 80 || pt.y < 10 || pt.y > h - 60) continue;
+        if (pt.x < -80 || pt.x > w + 80 || pt.y < 14 || pt.y > h - 60) continue;
         if (this.isPointInHudExclusion(pt.x, pt.y, w, h)) continue;
 
         const distM = Math.round(dist);
-        const labelText = isHotSpot
-          ? `2X ${venue.name} · ${distM}m`
-          : isNearest
-            ? `${venue.name}`
-            : `${venue.name} · ${distM}m`;
+        let labelText: string;
+        if (isErrand && isHotSpot) {
+          labelText = `★ ERRAND · 2X ${venue.name} · ${distM}m`;
+        } else if (isErrand) {
+          labelText = `★ ERRAND · ${venue.name} · ${distM}m`;
+        } else if (isHotSpot) {
+          labelText = `2X ${venue.name} · ${distM}m`;
+        } else if (isNearest) {
+          labelText = `${venue.name}`;
+        } else {
+          labelText = `${venue.name} · ${distM}m`;
+        }
         ctx.font =
-          isHotSpot || isNearest
+          isHotSpot || isErrand || isNearest
             ? '700 11px "Inter", sans-serif'
             : '600 10px "Inter", sans-serif';
         const pillW = ctx.measureText(labelText).width + 16;
@@ -260,7 +277,15 @@ export class EntityRenderer {
 
         candidates.push({
           kind: 'venue',
-          priority: isNearest ? 0 : isActiveHotSpot ? 1 : isHotSpot ? 2 : 3,
+          priority: isNearest
+            ? 0
+            : isTrackedErrand
+              ? 1
+              : isActiveHotSpot || isErrand
+                ? 2
+                : isHotSpot
+                  ? 3
+                  : 4,
           dist,
           x: pt.x,
           y: baseY,
@@ -269,6 +294,7 @@ export class EntityRenderer {
           extraBottom: 0,
           venue,
           isHotSpot,
+          isErrand,
           isNearest,
           labelText,
         });
@@ -362,6 +388,7 @@ export class EntityRenderer {
             c.x,
             y,
             c.isHotSpot,
+            c.isErrand,
             c.isNearest,
             c.labelText,
             c.pillW,
@@ -394,13 +421,13 @@ export class EntityRenderer {
 
     // GTA Radar Minimap with REAL NYC building footprints!
     const bearingRad = (bearingDeg * Math.PI) / 180;
-    this.renderRadar(local, remotes, bearingRad, buildingStore, hotSpotIds);
+    this.renderRadar(local, remotes, bearingRad, buildingStore, hotSpotIds, errandIds);
   }
 
   private isPointInHudExclusion(x: number, y: number, w: number, h: number): boolean {
-    // Top-left HUD, top-right HUD, bottom-left radar
+    // Top-left HUD (neighborhood + hotspot + To-Do card), top-right HUD, bottom-left radar
     return (
-      (x < 300 && y < 145) ||
+      (x < 340 && y < 340) ||
       (x > w - 290 && y < 275) ||
       (x < 260 && y > h - 250)
     );
@@ -414,8 +441,8 @@ export class EntityRenderer {
     w: number,
     h: number,
   ): boolean {
-    // Top-left HUD: [0, 300] x [0, 145]
-    if (left < 300 && top < 145) return true;
+    // Top-left HUD: [0, 340] x [0, 340]
+    if (left < 340 && top < 340) return true;
     // Top-right HUD: [w - 290, w] x [0, 275]
     if (right > w - 290 && top < 275) return true;
     // Bottom-left radar: [0, 260] x [h - 250, h]
@@ -440,12 +467,25 @@ export class EntityRenderer {
     return set;
   }
 
+  private getErrandSet(local: LocalRenderState): ReadonlySet<string> {
+    if (local.errandVenueIds instanceof Set) {
+      return local.errandVenueIds;
+    }
+    const set = new Set<string>();
+    if (Array.isArray(local.errandVenueIds)) {
+      for (const id of local.errandVenueIds) set.add(id);
+    }
+    if (local.trackedErrandVenueId) set.add(local.trackedErrandVenueId);
+    return set;
+  }
+
   private drawVenueLabel(
     ctx: CanvasRenderingContext2D,
     venue: Venue,
     x: number,
     y: number,
     isHotSpot: boolean,
+    isErrand: boolean,
     isNearest: boolean,
     labelText: string,
     pillW: number,
@@ -454,18 +494,26 @@ export class EntityRenderer {
     const meta = VENUE_CATEGORY_META[venue.category];
     ctx.save();
     ctx.font =
-      isHotSpot || isNearest
+      isHotSpot || isErrand || isNearest
         ? '700 11px "Inter", sans-serif'
         : '600 10px "Inter", sans-serif';
 
-    ctx.fillStyle = isHotSpot ? 'rgba(229, 169, 60, 0.94)' : 'rgba(14, 12, 11, 0.84)';
-    ctx.strokeStyle = isHotSpot ? '#17130f' : meta.color;
+    if (isErrand) {
+      ctx.fillStyle = 'rgba(26, 179, 120, 0.94)';
+      ctx.strokeStyle = '#0e1713';
+    } else if (isHotSpot) {
+      ctx.fillStyle = 'rgba(229, 169, 60, 0.94)';
+      ctx.strokeStyle = '#17130f';
+    } else {
+      ctx.fillStyle = 'rgba(14, 12, 11, 0.84)';
+      ctx.strokeStyle = meta.color;
+    }
     ctx.lineWidth = 1.4;
     this.roundRect(ctx, x - pillW / 2, y - pillH / 2, pillW, pillH, 4);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = isHotSpot ? '#16120e' : '#f6f0e4';
+    ctx.fillStyle = isErrand ? '#0b1812' : isHotSpot ? '#16120e' : '#f6f0e4';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(labelText, x, y + 0.5);
@@ -589,6 +637,7 @@ export class EntityRenderer {
     bearingRad: number,
     buildingStore: BuildingStore,
     hotSpotIds: ReadonlySet<string>,
+    errandIds: ReadonlySet<string>,
   ): void {
     const now = performance.now();
     if (this.radarInitialized && now - this.lastRadarRenderAt < 50) {
@@ -669,6 +718,7 @@ export class EntityRenderer {
     const edgeY = cy - 10;
     const pulse = (Math.sin(this.time * 6) + 1) * 0.5;
     let offRadarHotSpot: { x: number; y: number; angle: number } | null = null;
+    let offRadarErrand: { x: number; y: number; angle: number } | null = null;
 
     for (const { venue, pos } of this.venueLocals) {
       const proj = projectToRadar(
@@ -688,35 +738,66 @@ export class EntityRenderer {
             angle: Math.atan2(proj.sy, proj.sx),
           };
         }
+        if (venue.id === local.trackedErrandVenueId) {
+          offRadarErrand = {
+            x: cx + proj.clampedX,
+            y: cy + proj.clampedY,
+            angle: Math.atan2(proj.sy, proj.sx),
+          };
+        }
         continue;
       }
 
       const sx = cx + proj.sx;
       const sy = cy + proj.sy;
       const isHotSpot = hotSpotIds.has(venue.id);
+      const isErrand = errandIds.has(venue.id);
+      const isTrackedErrand = venue.id === local.trackedErrandVenueId;
       const isNearest = venue.id === local.nearestVenueId;
       const meta = VENUE_CATEGORY_META[venue.category];
 
-      if (isHotSpot) {
-        rCtx.fillStyle = `rgba(229, 169, 60, ${0.3 + pulse * 0.4})`;
+      if (isErrand) {
+        const haloR = isTrackedErrand ? 7.5 + pulse * 3 : 6;
+        rCtx.fillStyle = `rgba(69, 217, 156, ${(isTrackedErrand ? 0.34 + pulse * 0.42 : 0.26).toFixed(2)})`;
         rCtx.beginPath();
-        rCtx.arc(sx, sy, 7 + pulse * 3, 0, Math.PI * 2);
+        rCtx.arc(sx, sy, haloR, 0, Math.PI * 2);
         rCtx.fill();
-      }
 
-      rCtx.fillStyle = isHotSpot ? '#f3c969' : meta.color;
-      rCtx.strokeStyle = isHotSpot ? '#14110f' : '#0f0d0c';
-      rCtx.lineWidth = 1;
-      rCtx.beginPath();
-      rCtx.arc(sx, sy, isHotSpot ? 4.5 : 3.4, 0, Math.PI * 2);
-      rCtx.fill();
-      rCtx.stroke();
+        // Crisp emerald diamond marker for errand targets
+        const dSize = isTrackedErrand ? 5.2 : 4.2;
+        rCtx.fillStyle = '#45d99c';
+        rCtx.strokeStyle = '#0c1812';
+        rCtx.lineWidth = 1.1;
+        rCtx.beginPath();
+        rCtx.moveTo(sx, sy - dSize);
+        rCtx.lineTo(sx + dSize, sy);
+        rCtx.lineTo(sx, sy + dSize);
+        rCtx.lineTo(sx - dSize, sy);
+        rCtx.closePath();
+        rCtx.fill();
+        rCtx.stroke();
+      } else {
+        if (isHotSpot) {
+          rCtx.fillStyle = `rgba(229, 169, 60, ${0.3 + pulse * 0.4})`;
+          rCtx.beginPath();
+          rCtx.arc(sx, sy, 7 + pulse * 3, 0, Math.PI * 2);
+          rCtx.fill();
+        }
+
+        rCtx.fillStyle = isHotSpot ? '#f3c969' : meta.color;
+        rCtx.strokeStyle = isHotSpot ? '#14110f' : '#0f0d0c';
+        rCtx.lineWidth = 1;
+        rCtx.beginPath();
+        rCtx.arc(sx, sy, isHotSpot ? 4.5 : 3.4, 0, Math.PI * 2);
+        rCtx.fill();
+        rCtx.stroke();
+      }
 
       if (isNearest) {
         rCtx.strokeStyle = '#f6f0e4';
         rCtx.lineWidth = 1.25;
         rCtx.beginPath();
-        rCtx.arc(sx, sy, 6, 0, Math.PI * 2);
+        rCtx.arc(sx, sy, 6.5, 0, Math.PI * 2);
         rCtx.stroke();
       }
     }
@@ -759,6 +840,29 @@ export class EntityRenderer {
       rCtx.lineWidth = 1.2;
       rCtx.beginPath();
       rCtx.moveTo(6, 0);
+      rCtx.lineTo(-4, -4.5);
+      rCtx.lineTo(-2, 0);
+      rCtx.lineTo(-4, 4.5);
+      rCtx.closePath();
+      rCtx.fill();
+      rCtx.stroke();
+      rCtx.restore();
+    }
+
+    // Tracked Errand edge chevron when off-radar (emerald)
+    if (offRadarErrand) {
+      rCtx.save();
+      rCtx.translate(offRadarErrand.x, offRadarErrand.y);
+      rCtx.rotate(offRadarErrand.angle);
+      rCtx.fillStyle = `rgba(69, 217, 156, ${0.32 + pulse * 0.38})`;
+      rCtx.beginPath();
+      rCtx.arc(0, 0, 7.5 + pulse * 2.5, 0, Math.PI * 2);
+      rCtx.fill();
+      rCtx.fillStyle = '#45d99c';
+      rCtx.strokeStyle = '#0c1812';
+      rCtx.lineWidth = 1.2;
+      rCtx.beginPath();
+      rCtx.moveTo(6.5, 0);
       rCtx.lineTo(-4, -4.5);
       rCtx.lineTo(-2, 0);
       rCtx.lineTo(-4, 4.5);

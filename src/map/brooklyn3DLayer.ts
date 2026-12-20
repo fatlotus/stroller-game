@@ -841,6 +841,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private lastPlayerLocal = new THREE.Vector3(0, 0, 0);
   private lastCutawayOn = false;
   private hotSpotVenueSet = new Set<string>();
+  private errandVenueSet = new Set<string>();
   private npcFrameCounter = 0;
   private parkTreeCheckCounter = 0;
   private pendingTileChunks: PendingBuildingChunk[] = [];
@@ -2496,6 +2497,7 @@ if (uCanopyFadeOn > 0.5) {
     cameraEyeLocal?: { x: number; y: number; z: number },
     cutawayOn = false,
     cameraMode?: 'third-person' | 'chase' | 'overhead',
+    errandVenueIds?: ReadonlySet<string> | null,
   ): void {
     this.time += dt;
     if (cameraMode) {
@@ -2647,12 +2649,16 @@ if (uCanopyFadeOn > 0.5) {
       this.leafCanopyUniforms.uCanopyFadeOn.value = 0.0;
     }
 
-    // Cache hot-spot IDs with zero per-frame allocation in render()
+    // Cache hot-spot & errand IDs with zero per-frame allocation in render()
     this.hotSpotVenueSet.clear();
     if (typeof hotSpotVenueIds === 'string') {
       this.hotSpotVenueSet.add(hotSpotVenueIds);
     } else if (hotSpotVenueIds != null) {
       hotSpotVenueIds.forEach((id) => this.hotSpotVenueSet.add(id));
+    }
+    this.errandVenueSet.clear();
+    if (errandVenueIds != null) {
+      errandVenueIds.forEach((id) => this.errandVenueSet.add(id));
     }
 
     // 2. Remote multiplayer parents
@@ -2738,10 +2744,11 @@ if (uCanopyFadeOn > 0.5) {
       }
     }
 
-    // 4. Venue Beacons animation + multi-Hot Spot highlight (skip animation when culled)
+    // 4. Venue Beacons animation + Hot Spot / Errand highlight (skip animation when culled)
     for (const [id, handle] of this.venueBeacons.entries()) {
+      const isErrand = this.errandVenueSet.has(id);
       const isHotSpot = this.hotSpotVenueSet.has(id);
-      handle.setHotSpot(isHotSpot);
+      handle.setHighlight(isErrand ? 'errand' : isHotSpot ? 'hotspot' : 'normal');
       if (handle.group.visible) {
         handle.animate(this.time);
       }
@@ -2891,7 +2898,8 @@ if (uCanopyFadeOn > 0.5) {
       const pos = handle.group.position;
       const dx = pos.x - px;
       const dz = pos.z - pz;
-      const maxSq = this.hotSpotVenueSet.has(id) ? beaconHotSq : beaconNormalSq;
+      const isHighlighted = this.hotSpotVenueSet.has(id) || this.errandVenueSet.has(id);
+      const maxSq = isHighlighted ? beaconHotSq : beaconNormalSq;
       const visible =
         dx * dx + dz * dz <= maxSq &&
         this.tmpFrustum.intersectsSphere(this.tmpSphere.set(pos, 18));

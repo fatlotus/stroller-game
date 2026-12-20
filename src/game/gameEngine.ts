@@ -8,8 +8,11 @@ import {
   distanceMeters,
   getNearestNeighborhood,
 } from '../../shared/brooklynData';
+import { generateErrandList } from '../../shared/errands';
 import { GEAR_BY_ID } from '../../shared/gear';
 import type {
+  ErrandItem,
+  ErrandListState,
   FeedEvent,
   GearId,
   HotspotState,
@@ -56,6 +59,10 @@ export interface HudSnapshot {
   hotSpotVenueIds: string[];
   hotSpotDistMeters: number;
   hotSpotArrowDeg: number;
+  errandList: ErrandListState;
+  errandDistances: Record<string, number>;
+  trackedErrandArrowDeg: number;
+  trackedErrandDistMeters: number;
   elevationM: number;
   onPromenade: boolean;
   nearestVenue: Venue | null;
@@ -87,7 +94,7 @@ export interface GameUiCallbacks {
   onHudUpdate: (snap: HudSnapshot) => void;
   onFeedEvent: (evt: FeedEvent) => void;
   onToast: (text: string, tone: 'gold' | 'sage' | 'danger' | 'neutral') => void;
-  onBanner: (title: string, subtitle: string, kind: 'nap' | 'meltdown') => void;
+  onBanner: (title: string, subtitle: string, kind: 'nap' | 'meltdown' | 'errand') => void;
   onOpenVenue: (venue: Venue) => void;
   onCloseModals: () => void;
   onLeaderboard: (entries: LeaderboardEntry[]) => void;
@@ -281,6 +288,7 @@ export class GameEngine {
   private nearestVenue: Venue | null = null;
   private modalOpen = false;
   private hotSpotIdSet = new Set<string>();
+  private errandVenueIdSet = new Set<string>();
   private remoteArr: RemotePlayer[] = [];
   private npcSimFrame = 0;
 
@@ -314,6 +322,8 @@ export class GameEngine {
     wakePhase: 'fresh',
     hotSpotVenueId: null,
     hotSpotVenueIds: this.hotSpotIdSet,
+    errandVenueIds: this.errandVenueIdSet,
+    trackedErrandVenueId: null,
     nearestVenueId: null,
     inVenueId: null,
     pointerSteer: null,
@@ -331,6 +341,11 @@ export class GameEngine {
     inVenueId: null,
     neighborhood: 'brooklyn-heights',
   };
+
+  // Errands To-Do List state
+  private errandList: ErrandListState;
+  private recentErrandVenues = new Set<string>();
+  private nextListTimer: number | null = null;
 
   // Input state
   private keys = new Set<string>();
@@ -364,6 +379,9 @@ export class GameEngine {
     this.lng = hood.lng;
     this.lat = hood.lat;
     this.heading = (hood.bearing * Math.PI) / 180;
+    this.errandList = generateErrandList(initialNeighborhood, 1, 0, 0);
+    this.syncErrandVenueIdSet();
+    this.pickNearestTrackedErrand();
 
     this.buildingStore = new BuildingStore((tileKey, buildings) => {
       this.layer3D.buildTile(tileKey, buildings);
@@ -598,6 +616,11 @@ export class GameEngine {
     const anchorLng = nearVenue ? nearVenue.lng : hood.lng;
     const anchorLat = nearVenue ? nearVenue.lat : hood.lat;
     this.teleportToStreetNear(neighborhood, anchorLng, anchorLat, undefined, true);
+
+    this.errandList = generateErrandList(neighborhood, 1, 0, 0);
+    this.recentErrandVenues.clear();
+    this.syncErrandVenueIdSet();
+    this.pickNearestTrackedErrand();
 
     this.running = true;
     (window as unknown as { __gtsPerf?: () => unknown }).__gtsPerf = () => ({
@@ -854,6 +877,156 @@ export class GameEngine {
     return this.leaderboard;
   }
 
+  private syncErrandVenueIdSet(): void {
+    this.errandVenueIdSet.clear();
+    for (const item of this.errandList.items) {
+      if (!item.completed) {
+        this.errandVenueIdSet.add(item.venueId);
+      }
+    }
+  }
+
+  private pickNearestTrackedErrand(): void {
+    const remaining = this.errandList.items.filter((i) => !i.completed);
+    if (remaining.length === 0) {
+      this.errandList.trackedItemId = null;
+      return;
+    }
+    let best = remaining[0];
+    let bestDist = Infinity;
+    for (const item of remaining) {
+      const venue = VENUE_BY_ID[item.venueId];
+      if (!venue) continue;
+      const d = distanceMeters(this.lng, this.lat, venue.lng, venue.lat);
+      if (d < bestDist) {
+        bestDist = d;
+        best = item;
+      }
+    }
+    this.errandList.trackedItemId = best.id;
+  }
+
+  private getTrackedErrandItem(): ErrandItem | null {
+    if (!this.errandList.trackedItemId) return null;
+    const found = this.errandList.items.find(
+      (i) => i.id === this.errandList.trackedItemId && !i.completed,
+    );
+    return found ?? this.errandList.items.find((i) => !i.completed) ?? null;
+  }
+
+  public getActiveErrandForVenue(venueId: string): ErrandItem | null {
+    return this.errandList.items.find((i) => !i.completed && i.venueId === venueId) ?? null;
+  }
+
+  public selectTrackedErrand(itemId: string): void {
+    const target = this.errandList.items.find((i) => i.id === itemId && !i.completed);
+    if (!target) return;
+    this.errandList.trackedItemId = target.id;
+    this.sound.tick();
+    this.ui.onToast(`Tracking errand: ${target.taskLabel} (${target.venueName})`, 'sage');
+    this.pushHud();
+  }
+
+  public refreshErrandListForCurrentNeighborhood(): void {
+    if (this.nextListTimer !== null) {
+      window.clearTimeout(this.nextListTimer);
+      this.nextListTimer = null;
+    }
+    const hood = NEIGHBORHOOD_BY_ID[this.neighborhood];
+    this.errandList = generateErrandList(
+      this.neighborhood,
+      this.errandList.listNumber,
+      this.errandList.listsCleared,
+      this.errandList.totalErrandsDone,
+      this.recentErrandVenues,
+    );
+    this.syncErrandVenueIdSet();
+    this.pickNearestTrackedErrand();
+    this.sound.tick();
+    this.ui.onToast(`Fresh errand list for ${hood.name}!`, 'sage');
+    this.pushHud();
+  }
+
+  private completeErrandAtVenue(venue: Venue): { item: ErrandItem; listCleared: boolean } | null {
+    const item = this.errandList.items.find((i) => !i.completed && i.venueId === venue.id);
+    if (!item) return null;
+
+    item.completed = true;
+    this.errandList.completedCount = this.errandList.items.filter((i) => i.completed).length;
+    this.errandList.totalErrandsDone += 1;
+    this.recentErrandVenues.add(item.venueId);
+    if (this.recentErrandVenues.size > 10) {
+      const oldest = this.recentErrandVenues.values().next().value;
+      if (oldest) this.recentErrandVenues.delete(oldest);
+    }
+
+    this.addScore(item.rewardPts);
+    this.syncErrandVenueIdSet();
+
+    const listCleared = this.errandList.completedCount >= this.errandList.totalCount;
+    if (listCleared) {
+      this.errandList.trackedItemId = null;
+      this.errandList.listsCleared += 1;
+      this.errandList.nextListPending = true;
+
+      const bonus = this.errandList.completionBonusPts;
+      this.addScore(bonus);
+      this.energy = Math.min(100, this.energy + 35);
+      this.adjustAngry(-0.6);
+
+      this.sound.listComplete();
+      this.ui.onBanner(
+        'LIST COMPLETE!',
+        `${this.errandList.listTitle.toUpperCase()} · +${bonus.toLocaleString()} MISSION BONUS`,
+        'errand',
+      );
+      this.mp.sendActionEvent(
+        'errand',
+        `${this.playerName} cleared ${this.errandList.listTitle} (+${bonus} bonus)!`,
+        venue.id,
+      );
+
+      if (this.nextListTimer !== null) {
+        window.clearTimeout(this.nextListTimer);
+      }
+      this.nextListTimer = window.setTimeout(() => {
+        this.nextListTimer = null;
+        const nextNum = this.errandList.listNumber + 1;
+        this.errandList = generateErrandList(
+          this.neighborhood,
+          nextNum,
+          this.errandList.listsCleared,
+          this.errandList.totalErrandsDone,
+          this.recentErrandVenues,
+        );
+        this.syncErrandVenueIdSet();
+        this.pickNearestTrackedErrand();
+        this.sound.venueChime();
+        this.ui.onToast(
+          `NEW LIST #${nextNum}: ${this.errandList.listTitle} (${NEIGHBORHOOD_BY_ID[this.neighborhood].shortName})`,
+          'gold',
+        );
+        this.pushHud();
+      }, 3100);
+    } else {
+      if (this.errandList.trackedItemId === item.id) {
+        this.pickNearestTrackedErrand();
+      }
+      this.sound.errandComplete();
+      this.ui.onToast(
+        `✓ ERRAND DONE: ${item.taskLabel} (+${item.rewardPts} bonus · ${this.errandList.completedCount}/${this.errandList.totalCount})`,
+        'sage',
+      );
+      this.mp.sendActionEvent(
+        'errand',
+        `${this.playerName} checked off "${item.taskLabel}" at ${venue.name}!`,
+        venue.id,
+      );
+    }
+
+    return { item, listCleared };
+  }
+
   public openNearestVenue(): void {
     if (!this.nearestVenue || this.modalOpen || this.activeMinigame !== 'none') return;
     this.inVenueId = this.nearestVenue.id;
@@ -904,18 +1077,23 @@ export class GameEngine {
     const cdMs = action.isCare ? CARE_COOLDOWN_MS : SOCIAL_COOLDOWN_MS;
     this.actionCooldowns.set(`${venue.id}:${action.id}`, Date.now() + cdMs);
 
-    this.sound.venueChime();
-    const tagParts = [`+${earned} pts`];
-    if (isHotSpot) tagParts.push('2× HOT SPOT');
-    if (action.energyDelta > 0) tagParts.push(`+${action.energyDelta} Espresso`);
-    if (action.angryDelta < 0) tagParts.push('Baby Soothed');
+    // Check off matching To-Do List errand on any non-care action
+    const errandResult = !action.isCare ? this.completeErrandAtVenue(venue) : null;
 
-    this.ui.onToast(`${action.label} — ${tagParts.join(' · ')}`, action.isCare ? 'sage' : 'gold');
-    this.mp.sendActionEvent(
-      action.isCare ? 'care' : 'social',
-      `${this.playerName}: ${action.label} at ${venue.name} (+${earned})`,
-      venue.id,
-    );
+    if (!errandResult) {
+      this.sound.venueChime();
+      const tagParts = [`+${earned} pts`];
+      if (isHotSpot) tagParts.push('2× HOT SPOT');
+      if (action.energyDelta > 0) tagParts.push(`+${action.energyDelta} Espresso`);
+      if (action.angryDelta < 0) tagParts.push('Baby Soothed');
+
+      this.ui.onToast(`${action.label} — ${tagParts.join(' · ')}`, action.isCare ? 'sage' : 'gold');
+      this.mp.sendActionEvent(
+        action.isCare ? 'care' : 'social',
+        `${this.playerName}: ${action.label} at ${venue.name} (+${earned})`,
+        venue.id,
+      );
+    }
 
     this.submitScoreSnapshot();
     this.pushHud();
@@ -1172,6 +1350,7 @@ export class GameEngine {
       neighborhood: this.neighborhood,
       venuesVisited: this.venuesVisited,
       burpsLanded: this.burpsLanded,
+      errandsDone: this.errandList.totalErrandsDone,
     });
   }
 
@@ -1412,6 +1591,7 @@ export class GameEngine {
         (this.map.cameraMode === 'third-person' || this.map.cameraMode === 'chase') &&
         this.map.isCameraOccluded();
 
+      const trackedErrandVenueId = this.getTrackedErrandItem()?.venueId ?? null;
       this.layer3D.syncFrame(
         dt,
         syncPlayer,
@@ -1421,6 +1601,7 @@ export class GameEngine {
         this.map.getCameraLocalPos(this.currentGroundY),
         cutawayActive,
         this.map.cameraMode,
+        this.errandVenueIdSet,
       );
 
       const localRender = this.localRenderScratch;
@@ -1435,6 +1616,8 @@ export class GameEngine {
       localRender.wakePhase = this.wakePhase;
       localRender.hotSpotVenueId = activeHotSpot.venueId;
       localRender.hotSpotVenueIds = this.hotSpotIdSet;
+      localRender.errandVenueIds = this.errandVenueIdSet;
+      localRender.trackedErrandVenueId = trackedErrandVenueId;
       localRender.nearestVenueId = this.nearestVenue?.id ?? null;
       localRender.inVenueId = this.inVenueId;
       localRender.pointerSteer = this.pointerSteerVisual.active ? this.pointerSteerVisual : null;
@@ -1941,6 +2124,26 @@ export class GameEngine {
       const relRad = targetBearingRad - this.heading;
       hotSpotArrowDeg = ((relRad * 180) / Math.PI + 360) % 360;
     }
+    const errandDistances: Record<string, number> = {};
+    for (const item of this.errandList.items) {
+      const v = VENUE_BY_ID[item.venueId];
+      errandDistances[item.id] = v ? Math.round(distanceMeters(this.lng, this.lat, v.lng, v.lat)) : 0;
+    }
+    const trackedErrand = this.getTrackedErrandItem();
+    let trackedErrandDistMeters = 0;
+    let trackedErrandArrowDeg = 0;
+    if (trackedErrand) {
+      const ev = VENUE_BY_ID[trackedErrand.venueId];
+      if (ev) {
+        trackedErrandDistMeters = errandDistances[trackedErrand.id] ?? 0;
+        const dEast = (ev.lng - this.lng) * METERS_PER_DEG_LNG;
+        const dNorth = (ev.lat - this.lat) * METERS_PER_DEG_LAT;
+        const targetBearingRad = Math.atan2(dEast, dNorth);
+        const relRad = targetBearingRad - this.heading;
+        trackedErrandArrowDeg = ((relRad * 180) / Math.PI + 360) % 360;
+      }
+    }
+
     const elevationM = Math.round(this.currentGroundY);
     const onPromenade = this.elevationField.isOnPromenadeDeck(this.lng, this.lat);
     const wfZone =
@@ -1970,6 +2173,10 @@ export class GameEngine {
       hotSpotVenueIds,
       hotSpotDistMeters,
       hotSpotArrowDeg,
+      errandList: this.errandList,
+      errandDistances,
+      trackedErrandArrowDeg,
+      trackedErrandDistMeters,
       elevationM,
       onPromenade,
       nearestVenue: this.nearestVenue,
@@ -2013,6 +2220,10 @@ export class GameEngine {
     if (this.burpCloseTimer !== null) {
       window.clearTimeout(this.burpCloseTimer);
       this.burpCloseTimer = null;
+    }
+    if (this.nextListTimer !== null) {
+      window.clearTimeout(this.nextListTimer);
+      this.nextListTimer = null;
     }
     this.map.map.off('idle', this.handleMapIdle);
     window.removeEventListener('resize', this.handleResize);

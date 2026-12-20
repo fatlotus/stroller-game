@@ -15,6 +15,8 @@
   --terracotta: #d95d39;
   --sage: #5d8a66;
   --sage-bright: #7cb387;
+  --emerald: #45d99c;
+  --emerald-deep: #1ab378;
   --crimson: #e63946;
   --cyan-mp: #68b5e8;
 
@@ -568,6 +570,272 @@ kbd {
   flex-shrink: 0;
 }
 
+/* Errands To-Do List Card (Top-Left) */
+.todo-card {
+  width: 312px;
+  max-width: 100%;
+  border-color: rgba(69, 217, 156, 0.34);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.todo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  background: rgba(20, 26, 23, 0.72);
+  border-bottom: 1px solid rgba(242, 232, 213, 0.1);
+}
+
+.todo-card.collapsed .todo-head {
+  border-bottom: none;
+}
+
+.todo-title-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.todo-eyebrow-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.todo-tag {
+  background: var(--emerald);
+  color: #0b1912;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 2px;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
+.todo-list-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.todo-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.todo-progress-pill {
+  color: var(--emerald);
+  font-weight: 700;
+}
+
+.todo-bonus-hint {
+  color: var(--gold-soft);
+  opacity: 0.9;
+  letter-spacing: 0.04em;
+}
+
+.todo-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.todo-mini-btn,
+.todo-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.todo-mini-btn {
+  border-color: rgba(69, 217, 156, 0.45);
+  color: var(--emerald);
+  background: rgba(69, 217, 156, 0.12);
+}
+
+.todo-mini-btn:hover {
+  border-color: var(--emerald);
+  background: rgba(69, 217, 156, 0.22);
+}
+
+.todo-toggle-btn:hover {
+  border-color: var(--gold);
+  background: var(--surface-elevated);
+}
+
+.todo-collapsed-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-top: 1px solid rgba(242, 232, 213, 0.08);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.todo-collapsed-task {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.todo-list-items {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  gap: 3px;
+}
+
+.todo-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  border-left: 2px solid transparent;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.todo-item:hover:not(:disabled) {
+  background: rgba(69, 217, 156, 0.1);
+  border-color: rgba(69, 217, 156, 0.3);
+}
+
+.todo-item.tracked {
+  background: rgba(69, 217, 156, 0.13);
+  border-color: rgba(69, 217, 156, 0.32);
+  border-left-color: var(--emerald);
+}
+
+.todo-item.done {
+  opacity: 0.56;
+  cursor: default;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.todo-check {
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  border: 1.5px solid var(--emerald);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 800;
+  color: #0b1912;
+  flex-shrink: 0;
+}
+
+.todo-item.done .todo-check {
+  background: var(--emerald);
+  border-color: var(--emerald);
+}
+
+.todo-item-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.todo-task {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.todo-item.done .todo-task {
+  text-decoration: line-through;
+  color: var(--text-secondary);
+}
+
+.todo-venue {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.todo-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.todo-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--emerald);
+  text-shadow: 0 0 6px rgba(69, 217, 156, 0.55);
+  transform-origin: center center;
+  transition: transform 0.09s linear;
+  flex-shrink: 0;
+}
+
+.todo-dist {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.todo-item.tracked .todo-dist {
+  color: var(--emerald);
+}
+
+.todo-item.done .todo-dist {
+  color: var(--emerald);
+  font-size: 9px;
+}
+
 /* Top-Right */
 .hud-top-right {
   position: absolute;
@@ -830,6 +1098,7 @@ kbd {
 .feed-item.meltdown { border-left-color: var(--crimson); }
 .feed-item.hotspot { border-left-color: var(--gold-soft); }
 .feed-item.playdate { border-left-color: var(--cyan-mp); }
+.feed-item.errand { border-left-color: var(--emerald); }
 .feed-item.join { border-left-color: var(--text-secondary); }
 
 @keyframes feedIn {
@@ -971,6 +1240,20 @@ kbd {
   color: var(--text-primary);
   cursor: pointer;
   box-shadow: var(--shadow-hud);
+}
+
+.context-prompt.is-errand {
+  border-color: var(--emerald);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 18px rgba(69, 217, 156, 0.28);
+}
+
+.context-prompt.is-errand .prompt-key {
+  background: var(--emerald);
+  color: #0b1912;
+}
+
+.context-prompt.is-errand .prompt-copy small {
+  color: var(--emerald);
 }
 
 .prompt-key {
@@ -1357,6 +1640,10 @@ kbd {
   color: var(--crimson);
 }
 
+.cinematic-banner.errand .cinematic-title {
+  color: var(--emerald);
+}
+
 .cinematic-sub {
   font-family: var(--font-mono);
   font-size: 14px;
@@ -1453,11 +1740,13 @@ kbd {
 
 .venue-tags-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 6px;
 }
 
 .cat-pill,
+.errand-pill,
 .hotspot-pill,
 .playdate-pill {
   font-family: var(--font-mono);
@@ -1469,6 +1758,7 @@ kbd {
   background: var(--text-primary);
 }
 
+.errand-pill { background: var(--emerald); color: #0b1912; }
 .hotspot-pill { background: var(--gold); }
 .playdate-pill { background: var(--cyan-mp); }
 
@@ -1491,6 +1781,42 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.venue-errand-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(69, 217, 156, 0.13);
+  border: 1px solid rgba(69, 217, 156, 0.45);
+}
+
+.veb-badge {
+  background: var(--emerald);
+  color: #0b1912;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 2px;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+
+.venue-errand-banner strong {
+  flex: 1;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.veb-reward {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--emerald);
+  flex-shrink: 0;
 }
 
 .venue-vibe {
@@ -1521,9 +1847,19 @@ kbd {
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 
+.venue-action-btn.errand-action {
+  border-color: rgba(69, 217, 156, 0.48);
+  background: rgba(69, 217, 156, 0.08);
+}
+
 .venue-action-btn:hover:not(:disabled) {
   border-color: var(--gold);
   background: rgba(229, 169, 60, 0.12);
+}
+
+.venue-action-btn.errand-action:hover:not(:disabled) {
+  border-color: var(--emerald);
+  background: rgba(69, 217, 156, 0.17);
 }
 
 .venue-action-btn:disabled {
@@ -1532,8 +1868,25 @@ kbd {
 }
 
 .va-left strong {
-  display: block;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
   font-size: 14px;
+}
+
+.va-errand-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: rgba(69, 217, 156, 0.2);
+  border: 1px solid rgba(69, 217, 156, 0.5);
+  color: var(--emerald);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
 }
 
 .va-left small {
@@ -2176,5 +2529,14 @@ kbd {
     top: calc(96px + env(safe-area-inset-top, 0px));
     font-size: 20px;
     padding: 5px 12px;
+  }
+  .todo-card {
+    width: 248px;
+  }
+  .todo-item {
+    padding: 3px 6px;
+  }
+  .todo-venue {
+    display: none;
   }
 }

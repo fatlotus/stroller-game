@@ -40,8 +40,9 @@
             <span class="splash-kicker">BROOKLYN HEIGHTS &bull; PARK SLOPE &bull; WILLIAMSBURG</span>
             <h1 class="splash-title">GRAND THEFT<br /><span>STROLLER</span></h1>
             <p class="splash-sub">
-              Master the wake window. Roll luxury gear across real Brooklyn streets. Hit cafes,
-              libraries, galleries, and candlelit bistros&mdash;without hitting four stars of angry baby.
+              Master the wake window while knocking out Brooklyn errands&mdash;groceries, post
+              office, barber shop, pharmacy&mdash;plus cafes, libraries, and galleries without
+              hitting four stars of angry baby.
             </p>
           </div>
 
@@ -91,7 +92,7 @@
 
       <!-- Active HUD -->
       <div id="hud-root" class="hud-root hidden">
-        <!-- Top-Left: Neighborhood & Hot Spot Strip -->
+        <!-- Top-Left: Neighborhood, Hot Spot Strip & Errands To-Do List -->
         <div class="hud-top-left">
           <div class="hud-chip-row">
             <div id="neighborhood-badge" class="hud-card hood-badge">
@@ -111,6 +112,50 @@
             <span id="hotspot-dist" class="hotspot-dist mono-dim">--m</span>
             <span id="hotspot-timer" class="mono-dim">2:00</span>
           </button>
+
+          <!-- Errands To-Do List Mission Card -->
+          <section id="todo-card" class="hud-card todo-card" aria-label="Errands to-do list">
+            <div class="todo-head">
+              <div class="todo-title-wrap">
+                <div class="todo-eyebrow-row">
+                  <span class="todo-tag">TO-DO</span>
+                  <span id="todo-list-title" class="todo-list-title">LIST #1 &middot; MORNING ERRANDS</span>
+                </div>
+                <div class="todo-sub-row">
+                  <span id="todo-progress" class="todo-progress-pill">0/4 DONE</span>
+                  <span id="todo-bonus-hint" class="todo-bonus-hint">CLEAR FOR +1,000</span>
+                </div>
+              </div>
+              <div class="todo-head-actions">
+                <button
+                  id="todo-switch-hood-btn"
+                  class="todo-mini-btn hidden"
+                  type="button"
+                  title="Deal a fresh errand list in your current neighborhood"
+                >
+                  NEW HERE
+                </button>
+                <button
+                  id="todo-toggle-btn"
+                  class="todo-toggle-btn"
+                  type="button"
+                  title="Collapse / expand errands list (T)"
+                  aria-expanded="true"
+                >
+                  <span class="tool-key">T</span>
+                  <span id="todo-toggle-icon" aria-hidden="true">&#9662;</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="todo-collapsed-bar" class="todo-collapsed-bar hidden">
+              <span id="todo-collapsed-arrow" class="todo-arrow" aria-hidden="true">&#10148;</span>
+              <span id="todo-collapsed-task" class="todo-collapsed-task">Pick up groceries</span>
+              <span id="todo-collapsed-dist" class="todo-dist mono-dim">--m</span>
+            </div>
+
+            <div id="todo-list-items" class="todo-list-items"></div>
+          </section>
         </div>
 
         <!-- Top-Right: GTA 4-Star Angry Baby, Cash/Score, Wake Window & Caffeine -->
@@ -259,7 +304,7 @@
             </button>
           </div>
           <div class="controls-hint">
-            Hold screen or WASD / Arrows to steer &bull; Shift Espresso Boost &bull; Q Look Ahead/Down &bull; F Feed &bull; B Burp &bull; E Enter Venue &bull; G Gear
+            Hold screen or WASD / Arrows to steer &bull; Shift Boost &bull; F Feed &bull; B Burp &bull; E Enter Venue &bull; T Errands &bull; G Gear
           </div>
         </div>
 
@@ -282,7 +327,7 @@
           <small>PRESS <kbd>F</kbd> TO FEED OR <kbd>B</kbd> TO BURP NOW</small>
         </div>
 
-        <!-- Fullscreen Cinematic Banner (NAP ACHIEVED! / MELTDOWN) -->
+        <!-- Fullscreen Cinematic Banner (NAP ACHIEVED! / LIST COMPLETE! / MELTDOWN) -->
         <div id="cinematic-banner" class="cinematic-banner hidden">
           <div id="cinematic-title" class="cinematic-title">NAP ACHIEVED</div>
           <div id="cinematic-sub" class="cinematic-sub">+400 GOLDEN WINDOW BONUS</div>
@@ -298,6 +343,7 @@
               <div class="venue-hero-info">
                 <div class="venue-tags-row">
                   <span id="venue-modal-cat" class="cat-pill">CAFE</span>
+                  <span id="venue-modal-errand" class="errand-pill hidden">&#9733; TO-DO ERRAND</span>
                   <span id="venue-modal-hotspot" class="hotspot-pill hidden">2&times; HOT SPOT</span>
                   <span id="venue-modal-playdate" class="playdate-pill hidden">PARENT NEARBY</span>
                 </div>
@@ -306,6 +352,11 @@
               </div>
             </div>
             <div class="venue-body">
+              <div id="venue-errand-banner" class="venue-errand-banner hidden">
+                <span class="veb-badge">ACTIVE ERRAND</span>
+                <strong id="venue-errand-task">Mail packages at Post Office</strong>
+                <span id="venue-errand-reward" class="veb-reward">+350 BONUS</span>
+              </div>
               <p id="venue-modal-vibe" class="venue-vibe"></p>
               <div id="venue-actions-list" class="venue-actions-list"></div>
             </div>

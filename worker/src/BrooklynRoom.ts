@@ -280,6 +280,7 @@ export class BrooklynRoom extends DurableObject<Env> {
       neighborhood: entry.neighborhood,
       venuesVisited: Math.max(0, Math.round(entry.venuesVisited || 0)),
       burpsLanded: Math.max(0, Math.round(entry.burpsLanded || 0)),
+      errandsDone: Math.max(0, Math.round(entry.errandsDone || 0)),
       updatedAt: Date.now(),
     };
 
@@ -294,6 +295,7 @@ export class BrooklynRoom extends DurableObject<Env> {
           ...this.leaderboard[existingIdx],
           venuesVisited: Math.max(this.leaderboard[existingIdx].venuesVisited, nextEntry.venuesVisited),
           burpsLanded: Math.max(this.leaderboard[existingIdx].burpsLanded, nextEntry.burpsLanded),
+          errandsDone: Math.max(this.leaderboard[existingIdx].errandsDone ?? 0, nextEntry.errandsDone ?? 0),
         };
       }
     } else {
