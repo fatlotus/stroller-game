@@ -43,6 +43,7 @@ export interface Point2D {
 export interface StoredBuilding {
   id: string;
   height: number;
+  groundElev?: number;
   year: number;
   floors: number;
   style: BuildingStyle;
@@ -221,6 +222,10 @@ export class BuildingStore {
       const stored: StoredBuilding = {
         id: rec.id,
         height: rec.height,
+        groundElev:
+          typeof rec.groundElev === 'number' && Number.isFinite(rec.groundElev)
+            ? rec.groundElev
+            : undefined,
         year: rec.year,
         floors: rec.floors ?? Math.max(1, Math.round(rec.height / 3.4)),
         style: rec.style,
@@ -449,6 +454,55 @@ export class BuildingStore {
       out.push(b);
     }
     return out;
+  }
+
+  /**
+   * Returns the surveyed ground elevation (meters) of the nearest loaded
+   * building within 90m (by AABB distance, with centroid tiebreak), or null.
+   */
+  public getFallbackGroundElev(lng: number, lat: number): number | null {
+    const { x: px, z: pz } = lngLatToLocal(lng, lat);
+    const maxDist = 90;
+    const maxDistSq = maxDist * maxDist;
+    let bestDistSq = maxDistSq;
+    let bestCentroidDistSq = Infinity;
+    let bestElev: number | null = null;
+
+    for (const b of this.buildings.values()) {
+      if (b.groundElev === undefined) continue;
+      if (
+        b.maxX < px - maxDist ||
+        b.minX > px + maxDist ||
+        b.maxZ < pz - maxDist ||
+        b.minZ > pz + maxDist
+      ) {
+        continue;
+      }
+      const cx = Math.max(b.minX, Math.min(px, b.maxX));
+      const cz = Math.max(b.minZ, Math.min(pz, b.maxZ));
+      const dx = px - cx;
+      const dz = pz - cz;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > maxDistSq) continue;
+
+      if (distSq < bestDistSq || bestElev === null) {
+        bestDistSq = distSq;
+        const cdx = px - b.centroidX;
+        const cdz = pz - b.centroidZ;
+        bestCentroidDistSq = cdx * cdx + cdz * cdz;
+        bestElev = b.groundElev;
+      } else if (distSq === bestDistSq) {
+        const cdx = px - b.centroidX;
+        const cdz = pz - b.centroidZ;
+        const cDistSq = cdx * cdx + cdz * cdz;
+        if (cDistSq < bestCentroidDistSq) {
+          bestCentroidDistSq = cDistSq;
+          bestElev = b.groundElev;
+        }
+      }
+    }
+
+    return bestElev;
   }
 
   /**

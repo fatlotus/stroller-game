@@ -1,7 +1,13 @@
 import maplibregl, { type CustomLayerInterface, type CustomRenderMethodInput } from 'maplibre-gl';
 import * as THREE from 'three';
 import { VENUES, VENUE_CATEGORY_META } from '../../shared/brooklynData';
-import type { BuildingStyle, GearId, RemotePlayer, RoofShape } from '../../shared/types';
+import type {
+  BakedTreeTuple,
+  BuildingStyle,
+  GearId,
+  RemotePlayer,
+  RoofShape,
+} from '../../shared/types';
 import {
   BROOKLYN_ORIGIN,
   ORIGIN_METER_SCALE,
@@ -11,6 +17,8 @@ import {
   type Point2D,
   type StoredBuilding,
 } from '../game/buildingStore';
+import { TERRAIN_EXAGGERATION, type ElevationField } from '../game/elevationField';
+import { createBqePromenade, type BqePromenadeHandle } from './bqePromenade';
 import {
   createEastRiverBridges,
   type EastRiverBridgesHandle,
@@ -71,6 +79,29 @@ type ExtendedStoredBuilding = StoredBuilding & {
   roofShape?: RoofShape;
   storefront?: boolean;
 };
+
+interface TreeEntry {
+  lng: number;
+  lat: number;
+  x: number;
+  z: number;
+  seed: number;
+  scale: number;
+  colorIdx: number;
+}
+
+interface InstancedTreeBatch {
+  group: THREE.Group;
+  trunkInst: THREE.InstancedMesh;
+  canopyInst: THREE.InstancedMesh;
+  trees: TreeEntry[];
+}
+
+interface TileElevSample {
+  lng: number;
+  lat: number;
+  buildY: number;
+}
 
 function makeAccum(): GeomAccum {
   return { pos: [], norm: [], uv: [], col: [] };
@@ -373,8 +404,15 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private sharedCanopySub = new THREE.DodecahedronGeometry(1.32, 0);
 
   private placedTreeCells = new Set<string>();
-  private parkTreeEntries: Array<{ lng: number; lat: number; x: number; z: number; seed: number; scaleBoost: number }> = [];
-  private parkTreeGroup: THREE.Group | null = null;
+  private censusTreeEntries: TreeEntry[] = [];
+  private censusTreeBatch: InstancedTreeBatch | null = null;
+  private censusTreesRequested = false;
+  private parkTreeEntries: TreeEntry[] = [];
+  private parkTreeBatch: InstancedTreeBatch | null = null;
+  private tileTreeBatches = new Map<string, InstancedTreeBatch>();
+  private tileWaterTowers = new Map<string, Array<{ x: number; y: number; z: number }>>();
+  private tileBulkheads = new Map<string, Array<{ x: number; y: number; z: number }>>();
+  private tileElevSamples = new Map<string, TileElevSample[]>();
   private leafInstMat = new THREE.MeshLambertMaterial({ color: '#ffffff' });
   private leafPalette = [
     new THREE.Color('#4f7342'),
@@ -384,9 +422,13 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     new THREE.Color('#9c6239'),
   ];
   private bridges: EastRiverBridgesHandle | null = null;
+  private bqe: BqePromenadeHandle | null = null;
   private time = 0;
 
-  constructor(private readonly buildingStore: BuildingStore) {
+  constructor(
+    private readonly buildingStore: BuildingStore,
+    private readonly elevationField?: ElevationField,
+  ) {
     const originMerc = maplibregl.MercatorCoordinate.fromLngLat(
       [BROOKLYN_ORIGIN.lng, BROOKLYN_ORIGIN.lat],
       0,
@@ -433,7 +475,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       const meta = VENUE_CATEGORY_META[v.category];
       const handle = createVenueBeaconMesh(meta.color, false);
       const pos = lngLatToLocal(v.lng, v.lat);
-      handle.group.position.set(pos.x, 0, pos.z);
+      const y = this.elevationField?.getPlayerGroundY(v.lng, v.lat) ?? 0;
+      handle.group.position.set(pos.x, y, pos.z);
       this.venuesRoot.add(handle.group);
       this.venueBeacons.set(v.id, handle);
       this.venuePositions.set(v.id, pos);
@@ -444,7 +487,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.buildTile(tileKey, list);
     }
 
-    // Populate lush 3D groves in iconic Brooklyn parks
+    // Load real NYC Street Tree Census data
+    void this.loadCensusTrees();
+
+    // Populate dense 3D groves in iconic Brooklyn parks
     this.buildParkGroves();
 
     // Add iconic East River suspension bridges (Brooklyn, Manhattan, Williamsburg)
@@ -452,6 +498,17 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.bridges = createEastRiverBridges();
       this.scene.add(this.bridges.group);
     }
+
+    // Add Triple-Cantilever BQE & Brooklyn Heights Promenade
+    if (!this.bqe) {
+      this.bqe = createBqePromenade();
+      this.scene.add(this.bqe.group);
+    }
+
+    // Re-ground buildings, trees, and beacons once DEM tiles finish loading
+    map.once('idle', () => {
+      this.regroundAll();
+    });
 
     // Initial local parent+stroller
     this.ensureLocalEntity(this.localGearId);
@@ -476,8 +533,17 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     return this.venuePositions.get(venueId);
   }
 
-  public buildTile(tileKey: string, buildings: StoredBuilding[]): void {
-    if (!this.materials || this.tileGroups.has(tileKey)) return;
+  public buildTile(tileKey: string, buildings: StoredBuilding[], isRebuild = false): void {
+    if (!this.materials || (!isRebuild && this.tileGroups.has(tileKey))) return;
+
+    if (isRebuild) {
+      const oldGroup = this.tileGroups.get(tileKey);
+      if (oldGroup) {
+        this.buildingsRoot.remove(oldGroup);
+        this.disposeGroupGeometries(oldGroup);
+        this.tileGroups.delete(tileKey);
+      }
+    }
 
     const group = new THREE.Group();
     const wallAccums: Record<BuildingStyle, GeomAccum> = {
@@ -496,11 +562,14 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     const slateRoofAccum = makeAccum();
     const corniceAccum = makeAccum();
     const awningAccum = makeAccum();
-    const tileTrees: Array<{ x: number; z: number; seed: number }> = [];
+    const tileTrees: TreeEntry[] = [];
     const waterTowers: Array<{ x: number; y: number; z: number }> = [];
     const bulkheads: Array<{ x: number; y: number; z: number }> = [];
+    const elevSamples: TileElevSample[] = [];
+    const sampleStep = Math.max(1, Math.floor(buildings.length / 24));
 
-    for (const b of buildings) {
+    for (let bi = 0; bi < buildings.length; bi++) {
+      const b = buildings[bi];
       const ext = b as ExtendedStoredBuilding;
       const style: BuildingStyle = b.style in wallAccums ? b.style : 'brownstone';
       const floors = ext.floors ?? Math.max(1, Math.round(b.height / 3.4));
@@ -513,17 +582,31 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       const poly = b.outerMeters;
       if (poly.length < 3) continue;
 
+      const { lng: cLng, lat: cLat } = localToLngLat(b.centroidX, b.centroidZ);
+      let baseY = this.elevationField ? this.elevationField.getTerrainY(cLng, cLat) : 0;
+      if (baseY === 0 && typeof b.groundElev === 'number' && Number.isFinite(b.groundElev)) {
+        baseY = Math.max(0, b.groundElev * TERRAIN_EXAGGERATION);
+      }
+      const skirtY = baseY - 6.0;
+      if (bi % sampleStep === 0 && elevSamples.length < 24) {
+        elevSamples.push({ lng: cLng, lat: cLat, buildY: baseY });
+      }
+
       const bh = hashString(b.id);
       const splitGround = h >= 7;
       const baseH = splitGround ? (storefront ? 3.5 : 2.4) : 0;
 
-      // Upper tier height depends on roof shape
+      // Upper tier height depends on roof shape (in building-local meters above baseY)
       const upperTop =
         roofShape === 'mansard'
           ? Math.max(baseH + 0.5, h - 2.2)
           : roofShape === 'setback'
             ? Math.max(baseH + 1.0, h * 0.76)
             : h;
+
+      const yBaseH = baseY + baseH;
+      const yUpperTop = baseY + upperTop;
+      const yRoof = baseY + h;
 
       const upperFloors = splitGround
         ? Math.max(0.5, (floors - 1) / 2)
@@ -553,20 +636,31 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         const nz = -dx / edgeLen;
         const u0 = cumU / 9.5;
         const u1 = (cumU + edgeLen) / 9.5;
+        const gu0 = cumU / 8.5;
+        const gu1 = (cumU + edgeLen) / 8.5;
+
+        // Masonry foundation skirt (-6.0m below baseY) so hills never expose floating edges
+        pushQuad(
+          stoopBaseAccum,
+          a.x, skirtY, a.z, gu0, 0,
+          c.x, skirtY, c.z, gu1, 0,
+          c.x, baseY, c.z, gu1, 1.5,
+          a.x, baseY, a.z, gu0, 1.5,
+          nx, 0, nz,
+          0.60, 0.57, 0.54,
+        );
 
         if (splitGround) {
           const groundAcc = storefront ? storefrontAccum : stoopBaseAccum;
           const gr = storefront ? 0.96 + (tr - 1) * 0.2 : tr * 0.94;
           const gg = storefront ? 0.95 + (tg - 1) * 0.2 : tg * 0.92;
           const gb = storefront ? 0.94 + (tb - 1) * 0.2 : tb * 0.9;
-          const gu0 = cumU / 8.5;
-          const gu1 = (cumU + edgeLen) / 8.5;
           pushQuad(
             groundAcc,
-            a.x, 0, a.z, gu0, 0,
-            c.x, 0, c.z, gu1, 0,
-            c.x, baseH, c.z, gu1, 1,
-            a.x, baseH, a.z, gu0, 1,
+            a.x, baseY, a.z, gu0, 0,
+            c.x, baseY, c.z, gu1, 0,
+            c.x, yBaseH, c.z, gu1, 1,
+            a.x, yBaseH, a.z, gu0, 1,
             nx, 0, nz,
             gr, gg, gb,
           );
@@ -575,10 +669,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         // Upper floors wall matching real PLUTO floor count
         pushQuad(
           wallAcc,
-          a.x, baseH, a.z, u0, 0,
-          c.x, baseH, c.z, u1, 0,
-          c.x, upperTop, c.z, u1, upperFloors,
-          a.x, upperTop, a.z, u0, upperFloors,
+          a.x, yBaseH, a.z, u0, 0,
+          c.x, yBaseH, c.z, u1, 0,
+          c.x, yUpperTop, c.z, u1, upperFloors,
+          a.x, yUpperTop, a.z, u0, upperFloors,
           nx, 0, nz,
           tr, tg, tb,
         );
@@ -601,8 +695,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         const cx = c.x - (dx / len) * margin;
         const cz = c.z - (dz / len) * margin;
         const proj = 1.15;
-        const yBack = baseH - 0.15;
-        const yFront = baseH - 0.85;
+        const yBack = yBaseH - 0.15;
+        const yFront = yBaseH - 0.85;
         const yValance = yFront - 0.24;
         const [ar, ag, ab] = AWNING_PALETTE[bh % AWNING_PALETTE.length];
 
@@ -641,8 +735,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
 
       // 3D Roof Shapes
       if (roofShape === 'gabled') {
-        pushCorniceBand(corniceAccum, poly, h, 0.38, 0.36, cr, cg, cb);
-        const peakY = h + 2.2;
+        pushCorniceBand(corniceAccum, poly, yRoof, 0.38, 0.36, cr, cg, cb);
+        const peakY = yRoof + 2.2;
         const sr = 0.92 + (tr - 1) * 0.22;
         const sg = 0.92 + (tg - 1) * 0.22;
         const sb = 0.95 + (tb - 1) * 0.22;
@@ -652,22 +746,22 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           const edgeLen = Math.hypot(c.x - a.x, c.z - a.z);
           if (edgeLen < 0.1) continue;
           const [nx, ny, nz] = computeTriNormal(
-            a.x, h, a.z,
-            c.x, h, c.z,
+            a.x, yRoof, a.z,
+            c.x, yRoof, c.z,
             b.centroidX, peakY, b.centroidZ,
           );
           pushTri(
             slateRoofAccum,
-            a.x, h, a.z, 0, 0,
-            c.x, h, c.z, edgeLen / 4.5, 0,
+            a.x, yRoof, a.z, 0, 0,
+            c.x, yRoof, c.z, edgeLen / 4.5, 0,
             b.centroidX, peakY, b.centroidZ, edgeLen / 9.0, 1.4,
             nx, ny, nz,
             sr, sg, sb,
           );
         }
       } else if (roofShape === 'mansard') {
-        pushCorniceBand(corniceAccum, poly, upperTop, 0.48, 0.44, cr, cg, cb);
-        const mansardTop = h + 0.4;
+        pushCorniceBand(corniceAccum, poly, yUpperTop, 0.48, 0.44, cr, cg, cb);
+        const mansardTop = yRoof + 0.4;
         const insetPoly = insetPolygon(poly, b.centroidX, b.centroidZ, 0.12);
         const sr = 0.88 + (tr - 1) * 0.2;
         const sg = 0.90 + (tg - 1) * 0.2;
@@ -681,14 +775,14 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           const edgeLen = Math.hypot(c0.x - a0.x, c0.z - a0.z);
           if (edgeLen < 0.15) continue;
           const [nx, ny, nz] = computeTriNormal(
-            a0.x, upperTop, a0.z,
-            c0.x, upperTop, c0.z,
+            a0.x, yUpperTop, a0.z,
+            c0.x, yUpperTop, c0.z,
             c1.x, mansardTop, c1.z,
           );
           pushQuad(
             slateRoofAccum,
-            a0.x, upperTop, a0.z, 0, 0,
-            c0.x, upperTop, c0.z, edgeLen / 4.5, 0,
+            a0.x, yUpperTop, a0.z, 0, 0,
+            c0.x, yUpperTop, c0.z, edgeLen / 4.5, 0,
             c1.x, mansardTop, c1.z, edgeLen / 4.5, 1.2,
             a1.x, mansardTop, a1.z, 0, 1.2,
             nx, ny, nz,
@@ -698,8 +792,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         pushFlatRoofCap(roofAccum, insetPoly, [], mansardTop + 0.04, tr, tg, tb);
       } else if (roofShape === 'setback') {
         // Wedding-cake NYC setback
-        pushCorniceBand(corniceAccum, poly, upperTop, corniceDepth * 0.9, 0.55, cr, cg, cb);
-        pushFlatRoofCap(roofAccum, poly, b.holesMeters, upperTop + 0.04, tr, tg, tb);
+        pushCorniceBand(corniceAccum, poly, yUpperTop, corniceDepth * 0.9, 0.55, cr, cg, cb);
+        pushFlatRoofCap(roofAccum, poly, b.holesMeters, yUpperTop + 0.04, tr, tg, tb);
 
         const insetPoly = insetPolygon(poly, b.centroidX, b.centroidZ, 0.16);
         const topFloors = Math.max(0.5, (floors * 0.24) / 2);
@@ -717,30 +811,30 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           const u1 = (topU + edgeLen) / 9.5;
           pushQuad(
             wallAcc,
-            a.x, upperTop, a.z, u0, 0,
-            c.x, upperTop, c.z, u1, 0,
-            c.x, h, c.z, u1, topFloors,
-            a.x, h, a.z, u0, topFloors,
+            a.x, yUpperTop, a.z, u0, 0,
+            c.x, yUpperTop, c.z, u1, 0,
+            c.x, yRoof, c.z, u1, topFloors,
+            a.x, yRoof, a.z, u0, topFloors,
             nx, 0, nz,
             tr, tg, tb,
           );
           topU += edgeLen;
         }
-        pushCorniceBand(corniceAccum, insetPoly, h, corniceDepth * 0.85, corniceH, cr, cg, cb);
-        pushFlatRoofCap(roofAccum, insetPoly, [], h + 0.04, tr, tg, tb);
+        pushCorniceBand(corniceAccum, insetPoly, yRoof, corniceDepth * 0.85, corniceH, cr, cg, cb);
+        pushFlatRoofCap(roofAccum, insetPoly, [], yRoof + 0.04, tr, tg, tb);
 
         // Penthouse / water tower on setback crown
         if (bh % 2 === 0) {
           const pent = new THREE.Mesh(this.sharedPenthouse, this.waterTowerRoofMat);
-          pent.position.set(b.centroidX, h + 1.4, b.centroidZ);
+          pent.position.set(b.centroidX, yRoof + 1.4, b.centroidZ);
           group.add(pent);
         } else {
-          const tower = this.createWaterTower(b.centroidX, h, b.centroidZ);
+          const tower = this.createWaterTower(b.centroidX, yRoof, b.centroidZ);
           group.add(tower);
         }
       } else if (roofShape === 'spire') {
-        pushCorniceBand(corniceAccum, poly, h, 0.42, 0.48, cr, cg, cb);
-        const peakY = h + 2.2;
+        pushCorniceBand(corniceAccum, poly, yRoof, 0.42, 0.48, cr, cg, cb);
+        const peakY = yRoof + 2.2;
         const sr = 0.85;
         const sg = 0.9;
         const sb = 0.95;
@@ -750,14 +844,14 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           const edgeLen = Math.hypot(c.x - a.x, c.z - a.z);
           if (edgeLen < 0.1) continue;
           const [nx, ny, nz] = computeTriNormal(
-            a.x, h, a.z,
-            c.x, h, c.z,
+            a.x, yRoof, a.z,
+            c.x, yRoof, c.z,
             b.centroidX, peakY, b.centroidZ,
           );
           pushTri(
             slateRoofAccum,
-            a.x, h, a.z, 0, 0,
-            c.x, h, c.z, edgeLen / 4.5, 0,
+            a.x, yRoof, a.z, 0, 0,
+            c.x, yRoof, c.z, edgeLen / 4.5, 0,
             b.centroidX, peakY, b.centroidZ, edgeLen / 9.0, 1.4,
             nx, ny, nz,
             sr, sg, sb,
@@ -771,7 +865,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         pushSpireCone(
           slateRoofAccum,
           b.centroidX,
-          h + 0.8,
+          yRoof + 0.8,
           b.centroidZ,
           steepleR,
           8.7,
@@ -781,18 +875,18 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         );
       } else {
         // Classic flat tar-and-gravel roof + overhanging cornice + water towers / stair bulkheads
-        pushCorniceBand(corniceAccum, poly, h, corniceDepth, corniceH, cr, cg, cb);
-        pushFlatRoofCap(roofAccum, poly, b.holesMeters, h + 0.04, tr, tg, tb);
+        pushCorniceBand(corniceAccum, poly, yRoof, corniceDepth, corniceH, cr, cg, cb);
+        pushFlatRoofCap(roofAccum, poly, b.holesMeters, yRoof + 0.04, tr, tg, tb);
 
         if (h >= 15 && bh % 3 === 0) {
-          waterTowers.push({ x: b.centroidX, y: h, z: b.centroidZ });
+          waterTowers.push({ x: b.centroidX, y: yRoof, z: b.centroidZ });
         } else if (h >= 11 && bh % 4 === 1) {
-          bulkheads.push({ x: b.centroidX, y: h + 1.2, z: b.centroidZ });
+          bulkheads.push({ x: b.centroidX, y: yRoof + 1.2, z: b.centroidZ });
         }
       }
 
-      // Plant lush sidewalk trees outside building edge (strictly clear of footprints)
-      if (bh % 2 === 0 && poly.length >= 3) {
+      // Lightweight fallback sidewalk trees only where census hasn't placed one in the cell
+      if (!isRebuild && bh % 5 === 0 && poly.length >= 3) {
         const a = poly[0];
         const c = poly[1];
         const dx = c.x - a.x;
@@ -805,11 +899,23 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           const ll = localToLngLat(tx, tz);
           if (!this.buildingStore.isInsideAnyBuilding(ll.lng, ll.lat, 1.4)) {
             this.placedTreeCells.add(cellKey);
-            tileTrees.push({ x: tx, z: tz, seed: bh });
+            tileTrees.push({
+              lng: ll.lng,
+              lat: ll.lat,
+              x: tx,
+              z: tz,
+              seed: bh,
+              scale: 0.82 + ((bh % 38) / 100),
+              colorIdx: bh % this.leafPalette.length,
+            });
           }
         }
       }
     }
+
+    this.tileWaterTowers.set(tileKey, waterTowers);
+    this.tileBulkheads.set(tileKey, bulkheads);
+    this.tileElevSamples.set(tileKey, elevSamples);
 
     ALL_STYLES.forEach((style) => {
       const geo = accumToGeometry(wallAccums[style]);
@@ -882,13 +988,15 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       group.add(bulkInst);
     }
 
-    // Instanced multi-cluster 3D Brooklyn street trees (2 draw calls per tile instead of ~10,000!)
-    if (tileTrees.length > 0) {
-      this.treesRoot.add(this.buildInstancedTreeBatch(tileTrees, 1.0));
+    // Instanced multi-cluster 3D Brooklyn street trees (2 draw calls per tile)
+    if (!isRebuild && tileTrees.length > 0) {
+      const batch = this.buildInstancedTreeBatch(tileTrees);
+      this.tileTreeBatches.set(tileKey, batch);
+      this.treesRoot.add(batch.group);
     }
 
     // Prune any previously placed park grove trees that fall inside newly loaded buildings
-    if (this.parkTreeEntries.length > 0) {
+    if (!isRebuild && this.parkTreeEntries.length > 0) {
       const remaining = this.parkTreeEntries.filter(
         (e) => !this.buildingStore.isInsideAnyBuilding(e.lng, e.lat, 1.6),
       );
@@ -901,13 +1009,14 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     this.buildingsRoot.add(group);
     this.tileGroups.set(tileKey, group);
 
-    // Re-nudge venue beacons outside newly loaded footprints so storefronts sit cleanly on sidewalks!
+    // Re-nudge venue beacons outside newly loaded footprints & ground on elevation
     for (const v of VENUES) {
       const safe = this.buildingStore.findSafeStreetPoint(v.lng, v.lat, 3.2);
       const pos = lngLatToLocal(safe.lng, safe.lat);
+      const y = this.elevationField?.getPlayerGroundY(safe.lng, safe.lat) ?? 0;
       const handle = this.venueBeacons.get(v.id);
       if (handle) {
-        handle.group.position.set(pos.x, 0, pos.z);
+        handle.group.position.set(pos.x, y, pos.z);
         this.venuePositions.set(v.id, pos);
       }
     }
@@ -915,85 +1024,214 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
-  private buildInstancedTreeBatch(
-    trees: Array<{ x: number; z: number; seed: number; scaleBoost?: number }>,
-    defaultScaleBoost = 1.0,
-  ): THREE.Group {
-    const batch = new THREE.Group();
-    const trunkInst = new THREE.InstancedMesh(this.sharedTrunk, this.trunkMat, trees.length);
-    const maxCanopies = trees.length * 3;
-    const canopyInst = new THREE.InstancedMesh(this.sharedCanopy, this.leafInstMat, maxCanopies);
+  private disposeGroupGeometries(group: THREE.Group): void {
+    group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
+        const geo = obj.geometry;
+        if (
+          geo &&
+          geo !== this.sharedTowerBarrel &&
+          geo !== this.sharedTowerCone &&
+          geo !== this.sharedTowerLeg &&
+          geo !== this.sharedBulkhead &&
+          geo !== this.sharedPenthouse &&
+          geo !== this.sharedTrunk &&
+          geo !== this.sharedCanopy &&
+          geo !== this.sharedCanopySub
+        ) {
+          geo.dispose();
+        }
+      }
+    });
+  }
 
+  public regroundAll(): void {
+    if (!this.elevationField) return;
+
+    // 1. Re-ground all instanced tree batches (census, park forests, fallback sidewalk trees)
+    if (this.censusTreeBatch) {
+      this.updateTreeBatchElevations(this.censusTreeBatch);
+    }
+    if (this.parkTreeBatch) {
+      this.updateTreeBatchElevations(this.parkTreeBatch);
+    }
+    for (const batch of this.tileTreeBatches.values()) {
+      this.updateTreeBatchElevations(batch);
+    }
+
+    // 2. Re-ground all venue beacons
+    for (const v of VENUES) {
+      const safe = this.buildingStore.findSafeStreetPoint(v.lng, v.lat, 3.2);
+      const pos = lngLatToLocal(safe.lng, safe.lat);
+      const y = this.elevationField.getPlayerGroundY(safe.lng, safe.lat);
+      const handle = this.venueBeacons.get(v.id);
+      if (handle) {
+        handle.group.position.set(pos.x, y, pos.z);
+        this.venuePositions.set(v.id, pos);
+      }
+    }
+
+    // 3. Rebuild any building tile whose live DEM elevation drifted significantly from buildY
+    const loadedTiles = this.buildingStore.getAllLoadedTiles();
+    for (const [tileKey, samples] of this.tileElevSamples.entries()) {
+      if (samples.length === 0) continue;
+      let maxDelta = 0;
+      let sawNonZero = false;
+      for (const s of samples) {
+        const liveY = this.elevationField.getTerrainY(s.lng, s.lat);
+        if (liveY > 0.01) sawNonZero = true;
+        const delta = Math.abs(liveY - s.buildY);
+        if (delta > maxDelta) maxDelta = delta;
+      }
+      if (sawNonZero && maxDelta > 1.5) {
+        const list = loadedTiles.get(tileKey);
+        if (list && list.length > 0) {
+          this.buildTile(tileKey, list, true);
+        }
+      }
+    }
+
+    this.map?.triggerRepaint();
+  }
+
+  private populateTreeBatchMatrices(
+    trunkInst: THREE.InstancedMesh,
+    canopyInst: THREE.InstancedMesh,
+    trees: TreeEntry[],
+    setColors: boolean,
+  ): void {
     const dummy = new THREE.Object3D();
+    const paletteLen = this.leafPalette.length;
     let ci = 0;
 
     for (let i = 0; i < trees.length; i++) {
       const t = trees[i];
-      const boost = t.scaleBoost ?? defaultScaleBoost;
-      const scale = (0.82 + ((t.seed % 38) / 100)) * boost;
+      const scale = t.scale;
+      const baseY = this.elevationField ? this.elevationField.getTerrainY(t.lng, t.lat) : 0;
+      const colorIdx = ((t.colorIdx % paletteLen) + paletteLen) % paletteLen;
 
-      // Trunk
-      dummy.position.set(t.x, 1.55 * scale, t.z);
+      // Trunk (sunk slightly by -0.35m so hillside slopes never expose floating roots)
+      dummy.position.set(t.x, baseY + 1.55 * scale - 0.35, t.z);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(scale, scale, scale);
       dummy.updateMatrix();
       trunkInst.setMatrixAt(i, dummy.matrix);
 
       // Primary crown
-      dummy.position.set(t.x, 3.95 * scale, t.z);
+      dummy.position.set(t.x, baseY + 3.95 * scale, t.z);
       dummy.rotation.set(0, ((t.seed % 360) * Math.PI) / 180, 0);
       dummy.scale.set(scale * 1.12, scale * 0.92, scale * 1.08);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      canopyInst.setColorAt(ci, this.leafPalette[t.seed % this.leafPalette.length]);
+      if (setColors) canopyInst.setColorAt(ci, this.leafPalette[colorIdx]);
       ci++;
 
       // Secondary offset cluster
       const angA = ((t.seed * 73) % 360) * (Math.PI / 180);
       dummy.position.set(
         t.x + Math.cos(angA) * 1.05 * scale,
-        (3.55 + ((t.seed % 12) / 25)) * scale,
+        baseY + (3.55 + ((t.seed % 12) / 25)) * scale,
         t.z + Math.sin(angA) * 1.05 * scale,
       );
       dummy.rotation.set(0, angA, 0);
       dummy.scale.set(scale * 0.72, scale * 0.65, scale * 0.72);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      canopyInst.setColorAt(ci, this.leafPalette[(t.seed + 1) % this.leafPalette.length]);
+      if (setColors) canopyInst.setColorAt(ci, this.leafPalette[(colorIdx + 1) % paletteLen]);
       ci++;
 
       if (t.seed % 3 !== 0) {
         const angB = angA + 2.25;
         dummy.position.set(
           t.x + Math.cos(angB) * 0.92 * scale,
-          (4.35 + ((t.seed % 10) / 30)) * scale,
+          baseY + (4.35 + ((t.seed % 10) / 30)) * scale,
           t.z + Math.sin(angB) * 0.92 * scale,
         );
         dummy.rotation.set(0, angB, 0);
         dummy.scale.set(scale * 0.62, scale * 0.58, scale * 0.64);
         dummy.updateMatrix();
         canopyInst.setMatrixAt(ci, dummy.matrix);
-        canopyInst.setColorAt(ci, this.leafPalette[(t.seed + 2) % this.leafPalette.length]);
+        if (setColors) canopyInst.setColorAt(ci, this.leafPalette[(colorIdx + 2) % paletteLen]);
         ci++;
       }
     }
 
     canopyInst.count = ci;
-    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+    trunkInst.instanceMatrix.needsUpdate = true;
+    canopyInst.instanceMatrix.needsUpdate = true;
+    if (setColors && canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+  }
+
+  private buildInstancedTreeBatch(trees: TreeEntry[]): InstancedTreeBatch {
+    const group = new THREE.Group();
+    const trunkInst = new THREE.InstancedMesh(this.sharedTrunk, this.trunkMat, trees.length);
+    const maxCanopies = trees.length * 3;
+    const canopyInst = new THREE.InstancedMesh(this.sharedCanopy, this.leafInstMat, maxCanopies);
+
+    this.populateTreeBatchMatrices(trunkInst, canopyInst, trees, true);
+
     trunkInst.frustumCulled = false;
     canopyInst.frustumCulled = false;
-    batch.add(trunkInst, canopyInst);
-    return batch;
+    group.add(trunkInst, canopyInst);
+    return { group, trunkInst, canopyInst, trees };
+  }
+
+  private updateTreeBatchElevations(batch: InstancedTreeBatch): void {
+    this.populateTreeBatchMatrices(batch.trunkInst, batch.canopyInst, batch.trees, false);
+  }
+
+  private async loadCensusTrees(): Promise<void> {
+    if (this.censusTreesRequested) return;
+    this.censusTreesRequested = true;
+
+    try {
+      const res = await fetch('/assets/trees_brooklyn.json');
+      if (!res.ok || !this.map) return;
+      const data = (await res.json()) as { trees?: BakedTreeTuple[] };
+      const tuples = data.trees ?? [];
+      if (!this.map || tuples.length === 0) return;
+
+      const paletteLen = this.leafPalette.length;
+      const entries: TreeEntry[] = [];
+      for (let i = 0; i < tuples.length; i++) {
+        const tuple = tuples[i];
+        if (!Array.isArray(tuple) || tuple.length < 4) continue;
+        const [lng, lat, rawScale, rawColorIdx] = tuple;
+        if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+        const pos = lngLatToLocal(lng, lat);
+        const cellKey = `${Math.round(pos.x / 6)}:${Math.round(pos.z / 6)}`;
+        this.placedTreeCells.add(cellKey);
+
+        const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1.0;
+        const colorIdx =
+          Number.isFinite(rawColorIdx)
+            ? ((Math.floor(rawColorIdx) % paletteLen) + paletteLen) % paletteLen
+            : i % paletteLen;
+        const seed = Math.abs((Math.floor(lng * 1e5) ^ Math.imul(Math.floor(lat * 1e5), 2654435761)) >>> 0);
+        entries.push({ lng, lat, x: pos.x, z: pos.z, seed, scale, colorIdx });
+      }
+
+      if (entries.length === 0 || !this.map) return;
+      this.censusTreeEntries = entries;
+      if (this.censusTreeBatch) {
+        this.treesRoot.remove(this.censusTreeBatch.group);
+      }
+      this.censusTreeBatch = this.buildInstancedTreeBatch(this.censusTreeEntries);
+      this.treesRoot.add(this.censusTreeBatch.group);
+      this.map.triggerRepaint();
+    } catch {
+      // Gracefully ignore missing census asset
+    }
   }
 
   private rebuildParkTreeBatch(): void {
-    if (this.parkTreeGroup) {
-      this.treesRoot.remove(this.parkTreeGroup);
-      this.parkTreeGroup = null;
+    if (this.parkTreeBatch) {
+      this.treesRoot.remove(this.parkTreeBatch.group);
+      this.parkTreeBatch = null;
     }
     if (this.parkTreeEntries.length > 0) {
-      this.parkTreeGroup = this.buildInstancedTreeBatch(this.parkTreeEntries, 1.0);
-      this.treesRoot.add(this.parkTreeGroup);
+      this.parkTreeBatch = this.buildInstancedTreeBatch(this.parkTreeEntries);
+      this.treesRoot.add(this.parkTreeBatch.group);
     }
   }
 
@@ -1009,57 +1247,66 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     }> = [
       {
         name: 'prospect-west',
-        minLat: 40.668,
+        minLat: 40.662,
         maxLat: 40.674,
         minLng: -73.972,
-        maxLng: -73.968,
-        count: 95,
+        maxLng: -73.963,
+        count: 320,
         scaleBoost: 1.28,
       },
       {
+        name: 'brooklyn-bridge-park',
+        minLat: 40.690,
+        maxLat: 40.703,
+        minLng: -73.999,
+        maxLng: -73.995,
+        count: 160,
+        scaleBoost: 1.15,
+      },
+      {
         name: 'bh-promenade',
-        minLat: 40.696,
+        minLat: 40.693,
         maxLat: 40.699,
         minLng: -73.9965,
         maxLng: -73.995,
-        count: 34,
+        count: 70,
         scaleBoost: 1.14,
       },
       {
         name: 'cadman-plaza',
-        minLat: 40.696,
+        minLat: 40.695,
         maxLat: 40.699,
-        minLng: -73.9905,
-        maxLng: -73.9895,
-        count: 28,
+        minLng: -73.991,
+        maxLng: -73.989,
+        count: 65,
         scaleBoost: 1.18,
       },
       {
         name: 'jj-byrne',
-        minLat: 40.6722,
-        maxLat: 40.6732,
-        minLng: -73.9852,
-        maxLng: -73.984,
-        count: 22,
+        minLat: 40.672,
+        maxLat: 40.6735,
+        minLng: -73.9855,
+        maxLng: -73.9838,
+        count: 45,
         scaleBoost: 1.12,
       },
       {
         name: 'mccarren',
-        minLat: 40.7195,
-        maxLat: 40.7218,
-        minLng: -73.954,
-        maxLng: -73.9508,
-        count: 72,
+        minLat: 40.719,
+        maxLat: 40.723,
+        minLng: -73.955,
+        maxLng: -73.9495,
+        count: 220,
         scaleBoost: 1.22,
       },
       {
-        name: 'domino',
-        minLat: 40.7145,
-        maxLat: 40.7168,
-        minLng: -73.9682,
-        maxLng: -73.9672,
-        count: 30,
-        scaleBoost: 1.08,
+        name: 'domino-ersp',
+        minLat: 40.714,
+        maxLat: 40.722,
+        minLng: -73.9685,
+        maxLng: -73.9605,
+        count: 110,
+        scaleBoost: 1.10,
       },
     ];
 
@@ -1069,22 +1316,35 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       return state / 4294967296;
     };
 
+    const parkCells = new Set<string>();
+    const paletteLen = this.leafPalette.length;
+
     for (const z of zones) {
       let placed = 0;
       let attempts = 0;
-      while (placed < z.count && attempts < z.count * 4) {
+      while (placed < z.count && attempts < z.count * 6) {
         attempts++;
         const lat = z.minLat + nextRand() * (z.maxLat - z.minLat);
         const lng = z.minLng + nextRand() * (z.maxLng - z.minLng);
         if (this.buildingStore.isInsideAnyBuilding(lng, lat, 1.8)) continue;
 
         const pos = lngLatToLocal(lng, lat);
-        const cellKey = `${Math.round(pos.x / 7)}:${Math.round(pos.z / 7)}`;
-        if (this.placedTreeCells.has(cellKey)) continue;
-        this.placedTreeCells.add(cellKey);
+        const cellKey = `${Math.round(pos.x / 5)}:${Math.round(pos.z / 5)}`;
+        if (parkCells.has(cellKey)) continue;
+        parkCells.add(cellKey);
+        this.placedTreeCells.add(`${Math.round(pos.x / 6)}:${Math.round(pos.z / 6)}`);
 
         const seed = Math.floor(nextRand() * 100000);
-        this.parkTreeEntries.push({ lng, lat, x: pos.x, z: pos.z, seed, scaleBoost: z.scaleBoost });
+        const scale = (0.82 + ((seed % 38) / 100)) * z.scaleBoost;
+        this.parkTreeEntries.push({
+          lng,
+          lat,
+          x: pos.x,
+          z: pos.z,
+          seed,
+          scale,
+          colorIdx: seed % paletteLen,
+        });
         placed++;
       }
     }
@@ -1117,15 +1377,24 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     }
     this.localGearId = gearId;
     this.localEntity = createPlayerGearGroup(gearId, true);
+    this.localEntity.group.rotation.order = 'YXZ';
     this.entitiesRoot.add(this.localEntity.group);
   }
 
   public syncFrame(
     dt: number,
-    local: { lng: number; lat: number; heading: number; speed: number; gearId: GearId },
+    local: {
+      lng: number;
+      lat: number;
+      heading: number;
+      speed: number;
+      gearId: GearId;
+      groundY?: number;
+      pitchRad?: number;
+    },
     remotes: RemotePlayer[],
     npcs: NpcSyncItem[],
-    hotSpotVenueId: string | null,
+    hotSpotVenueIds: string | ReadonlySet<string> | null,
     cameraEyeLocal?: { x: number; y: number; z: number },
     cutawayOn = false,
   ): void {
@@ -1134,16 +1403,20 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     // 1. Local parent + stroller/carrier
     this.ensureLocalEntity(local.gearId);
     const lp = lngLatToLocal(local.lng, local.lat);
+    const ly = local.groundY ?? (this.elevationField?.getPlayerGroundY(local.lng, local.lat) ?? 0);
     if (this.localEntity) {
-      this.localEntity.group.position.set(lp.x, 0, lp.z);
+      this.localEntity.group.rotation.order = 'YXZ';
+      this.localEntity.group.position.set(lp.x, ly, lp.z);
       this.localEntity.group.rotation.y = -local.heading;
+      // Front wheel is at -Z: positive right-handed rotation.x tilts nose UP on uphill slopes
+      this.localEntity.group.rotation.x = local.pitchRad ?? 0;
       this.localEntity.animate(dt, local.speed, this.time);
     }
 
     // Update shader-level line-of-sight cutaway uniforms
     if (this.materials) {
       const cu = this.materials.cutawayUniforms;
-      cu.uPlayerPos.value.set(lp.x, 1.4, lp.z);
+      cu.uPlayerPos.value.set(lp.x, ly + 1.4, lp.z);
       if (cameraEyeLocal) {
         cu.uCamPos.value.set(cameraEyeLocal.x, cameraEyeLocal.y, cameraEyeLocal.z);
         cu.uCutawayOn.value = cutawayOn ? 1.0 : 0.0;
@@ -1167,7 +1440,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         this.remoteEntities.set(rp.id, entry);
       }
       const p = lngLatToLocal(rp.lng, rp.lat);
-      entry.entity.group.position.set(p.x, 0, p.z);
+      const ry = this.elevationField?.getPlayerGroundY(rp.lng, rp.lat) ?? 0;
+      entry.entity.group.position.set(p.x, ry, p.z);
       entry.entity.group.rotation.y = -rp.heading;
       entry.entity.animate(dt, rp.speed, this.time);
     }
@@ -1187,19 +1461,29 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         this.npcEntities.set(npc.id, ent);
       }
       const p = lngLatToLocal(npc.lng, npc.lat);
-      ent.group.position.set(p.x, 0, p.z);
+      const ny = this.elevationField?.getPlayerGroundY(npc.lng, npc.lat) ?? 0;
+      ent.group.position.set(p.x, ny, p.z);
       ent.group.rotation.y = -npc.heading;
       ent.animate(dt, npc.speed, this.time);
     }
 
-    // 4. Venue Beacons animation + Hot Spot highlight
+    // 4. Venue Beacons animation + multi-Hot Spot highlight
     for (const [id, handle] of this.venueBeacons.entries()) {
-      handle.setHotSpot(id === hotSpotVenueId);
+      const isHotSpot =
+        typeof hotSpotVenueIds === 'string'
+          ? id === hotSpotVenueIds
+          : hotSpotVenueIds != null
+            ? hotSpotVenueIds.has(id)
+            : false;
+      handle.setHotSpot(isHotSpot);
       handle.animate(this.time);
     }
 
     // 5. East River Bridges (animated subway trains + aviation beacons)
     this.bridges?.animate(dt, this.time);
+
+    // 6. Triple-Cantilever BQE & Brooklyn Heights Promenade traffic + lamps
+    this.bqe?.animate(dt, this.time);
   }
 
   public render(_gl: WebGLRenderingContext, args: CustomRenderMethodInput): void {

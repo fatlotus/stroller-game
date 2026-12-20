@@ -7,6 +7,7 @@ import {
 } from '../../shared/brooklynData';
 import type { NeighborhoodId } from '../../shared/types';
 import { lngLatToLocal, type BuildingStore } from '../game/buildingStore';
+import { TERRAIN_EXAGGERATION } from '../game/elevationField';
 import type { Brooklyn3DLayer } from './brooklyn3DLayer';
 
 export type CameraMode = 'third-person' | 'chase' | 'overhead';
@@ -19,6 +20,7 @@ const STYLIZED_GROUND_LAYER_IDS = [
   'park-outline',
   'landcover-grass',
   'landcover-wood',
+  'terrain-hillshade',
   'water',
   'waterway',
   'path-casing',
@@ -68,6 +70,18 @@ function createBrooklynStyle(): StyleSpecification {
         url: 'https://tiles.openfreemap.org/planet',
         attribution: '&copy; OpenFreeMap &copy; OpenStreetMap &copy; NYC DoITT',
       },
+      'brooklyn-dem': {
+        type: 'raster-dem',
+        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+        tileSize: 256,
+        maxzoom: 15,
+        encoding: 'terrarium',
+        attribution: 'Terrain &copy; AWS Open Data',
+      },
+    },
+    terrain: {
+      source: 'brooklyn-dem',
+      exaggeration: TERRAIN_EXAGGERATION,
     },
     layers: [
       {
@@ -145,6 +159,17 @@ function createBrooklynStyle(): StyleSpecification {
         filter: ['==', ['get', 'class'], 'wood'],
         paint: {
           'fill-color': '#4d6d3f',
+        },
+      },
+      {
+        id: 'terrain-hillshade',
+        type: 'hillshade',
+        source: 'brooklyn-dem',
+        paint: {
+          'hillshade-exaggeration': 0.28,
+          'hillshade-highlight-color': '#fff4dc',
+          'hillshade-shadow-color': '#6e665c',
+          'hillshade-accent-color': '#5c5449',
         },
       },
       {
@@ -580,6 +605,7 @@ export class BrooklynMap {
     });
 
     this.map.on('style.load', () => {
+      this.map.setTerrain({ source: 'brooklyn-dem', exaggeration: TERRAIN_EXAGGERATION });
       this.applyGroundModeVisibility();
       if (this.layer3D && !this.map.getLayer(this.layer3D.id)) {
         this.map.addLayer(this.layer3D);
@@ -606,7 +632,7 @@ export class BrooklynMap {
     return this.map.getBearing();
   }
 
-  public getCameraLocalPos(): { x: number; y: number; z: number } {
+  public getCameraLocalPos(groundY = 0): { x: number; y: number; z: number } {
     const center = this.map.getCenter();
     const cLocal = lngLatToLocal(center.lng, center.lat);
     const zoom = this.map.getZoom();
@@ -618,7 +644,7 @@ export class BrooklynMap {
     const distM = 1.5 * canvasH * metersPerPx;
     return {
       x: cLocal.x - Math.sin(bearingRad) * Math.sin(pitchRad) * distM,
-      y: Math.max(1.5, Math.cos(pitchRad) * distM),
+      y: groundY + Math.max(1.5, Math.cos(pitchRad) * distM),
       z: cLocal.z + Math.cos(bearingRad) * Math.sin(pitchRad) * distM,
     };
   }
