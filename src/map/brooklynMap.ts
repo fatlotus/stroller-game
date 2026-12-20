@@ -1,0 +1,815 @@
+import maplibregl, { type StyleSpecification } from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import {
+  METERS_PER_DEG_LAT,
+  METERS_PER_DEG_LNG,
+  NEIGHBORHOOD_BY_ID,
+} from '../../shared/brooklynData';
+import type { NeighborhoodId } from '../../shared/types';
+import { lngLatToLocal, type BuildingStore } from '../game/buildingStore';
+import type { Brooklyn3DLayer } from './brooklyn3DLayer';
+
+export type CameraMode = 'third-person' | 'chase' | 'overhead';
+export type LookAngle = 'forward' | 'down';
+export type GroundMode = 'stylized' | 'satellite';
+
+const STYLIZED_GROUND_LAYER_IDS = [
+  'landuse-park',
+  'park',
+  'park-outline',
+  'landcover-grass',
+  'landcover-wood',
+  'water',
+  'waterway',
+  'path-casing',
+  'path-fill',
+  'road-curb-shadow',
+  'road-curb-edge',
+  'road-asphalt-minor',
+  'road-asphalt-main',
+  'road-asphalt-highway',
+  'road-marking-center',
+  'road-marking-dashed',
+] as const;
+
+const LOOK_ANGLE_TARGETS: Record<
+  LookAngle,
+  { pitch: number; zoom: number; lookAheadM: number; pullbackPitch: number }
+> = {
+  forward: { pitch: 79, zoom: 21.1, lookAheadM: 12.5, pullbackPitch: 70 },
+  down: { pitch: 56, zoom: 21.05, lookAheadM: 3.5, pullbackPitch: 46 },
+};
+
+function createBrooklynStyle(): StyleSpecification {
+  return {
+    version: 8,
+    name: 'Brooklyn 3D Street-Level Stylized',
+    glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+    sky: {
+      'sky-color': '#5f8bb8',
+      'sky-horizon-blend': 0.52,
+      'horizon-color': '#efc68a',
+      'horizon-fog-blend': 0.72,
+      'fog-color': '#d7b792',
+      'fog-ground-blend': 0.85,
+    },
+    sources: {
+      'esri-satellite': {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        ],
+        tileSize: 256,
+        maxzoom: 19,
+        attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics',
+      },
+      openmaptiles: {
+        type: 'vector',
+        url: 'https://tiles.openfreemap.org/planet',
+        attribution: '&copy; OpenFreeMap &copy; OpenStreetMap &copy; NYC DoITT',
+      },
+    },
+    layers: [
+      {
+        id: 'background',
+        type: 'background',
+        paint: {
+          'background-color': '#cbc3b6',
+        },
+      },
+      {
+        id: 'satellite-base',
+        type: 'raster',
+        source: 'esri-satellite',
+        layout: {
+          visibility: 'none',
+        },
+        paint: {
+          'raster-saturation': 0.16,
+          'raster-contrast': 0.14,
+          'raster-brightness-min': 0.06,
+          'raster-brightness-max': 0.96,
+        },
+      },
+      {
+        id: 'landuse-park',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landuse',
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['park', 'cemetery', 'pitch', 'playground', 'grass', 'garden'],
+          true,
+          false,
+        ],
+        paint: {
+          'fill-color': '#6a8e58',
+        },
+      },
+      {
+        id: 'park',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'park',
+        paint: {
+          'fill-color': '#5e854d',
+        },
+      },
+      {
+        id: 'park-outline',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'park',
+        paint: {
+          'line-color': '#9b9384',
+          'line-width': 1.2,
+          'line-opacity': 0.75,
+        },
+      },
+      {
+        id: 'landcover-grass',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landcover',
+        filter: ['==', ['get', 'class'], 'grass'],
+        paint: {
+          'fill-color': '#779b60',
+        },
+      },
+      {
+        id: 'landcover-wood',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'landcover',
+        filter: ['==', ['get', 'class'], 'wood'],
+        paint: {
+          'fill-color': '#4d6d3f',
+        },
+      },
+      {
+        id: 'water',
+        type: 'fill',
+        source: 'openmaptiles',
+        'source-layer': 'water',
+        paint: {
+          'fill-color': '#3d667e',
+        },
+      },
+      {
+        id: 'waterway',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'waterway',
+        paint: {
+          'line-color': '#355a70',
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            14,
+            1.2,
+            22,
+            64,
+          ],
+        },
+      },
+      {
+        id: 'path-casing',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['path', 'footway', 'pedestrian'],
+          true,
+          false,
+        ],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#b2a898',
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            14,
+            1.1,
+            22,
+            210,
+          ],
+        },
+      },
+      {
+        id: 'path-fill',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['path', 'footway', 'pedestrian'],
+          true,
+          false,
+        ],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#dfd6c7',
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            14,
+            0.8,
+            22,
+            165,
+          ],
+        },
+      },
+      {
+        id: 'road-curb-shadow',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'],
+          true,
+          false,
+        ],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#8f877b',
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            14,
+            [
+              'match',
+              ['get', 'class'],
+              ['motorway', 'trunk'],
+              5.1,
+              ['primary', 'secondary', 'tertiary'],
+              3.7,
+              'service',
+              1.7,
+              2.6,
+            ],
+            22,
+            [
+              'match',
+              ['get', 'class'],
+              ['motorway', 'trunk'],
+              1210,
+              ['primary', 'secondary', 'tertiary'],
+              820,
+              'service',
+              395,
+              565,
+            ],
+          ],
+        },
+      },
+      {
+        id: 'road-curb-edge',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'],
+          true,
+          false,
+        ],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#e2dbcf',
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            14,
+            [
+              'match',
+              ['get', 'class'],
+              ['motorway', 'trunk'],
+              4.85,
+              ['primary', 'secondary', 'tertiary'],
+              3.4,
+              'service',
+              1.5,
+              2.35,
+            ],
+            22,
+            [
+              'match',
+              ['get', 'class'],
+              ['motorway', 'trunk'],
+              1170,
+              ['primary', 'secondary', 'tertiary'],
+              785,
+              'service',
+              365,
+              530,
+            ],
+          ],
+        },
+      },
+      {
+        id: 'road-asphalt-minor',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['minor', 'service'],
+          true,
+          false,
+        ],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#373533',
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            14,
+            ['match', ['get', 'class'], 'service', 1.25, 1.9],
+            22,
+            ['match', ['get', 'class'], 'service', 318, 480],
+          ],
+        },
+      },
+      {
+        id: 'road-asphalt-main',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['primary', 'secondary', 'tertiary'],
+          true,
+          false,
+        ],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#2e2c2a',
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            14,
+            2.9,
+            22,
+            740,
+          ],
+        },
+      },
+      {
+        id: 'road-asphalt-highway',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['motorway', 'trunk'],
+          true,
+          false,
+        ],
+        layout: {
+          'line-cap': 'round',
+          'line-join': 'round',
+        },
+        paint: {
+          'line-color': '#252423',
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            14,
+            4.4,
+            22,
+            1130,
+          ],
+        },
+      },
+      {
+        id: 'road-marking-center',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        minzoom: 15,
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['primary', 'secondary', 'tertiary'],
+          true,
+          false,
+        ],
+        paint: {
+          'line-color': '#d6a13e',
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            15,
+            0.55,
+            22,
+            17,
+          ],
+          'line-opacity': 0.88,
+        },
+      },
+      {
+        id: 'road-marking-dashed',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        minzoom: 15,
+        filter: ['==', ['get', 'class'], 'minor'],
+        paint: {
+          'line-color': '#c9c4ba',
+          'line-dasharray': [2, 3],
+          'line-width': [
+            'interpolate',
+            ['exponential', 2],
+            ['zoom'],
+            15,
+            0.5,
+            22,
+            15,
+          ],
+          'line-opacity': 0.72,
+        },
+      },
+      {
+        id: 'road-subtle-casing',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        layout: {
+          visibility: 'none',
+        },
+        filter: [
+          'match',
+          ['get', 'class'],
+          ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor'],
+          true,
+          false,
+        ],
+        paint: {
+          'line-color': 'rgba(28, 25, 22, 0.28)',
+          'line-width': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            14,
+            1.5,
+            17,
+            6,
+            19,
+            16,
+          ],
+        },
+      },
+      {
+        id: 'road-labels',
+        type: 'symbol',
+        source: 'openmaptiles',
+        'source-layer': 'transportation_name',
+        minzoom: 15,
+        layout: {
+          'symbol-placement': 'line',
+          'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']],
+          'text-font': ['Noto Sans Regular'],
+          'text-rotation-alignment': 'map',
+          'text-size': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            15,
+            10,
+            18,
+            12.5,
+            20,
+            14,
+          ],
+          'text-letter-spacing': 0.06,
+        },
+        paint: {
+          'text-color': '#f8f2e6',
+          'text-halo-color': 'rgba(14, 11, 9, 0.88)',
+          'text-halo-width': 2.0,
+        },
+      },
+    ],
+    light: {
+      anchor: 'viewport',
+      color: '#ffdfad',
+      intensity: 0.45,
+      position: [1.35, 210, 35],
+    },
+  };
+}
+
+export class BrooklynMap {
+  public readonly map: maplibregl.Map;
+  public show3DBuildings = true;
+  public cameraMode: CameraMode = 'third-person';
+  public lookAngle: LookAngle = 'forward';
+  public groundMode: GroundMode = 'stylized';
+  private flying = false;
+  private currentBearing = -20;
+  private currentPitch = LOOK_ANGLE_TARGETS.forward.pitch;
+  private currentZoom = LOOK_ANGLE_TARGETS.forward.zoom;
+  private currentLookAheadM = LOOK_ANGLE_TARGETS.forward.lookAheadM;
+  private cameraPullback = 0;
+  private layer3D: Brooklyn3DLayer | null = null;
+
+  constructor(
+    container: HTMLElement,
+    initialNeighborhood: NeighborhoodId,
+    layer3D: Brooklyn3DLayer,
+  ) {
+    const hood = NEIGHBORHOOD_BY_ID[initialNeighborhood];
+    const target = LOOK_ANGLE_TARGETS[this.lookAngle];
+    this.currentBearing = hood.bearing;
+    this.currentPitch = target.pitch;
+    this.currentZoom = target.zoom;
+    this.currentLookAheadM = target.lookAheadM;
+    this.layer3D = layer3D;
+
+    this.map = new maplibregl.Map({
+      container,
+      style: createBrooklynStyle(),
+      center: [hood.lng, hood.lat],
+      zoom: target.zoom,
+      pitch: target.pitch,
+      bearing: hood.bearing,
+      maxPitch: 85,
+      minZoom: 12.5,
+      maxZoom: 23.0,
+      canvasContextAttributes: { antialias: true },
+      attributionControl: { compact: true },
+      dragRotate: true,
+      keyboard: false,
+    });
+
+    this.map.on('style.load', () => {
+      this.applyGroundModeVisibility();
+      if (this.layer3D && !this.map.getLayer(this.layer3D.id)) {
+        this.map.addLayer(this.layer3D);
+      }
+    });
+
+    this.map.on('moveend', () => {
+      if (this.flying) {
+        this.flying = false;
+      }
+    });
+  }
+
+  public isFlying(): boolean {
+    return this.flying;
+  }
+
+  public project(lng: number, lat: number): { x: number; y: number } {
+    const pt = this.map.project([lng, lat]);
+    return { x: pt.x, y: pt.y };
+  }
+
+  public getBearing(): number {
+    return this.map.getBearing();
+  }
+
+  public getCameraLocalPos(): { x: number; y: number; z: number } {
+    const center = this.map.getCenter();
+    const cLocal = lngLatToLocal(center.lng, center.lat);
+    const zoom = this.map.getZoom();
+    const pitchRad = (this.map.getPitch() * Math.PI) / 180;
+    const bearingRad = (this.map.getBearing() * Math.PI) / 180;
+    const canvasH = this.map.getCanvas().clientHeight || window.innerHeight;
+    const metersPerPx =
+      (40075016.686 * Math.cos((center.lat * Math.PI) / 180)) / (512 * Math.pow(2, zoom));
+    const distM = 1.5 * canvasH * metersPerPx;
+    return {
+      x: cLocal.x - Math.sin(bearingRad) * Math.sin(pitchRad) * distM,
+      y: Math.max(1.5, Math.cos(pitchRad) * distM),
+      z: cLocal.z + Math.cos(bearingRad) * Math.sin(pitchRad) * distM,
+    };
+  }
+
+  public followPlayer(
+    lng: number,
+    lat: number,
+    headingRad: number,
+    dt: number,
+    buildingStore?: BuildingStore,
+  ): void {
+    if (this.flying) return;
+
+    if (this.cameraMode === 'third-person') {
+      const targetBearing = (headingRad * 180) / Math.PI;
+      const diff = ((targetBearing - this.currentBearing + 540) % 360) - 180;
+      const smooth = Math.min(1, dt * 3.8);
+      this.currentBearing += diff * smooth;
+
+      // Spring-arm raycast behind the camera bearing so buildings don't block the player view
+      let targetPullback = 0;
+      if (buildingStore) {
+        const bearingRad = (this.currentBearing * Math.PI) / 180;
+        const dirX = -Math.sin(bearingRad);
+        const dirZ = Math.cos(bearingRad);
+        const hitDist = buildingStore.raycastBack(lng, lat, dirX, dirZ, 22);
+        if (hitDist < 17) {
+          targetPullback = Math.max(0, Math.min(1, (17 - hitDist) / 13));
+        }
+      }
+      const pullbackRate = targetPullback > this.cameraPullback ? 7.5 : 3.2;
+      this.cameraPullback += (targetPullback - this.cameraPullback) * Math.min(1, dt * pullbackRate);
+
+      const angleTarget = LOOK_ANGLE_TARGETS[this.lookAngle];
+      const targetZoom = angleTarget.zoom + this.cameraPullback * (22.0 - angleTarget.zoom);
+      const targetPitch =
+        angleTarget.pitch + this.cameraPullback * (angleTarget.pullbackPitch - angleTarget.pitch);
+      const targetLookAhead =
+        angleTarget.lookAheadM * (1 - this.cameraPullback * 0.25);
+
+      const camSmooth = Math.min(1, dt * 5.0);
+      this.currentPitch += (targetPitch - this.currentPitch) * camSmooth;
+      this.currentZoom += (targetZoom - this.currentZoom) * camSmooth;
+      this.currentLookAheadM += (targetLookAhead - this.currentLookAheadM) * camSmooth;
+
+      const camLng = lng + (Math.sin(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LNG;
+      const camLat = lat + (Math.cos(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LAT;
+
+      this.map.jumpTo({
+        center: [camLng, camLat],
+        bearing: this.currentBearing,
+        pitch: this.currentPitch,
+        zoom: this.currentZoom,
+      });
+    } else if (this.cameraMode === 'chase') {
+      const targetBearing = (headingRad * 180) / Math.PI;
+      const diff = ((targetBearing - this.currentBearing + 540) % 360) - 180;
+      const smooth = Math.min(1, dt * 2.8);
+      this.currentBearing += diff * smooth;
+      this.currentPitch += (58 - this.currentPitch) * Math.min(1, dt * 4);
+      this.currentZoom += (18.0 - this.currentZoom) * Math.min(1, dt * 4);
+
+      const lookAheadM = 7;
+      const camLng = lng + (Math.sin(headingRad) * lookAheadM) / METERS_PER_DEG_LNG;
+      const camLat = lat + (Math.cos(headingRad) * lookAheadM) / METERS_PER_DEG_LAT;
+
+      this.map.jumpTo({
+        center: [camLng, camLat],
+        bearing: this.currentBearing,
+        pitch: this.currentPitch,
+        zoom: this.currentZoom,
+      });
+    } else {
+      this.map.jumpTo({
+        center: [lng, lat],
+      });
+    }
+  }
+
+  public flyToNeighborhood(
+    id: NeighborhoodId,
+    targetLng?: number,
+    targetLat?: number,
+    onArrive?: () => void,
+  ): void {
+    const hood = NEIGHBORHOOD_BY_ID[id];
+    const angleTarget = LOOK_ANGLE_TARGETS[this.lookAngle];
+    this.flying = true;
+    this.currentBearing = hood.bearing;
+    this.cameraPullback = 0;
+
+    const targetZoom =
+      this.cameraMode === 'third-person'
+        ? angleTarget.zoom
+        : this.cameraMode === 'chase'
+          ? 18.2
+          : 16.9;
+    const targetPitch =
+      this.cameraMode === 'third-person'
+        ? angleTarget.pitch
+        : this.cameraMode === 'chase'
+          ? 58
+          : 0;
+
+    this.currentPitch = targetPitch;
+    this.currentZoom = targetZoom;
+    if (this.cameraMode === 'third-person') {
+      this.currentLookAheadM = angleTarget.lookAheadM;
+    }
+
+    const handleEnd = () => {
+      this.flying = false;
+      this.map.off('moveend', handleEnd);
+      onArrive?.();
+    };
+    this.map.on('moveend', handleEnd);
+
+    this.map.flyTo({
+      center: [targetLng ?? hood.lng, targetLat ?? hood.lat],
+      zoom: targetZoom,
+      pitch: targetPitch,
+      bearing: hood.bearing,
+      speed: 1.5,
+      curve: 1.4,
+      essential: true,
+    });
+  }
+
+  private applyGroundModeVisibility(): void {
+    const isSatellite = this.groundMode === 'satellite';
+    if (this.map.getLayer('background')) {
+      this.map.setPaintProperty('background', 'background-color', isSatellite ? '#231f1b' : '#cbc3b6');
+    }
+    if (this.map.getLayer('satellite-base')) {
+      this.map.setLayoutProperty('satellite-base', 'visibility', isSatellite ? 'visible' : 'none');
+    }
+    for (const id of STYLIZED_GROUND_LAYER_IDS) {
+      if (this.map.getLayer(id)) {
+        this.map.setLayoutProperty(id, 'visibility', isSatellite ? 'none' : 'visible');
+      }
+    }
+    if (this.map.getLayer('road-subtle-casing')) {
+      this.map.setLayoutProperty('road-subtle-casing', 'visibility', isSatellite ? 'visible' : 'none');
+    }
+  }
+
+  public toggleGroundStyle(): GroundMode {
+    this.groundMode = this.groundMode === 'stylized' ? 'satellite' : 'stylized';
+    this.applyGroundModeVisibility();
+    this.map.triggerRepaint();
+    return this.groundMode;
+  }
+
+  public toggleLookAngle(): LookAngle {
+    this.lookAngle = this.lookAngle === 'forward' ? 'down' : 'forward';
+    this.cameraPullback = 0;
+    const target = LOOK_ANGLE_TARGETS[this.lookAngle];
+    if (this.cameraMode === 'third-person') {
+      this.map.easeTo({
+        pitch: target.pitch,
+        zoom: target.zoom,
+        bearing: this.currentBearing,
+        duration: 420,
+      });
+    }
+    return this.lookAngle;
+  }
+
+  public toggle3DBuildings(): boolean {
+    this.show3DBuildings = !this.show3DBuildings;
+    this.layer3D?.setBuildingsVisible(this.show3DBuildings);
+    return this.show3DBuildings;
+  }
+
+  public cycleCameraMode(): CameraMode {
+    if (this.cameraMode === 'third-person') {
+      this.cameraMode = 'chase';
+      this.map.easeTo({ pitch: 58, zoom: 18.2, duration: 480 });
+    } else if (this.cameraMode === 'chase') {
+      this.cameraMode = 'overhead';
+      this.map.easeTo({ pitch: 0, zoom: 16.9, bearing: 0, duration: 480 });
+    } else {
+      this.cameraMode = 'third-person';
+      this.cameraPullback = 0;
+      const target = LOOK_ANGLE_TARGETS[this.lookAngle];
+      this.map.easeTo({ pitch: target.pitch, zoom: target.zoom, duration: 480 });
+    }
+    return this.cameraMode;
+  }
+
+  public resize(): void {
+    this.map.resize();
+  }
+}
