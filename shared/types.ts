@@ -25,6 +25,7 @@ export type RoofShape = 'flat' | 'gabled' | 'mansard' | 'setback' | 'spire';
 export interface BuildingRecord {
   id: string;
   height: number; // meters
+  groundElev?: number; // surveyed ground elevation in meters
   year: number;
   floors: number; // exact real PLUTO numfloors (or height / 3.4 fallback)
   style: BuildingStyle;
@@ -33,6 +34,8 @@ export interface BuildingRecord {
   name: string | null;
   rings: number[][][]; // [outerRing, ...holes] of [lng, lat]
 }
+
+export type BakedTreeTuple = [number, number, number, number]; // [lng, lat, scale, colorIdx]
 
 export type WakePhase = 'fresh' | 'hungry' | 'witching' | 'nap';
 
@@ -181,6 +184,7 @@ export type ServerMessage =
       playerId: string;
       players: RemotePlayer[];
       hotspot: HotspotState;
+      hotspots?: Record<NeighborhoodId, HotspotState>;
       leaderboard: LeaderboardEntry[];
       feed: FeedEvent[];
     }
@@ -196,6 +200,8 @@ export type ServerMessage =
   | {
       type: 'hotspot';
       hotspot: HotspotState;
+      hotspots?: Record<NeighborhoodId, HotspotState>;
+      neighborhood?: NeighborhoodId;
       venueName: string;
     }
   | {
