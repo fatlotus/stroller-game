@@ -354,16 +354,20 @@ export class GameEngine {
   private activePointers = new Set<number>();
   private pointerSteerActive = false;
   private pointerSteerId: number | null = null;
+  private pointerOriginX = 0;
+  private pointerOriginY = 0;
   private pointerSteerX = 0;
   private pointerSteerY = 0;
   private readonly pointerSteerVisual: PointerSteerIndicator = {
     active: false,
-    anchorX: 0,
-    anchorY: 0,
-    targetX: 0,
-    targetY: 0,
+    originX: 0,
+    originY: 0,
+    knobX: 0,
+    knobY: 0,
+    radius: 56,
+    mode: 'steer',
     reversing: false,
-    strength: 0,
+    steerNorm: 0,
   };
 
   constructor(
@@ -633,7 +637,7 @@ export class GameEngine {
     this.sound.venueChime();
     const isTouch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     const rollMsg = isTouch
-      ? `Rolled out in ${hood.name} on ${GEAR_BY_ID[gearId].shortName}! Tap & hold anywhere to steer!`
+      ? `Rolled out in ${hood.name} on ${GEAR_BY_ID[gearId].shortName}! Hold anywhere & slide to steer!`
       : `Rolled out in ${hood.name} on ${GEAR_BY_ID[gearId].shortName}!`;
     this.ui.onToast(rollMsg, 'gold');
 
@@ -1387,26 +1391,8 @@ export class GameEngine {
     this.pointerSteerActive = false;
     this.pointerSteerId = null;
     this.pointerSteerVisual.active = false;
-    this.pointerSteerVisual.strength = 0;
     this.pointerSteerVisual.reversing = false;
-  }
-
-  private getPlayerScreenAnchor(): { x: number; y: number } {
-    const w = this.mapContainer.clientWidth || window.innerWidth;
-    const h = this.mapContainer.clientHeight || window.innerHeight;
-    if (this.map.cameraMode === 'overhead') {
-      return { x: w * 0.5, y: h * 0.5 };
-    }
-    const proj =
-      this.fastProjectWorldToScreen(this.lng, this.lat, 0.8) ??
-      this.map.project(this.lng, this.lat);
-    if (!proj || !Number.isFinite(proj.x) || !Number.isFinite(proj.y)) {
-      return { x: w * 0.5, y: h * 0.68 };
-    }
-    return {
-      x: Math.max(w * 0.25, Math.min(w * 0.75, proj.x)),
-      y: Math.max(h * 0.35, Math.min(h * 0.82, proj.y)),
-    };
+    this.pointerSteerVisual.steerNorm = 0;
   }
 
   private handleResize = (): void => {
@@ -1455,6 +1441,8 @@ export class GameEngine {
     }
     this.pointerSteerActive = true;
     this.pointerSteerId = e.pointerId;
+    this.pointerOriginX = e.clientX;
+    this.pointerOriginY = e.clientY;
     this.pointerSteerX = e.clientX;
     this.pointerSteerY = e.clientY;
   };
@@ -1466,6 +1454,17 @@ export class GameEngine {
     }
     this.pointerSteerX = e.clientX;
     this.pointerSteerY = e.clientY;
+
+    // Tethered origin follow prevents losing center when dragging far to one side
+    const MAX_TETHER_PX = 72;
+    const dx = this.pointerSteerX - this.pointerOriginX;
+    const dy = this.pointerSteerY - this.pointerOriginY;
+    const dist = Math.hypot(dx, dy);
+    if (dist > MAX_TETHER_PX) {
+      const scale = MAX_TETHER_PX / dist;
+      this.pointerOriginX = this.pointerSteerX - dx * scale;
+      this.pointerOriginY = this.pointerSteerY - dy * scale;
+    }
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
@@ -1661,41 +1660,67 @@ export class GameEngine {
     const shift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchDirs.has('boost');
     const hasDiscreteDrive = up || down || left || right;
 
-    // Tap-and-hold directional steering vector relative to projected stroller screen anchor
+    // Floating thumbstick ("Hold to Roll, Slide to Steer") relative to touch-down origin
+    const JOY_RADIUS = 56;
+    const isOverhead = this.map.cameraMode === 'overhead';
     let hasPointerSteer = false;
     let pointerReversing = false;
     let pointerThrottle = 0;
-    let pointerScreenAngle = 0;
-    if (this.pointerSteerActive) {
-      const anchor = this.getPlayerScreenAnchor();
-      const dx = this.pointerSteerX - anchor.x;
-      const dy = this.pointerSteerY - anchor.y;
-      const dist = Math.hypot(dx, dy);
-      const DEADZONE_PX = 18;
-      const FULL_DIST_PX = 95;
-      pointerScreenAngle = Math.atan2(dx, -dy);
+    let pointerSteerNorm = 0;
+    let pointerStickDx = 0;
+    let pointerStickDy = 0;
+    let pointerNy = 0;
 
-      const isOverhead = this.map.cameraMode === 'overhead';
-      const reverseThresholdRad = (118 * Math.PI) / 180;
-      const rawStrength =
-        dist <= DEADZONE_PX ? 0 : Math.min(1, (dist - DEADZONE_PX) / (FULL_DIST_PX - DEADZONE_PX));
-      if (rawStrength > 0) {
+    if (this.pointerSteerActive) {
+      pointerStickDx = this.pointerSteerX - this.pointerOriginX;
+      pointerStickDy = this.pointerSteerY - this.pointerOriginY;
+      const dist = Math.hypot(pointerStickDx, pointerStickDy);
+      const clampScale = dist > JOY_RADIUS ? JOY_RADIUS / dist : 1;
+      const knobX = this.pointerOriginX + pointerStickDx * clampScale;
+      const knobY = this.pointerOriginY + pointerStickDy * clampScale;
+
+      if (isOverhead) {
+        const OVERHEAD_DEADZONE = 10;
+        if (dist > OVERHEAD_DEADZONE) {
+          hasPointerSteer = true;
+          const stickMag = Math.min(1, (dist - OVERHEAD_DEADZONE) / (JOY_RADIUS - OVERHEAD_DEADZONE));
+          pointerThrottle = 0.38 + 0.62 * stickMag;
+        }
+      } else {
         hasPointerSteer = true;
-        pointerThrottle = 0.38 + 0.62 * rawStrength;
-        pointerReversing = !isOverhead && Math.abs(pointerScreenAngle) > reverseThresholdRad;
+        const nx = Math.max(-1, Math.min(1, pointerStickDx / JOY_RADIUS));
+        pointerNy = Math.max(-1, Math.min(1, -pointerStickDy / JOY_RADIUS));
+
+        const STEER_DEADZONE = 0.16;
+        if (Math.abs(nx) > STEER_DEADZONE) {
+          const u = (Math.abs(nx) - STEER_DEADZONE) / (1 - STEER_DEADZONE);
+          pointerSteerNorm = Math.sign(nx) * (0.35 * u + 0.65 * u * u);
+        }
+
+        if (pointerNy < -0.42) {
+          pointerReversing = true;
+          const revRatio = Math.min(1, (-pointerNy - 0.42) / 0.58);
+          pointerThrottle = 0.35 + 0.65 * revRatio;
+        } else if (pointerNy > 0) {
+          pointerThrottle = 0.82 + 0.18 * pointerNy;
+        } else {
+          pointerThrottle = 0.82 + (pointerNy / 0.42) * (0.82 - 0.35);
+        }
       }
 
       this.pointerSteerVisual.active = true;
-      this.pointerSteerVisual.anchorX = anchor.x;
-      this.pointerSteerVisual.anchorY = anchor.y;
-      this.pointerSteerVisual.targetX = this.pointerSteerX;
-      this.pointerSteerVisual.targetY = this.pointerSteerY;
+      this.pointerSteerVisual.originX = this.pointerOriginX;
+      this.pointerSteerVisual.originY = this.pointerOriginY;
+      this.pointerSteerVisual.knobX = knobX;
+      this.pointerSteerVisual.knobY = knobY;
+      this.pointerSteerVisual.radius = JOY_RADIUS;
+      this.pointerSteerVisual.mode = isOverhead ? 'overhead' : 'steer';
       this.pointerSteerVisual.reversing = pointerReversing;
-      this.pointerSteerVisual.strength = rawStrength;
+      this.pointerSteerVisual.steerNorm = pointerSteerNorm;
     } else {
       this.pointerSteerVisual.active = false;
-      this.pointerSteerVisual.strength = 0;
       this.pointerSteerVisual.reversing = false;
+      this.pointerSteerVisual.steerNorm = 0;
     }
 
     const usePointerSteer = !hasDiscreteDrive && hasPointerSteer;
@@ -1752,12 +1777,12 @@ export class GameEngine {
       }
     } else if (usePointerSteer) {
       const accelStep = gear.accel * streetScale * (boosting ? 1.4 : 1) * dt;
-      if (this.map.cameraMode === 'overhead') {
+      if (isOverhead) {
         const mapBearingRad = (this.map.getBearing() * Math.PI) / 180;
-        const targetHeading = mapBearingRad + pointerScreenAngle;
+        const targetHeading = mapBearingRad + Math.atan2(pointerStickDx, -pointerStickDy);
         const diff =
           ((targetHeading - this.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-        const maxStep = gear.turnRate * 1.85 * dt;
+        const maxStep = gear.turnRate * 1.45 * dt;
         this.heading += Math.max(-maxStep, Math.min(maxStep, diff));
 
         const alignFactor = Math.max(0.28, Math.cos(Math.min(Math.abs(diff), Math.PI * 0.5)));
@@ -1767,38 +1792,30 @@ export class GameEngine {
         } else {
           this.speed = Math.max(targetSpd, this.speed - gear.accel * streetScale * 1.2 * dt);
         }
-      } else if (!pointerReversing) {
-        const absAngle = Math.abs(pointerScreenAngle);
-        const STRAIGHT_DEADZONE = 0.14;
-        const FULL_STEER_RAD = (78 * Math.PI) / 180;
-        let steerRatio = 0;
-        if (absAngle > STRAIGHT_DEADZONE) {
-          const u = Math.min(1, (absAngle - STRAIGHT_DEADZONE) / (FULL_STEER_RAD - STRAIGHT_DEADZONE));
-          steerRatio = Math.sign(pointerScreenAngle) * Math.pow(u, 1.15);
-        }
-        if (steerRatio !== 0) {
-          this.heading += steerRatio * gear.turnRate * 1.1 * dt;
-        }
-        const cornerFactor = 1 - 0.38 * Math.min(1, Math.abs(steerRatio));
-        const targetSpd = maxSpd * pointerThrottle * cornerFactor;
-        if (this.speed < targetSpd) {
-          this.speed = Math.min(targetSpd, this.speed + accelStep);
-        } else {
-          this.speed = Math.max(targetSpd, this.speed - gear.accel * streetScale * 1.2 * dt);
-        }
       } else {
-        // Reverse sector (> 118° behind stroller): back up smoothly without spinning the camera
-        const targetSpd = -baseMaxSpd * 0.45 * pointerThrottle;
-        const revAccel = gear.accel * streetScale * 1.1 * dt;
-        if (this.speed > targetSpd) {
-          this.speed = Math.max(targetSpd, this.speed - revAccel);
+        const maxTurnRate = gear.turnRate * 0.68;
+        if (pointerReversing) {
+          const targetSpd = -baseMaxSpd * 0.45 * pointerThrottle;
+          const revAccel = gear.accel * streetScale * 1.1 * dt;
+          if (this.speed > targetSpd) {
+            this.speed = Math.max(targetSpd, this.speed - revAccel);
+          } else {
+            this.speed = Math.min(targetSpd, this.speed + revAccel);
+          }
+          if (pointerSteerNorm !== 0) {
+            this.heading -= pointerSteerNorm * maxTurnRate * 0.75 * dt;
+          }
         } else {
-          this.speed = Math.min(targetSpd, this.speed + revAccel);
-        }
-        const sinAngle = Math.sin(pointerScreenAngle);
-        if (Math.abs(sinAngle) > 0.22) {
-          const revTurn = Math.sign(sinAngle) * (Math.abs(sinAngle) - 0.22) / 0.78;
-          this.heading -= revTurn * gear.turnRate * 0.55 * dt;
+          if (pointerSteerNorm !== 0) {
+            this.heading += pointerSteerNorm * maxTurnRate * dt;
+          }
+          const turnSlow = 1 - 0.58 * Math.abs(pointerSteerNorm) * (1 - Math.max(0, pointerNy));
+          const targetSpd = maxSpd * pointerThrottle * turnSlow;
+          if (this.speed < targetSpd) {
+            this.speed = Math.min(targetSpd, this.speed + accelStep);
+          } else {
+            this.speed = Math.max(targetSpd, this.speed - gear.accel * streetScale * 1.2 * dt);
+          }
         }
       }
     } else {

@@ -20,12 +20,14 @@ export interface AmbientNpc {
 
 export interface PointerSteerIndicator {
   active: boolean;
-  anchorX: number;
-  anchorY: number;
-  targetX: number;
-  targetY: number;
+  originX: number;
+  originY: number;
+  knobX: number;
+  knobY: number;
+  radius: number;
+  mode: 'steer' | 'overhead';
   reversing: boolean;
-  strength: number;
+  steerNorm: number; // -1..1
 }
 
 export interface LocalRenderState {
@@ -556,77 +558,103 @@ export class EntityRenderer {
     ctx: CanvasRenderingContext2D,
     steer: PointerSteerIndicator,
   ): void {
-    const dx = steer.targetX - steer.anchorX;
-    const dy = steer.targetY - steer.anchorY;
+    const { originX, originY, knobX, knobY, radius, mode, reversing, steerNorm } = steer;
+    const dx = knobX - originX;
+    const dy = knobY - originY;
     const dist = Math.hypot(dx, dy);
-    const angle = Math.atan2(dy, dx);
-    const strokeHex = steer.reversing ? '#d95d39' : '#e5a93c';
-    const fillRgba = steer.reversing
-      ? 'rgba(217, 93, 57, 0.16)'
-      : 'rgba(229, 169, 60, 0.14)';
-    const lineRgba = steer.reversing
-      ? 'rgba(217, 93, 57, 0.72)'
-      : 'rgba(229, 169, 60, 0.72)';
+    const accentHex = reversing ? '#d95d39' : '#e5a93c';
+    const knobFill = reversing
+      ? 'rgba(217, 93, 57, 0.88)'
+      : 'rgba(229, 169, 60, 0.88)';
 
     ctx.save();
 
-    // Subtle translucent anchor ring near the stroller
-    ctx.strokeStyle = 'rgba(246, 240, 228, 0.34)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(steer.anchorX, steer.anchorY, 10, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Dashed directional guide line from anchor edge toward touch target
-    if (dist > 14) {
-      const startX = steer.anchorX + Math.cos(angle) * 12;
-      const startY = steer.anchorY + Math.sin(angle) * 12;
-      const endDist = Math.max(12, dist - 22);
-      const endX = steer.anchorX + Math.cos(angle) * endDist;
-      const endY = steer.anchorY + Math.sin(angle) * endDist;
-
-      ctx.strokeStyle = lineRgba;
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([6, 5]);
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(startX, startY);
-      ctx.lineTo(endX, endY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    // Outer touch reticle ring + inner dot
-    ctx.fillStyle = fillRgba;
-    ctx.strokeStyle = strokeHex;
+    // Outer circular pad centered at touch-down origin
+    ctx.fillStyle = 'rgba(14, 12, 11, 0.52)';
+    ctx.strokeStyle = accentHex;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(steer.targetX, steer.targetY, 22, 0, Math.PI * 2);
+    ctx.arc(originX, originY, radius, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = strokeHex;
+    // Neutral center ring (straight-ahead reference)
+    ctx.strokeStyle = 'rgba(246, 240, 228, 0.35)';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.arc(steer.targetX, steer.targetY, 5, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.arc(originX, originY, 6, 0, Math.PI * 2);
+    ctx.stroke();
 
-    // Small directional arrowhead pointing along steering vector
-    if (dist >= 18) {
-      const tipX = steer.targetX + Math.cos(angle) * 32;
-      const tipY = steer.targetY + Math.sin(angle) * 32;
+    // 4 directional rim ticks just inside the perimeter
+    const tickR = radius - 9;
+    let upActive = false;
+    let downActive = false;
+    let leftActive = false;
+    let rightActive = false;
+    if (mode === 'overhead') {
+      if (dist > 10) {
+        const nx = dx / dist;
+        const ny = dy / dist;
+        upActive = ny < -0.35;
+        downActive = ny > 0.35;
+        leftActive = nx < -0.35;
+        rightActive = nx > 0.35;
+      }
+    } else {
+      upActive = !reversing;
+      downActive = reversing;
+      leftActive = steerNorm < -0.05;
+      rightActive = steerNorm > 0.05;
+    }
+
+    const drawTick = (
+      tx: number,
+      ty: number,
+      angleRad: number,
+      active: boolean,
+      colorHex: string,
+    ): void => {
       ctx.save();
-      ctx.translate(tipX, tipY);
-      ctx.rotate(angle);
-      ctx.fillStyle = strokeHex;
+      ctx.translate(tx, ty);
+      ctx.rotate(angleRad);
+      ctx.fillStyle = active ? colorHex : 'rgba(246, 240, 228, 0.28)';
       ctx.beginPath();
-      ctx.moveTo(6, 0);
-      ctx.lineTo(-4, -5);
-      ctx.lineTo(-2, 0);
-      ctx.lineTo(-4, 5);
+      ctx.moveTo(0, -4.5);
+      ctx.lineTo(4, 3);
+      ctx.lineTo(-4, 3);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
-    }
+    };
+
+    drawTick(originX, originY - tickR, 0, upActive, '#e5a93c');
+    drawTick(originX + tickR, originY, Math.PI * 0.5, rightActive, accentHex);
+    drawTick(originX, originY + tickR, Math.PI, downActive, mode === 'overhead' ? '#e5a93c' : '#d95d39');
+    drawTick(originX - tickR, originY, -Math.PI * 0.5, leftActive, accentHex);
+
+    // Tactile glowing thumb knob
+    ctx.save();
+    ctx.shadowColor = reversing
+      ? 'rgba(217, 93, 57, 0.55)'
+      : 'rgba(229, 169, 60, 0.55)';
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = knobFill;
+    ctx.beginPath();
+    ctx.arc(knobX, knobY, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Subtle dark inner ring + crisp center dot
+    ctx.strokeStyle = 'rgba(20, 17, 15, 0.42)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(knobX, knobY, 12, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#14110f';
+    ctx.beginPath();
+    ctx.arc(knobX, knobY, 4, 0, Math.PI * 2);
+    ctx.fill();
 
     ctx.restore();
   }
