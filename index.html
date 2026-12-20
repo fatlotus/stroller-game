@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Grand Theft Stroller: Brooklyn</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23120f0d'/%3E%3Cpath d='M16 4l3.5 7.1 7.8 1.1-5.6 5.5 1.3 7.8-7-3.7-7 3.7 1.3-7.8-5.6-5.5 7.8-1.1z' fill='%23e5a93c'/%3E%3C/svg%3E"
+    />
+    <meta
+      name="description"
+      content="A multiplayer GTA-style Brooklyn parenting game across Brooklyn Heights, Park Slope, and Williamsburg with real aerial imagery, 3D buildings, luxury strollers, and Cloudflare Workers multiplayer."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <main id="app" class="app-shell">
+      <!-- Real-life MapLibre 3D Satellite Canvas -->
+      <div id="map-container" aria-label="Brooklyn 3D aerial map"></div>
+
+      <!-- 60fps Synced Game Entities & Ground Beacons Overlay -->
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Crimson Meltdown Alert Vignette (3-4 Angry Baby Stars) -->
+      <div id="alert-vignette" aria-hidden="true"></div>
+
+      <!-- Splash / Entry Screen -->
+      <section id="splash-screen" class="splash-overlay">
+        <div class="splash-bg" style="background-image: url('/assets/splash_brooklyn.jpg')"></div>
+        <div class="splash-scrim"></div>
+        <div class="splash-panel">
+          <div class="splash-header">
+            <span class="splash-kicker">BROOKLYN HEIGHTS &bull; PARK SLOPE &bull; WILLIAMSBURG</span>
+            <h1 class="splash-title">GRAND THEFT<br /><span>STROLLER</span></h1>
+            <p class="splash-sub">
+              Master the wake window. Roll luxury gear across real Brooklyn streets. Hit cafes,
+              libraries, galleries, and candlelit bistros&mdash;without hitting four stars of angry baby.
+            </p>
+          </div>
+
+          <div class="splash-form">
+            <div class="field-group">
+              <label for="player-name-input">Parent Handle</label>
+              <div class="name-input-row">
+                <input
+                  id="player-name-input"
+                  type="text"
+                  maxlength="20"
+                  placeholder="e.g. OatMilk_Montague"
+                  autocomplete="off"
+                />
+                <button
+                  id="reroll-name-btn"
+                  class="reroll-btn"
+                  type="button"
+                  title="Randomize name"
+                  aria-label="Randomize name"
+                >
+                  🎲
+                </button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label>Starting Neighborhood</label>
+              <div id="splash-neighborhoods" class="seg-grid"></div>
+            </div>
+
+            <div class="field-group">
+              <label>Choose Your Ride</label>
+              <div id="splash-gear-strip" class="splash-gear-strip"></div>
+            </div>
+
+            <button id="start-game-btn" class="btn-primary-gta" type="button">
+              <span>ROLL OUT</span>
+              <kbd>ENTER</kbd>
+            </button>
+            <div class="splash-footnote">
+              Live multiplayer powered by Cloudflare Workers &amp; Durable Objects
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active HUD -->
+      <div id="hud-root" class="hud-root hidden">
+        <!-- Top-Left: Neighborhood & Hot Spot Strip -->
+        <div class="hud-top-left">
+          <div class="hud-chip-row">
+            <div id="neighborhood-badge" class="hud-card hood-badge">
+              <span class="hud-eyebrow">NEIGHBORHOOD</span>
+              <strong id="hood-name">BROOKLYN HEIGHTS</strong>
+            </div>
+            <div id="online-badge" class="hud-card online-badge">
+              <span class="status-dot" id="ws-status-dot"></span>
+              <span id="online-count">1 ONLINE</span>
+            </div>
+          </div>
+
+          <button id="hotspot-banner" class="hud-card hotspot-card" type="button">
+            <span class="hotspot-tag">2&times; HOT SPOT</span>
+            <span id="hotspot-name">Devoci&oacute;n Roastery</span>
+            <span id="hotspot-timer" class="mono-dim">0:58</span>
+          </button>
+        </div>
+
+        <!-- Top-Right: GTA 4-Star Angry Baby, Cash/Score, Wake Window & Caffeine -->
+        <div class="hud-top-right">
+          <div class="stars-row" aria-label="Angry baby level">
+            <div id="angry-stars" class="angry-stars"></div>
+            <div class="stars-meta">
+              <span id="angry-label" class="angry-label">CHILL</span>
+              <div class="thin-bar"><div id="angry-bar-fill" class="thin-bar-fill danger"></div></div>
+            </div>
+          </div>
+
+          <div class="score-row">
+            <span id="combo-badge" class="combo-pill hidden">&times;1.5</span>
+            <div id="score-readout" class="score-readout">0</div>
+          </div>
+
+          <div class="hud-card meters-card">
+            <div class="meter-row">
+              <div class="meter-label-line">
+                <span id="wake-phase-label" class="wake-pill fresh">FRESH</span>
+                <span id="wake-phase-hint" class="meter-hint">Roll to a venue</span>
+              </div>
+              <div class="thin-bar"><div id="wake-bar-fill" class="thin-bar-fill gold"></div></div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label-line">
+                <span class="meter-title">ESPRESSO</span>
+                <span id="energy-pct" class="mono-dim">100%</span>
+              </div>
+              <div class="thin-bar"><div id="energy-bar-fill" class="thin-bar-fill sage"></div></div>
+            </div>
+          </div>
+
+          <div class="hud-actions-bar">
+            <button id="btn-gear" class="hud-tool-btn" type="button" title="Strollers & Carriers (G)">
+              <span class="tool-key">G</span><span>GEAR</span>
+            </button>
+            <button id="btn-leaderboard" class="hud-tool-btn" type="button" title="Leaderboard (L)">
+              <span class="tool-key">L</span><span>TOP</span>
+            </button>
+            <button id="btn-3d" class="hud-tool-btn" type="button" title="Toggle Stylized World / Satellite Ground (V)">
+              <span class="tool-key">V</span><span id="label-3d">MAP</span>
+            </button>
+            <button id="btn-cam" class="hud-tool-btn" type="button" title="Cycle Camera: 3rd-Person / Chase / Map (C)">
+              <span class="tool-key">C</span><span id="label-cam">3RD</span>
+            </button>
+            <button id="btn-look" class="hud-tool-btn" type="button" title="Toggle Look Ahead / Look Down (Q)">
+              <span class="tool-key">Q</span><span id="label-look">AHEAD</span>
+            </button>
+            <button id="btn-mute" class="hud-tool-btn" type="button" title="Toggle Audio (M)">
+              <span id="label-mute">SFX</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Bottom-Left: GTA Radar Minimap + Fast Travel + Multiplayer Feed -->
+        <div class="hud-bottom-left">
+          <div id="mp-feed" class="mp-feed" aria-live="polite"></div>
+
+          <div id="radar-frame" class="radar-frame">
+            <canvas id="radar-canvas" width="220" height="156"></canvas>
+            <div class="radar-caption">
+              <span id="radar-gear-name">Vista V3</span>
+              <span id="radar-speed" class="mono-dim">0 mph</span>
+            </div>
+          </div>
+
+          <div id="fast-travel-bar" class="fast-travel-bar"></div>
+        </div>
+
+        <!-- Bottom-Center: Context Venue Prompt & Feeding / Burping Mini-Games -->
+        <div class="hud-bottom-center">
+          <div id="burp-callout" class="burp-callout hidden">
+            <span>FED! HIT <kbd>B</kbd> TO BURP FOR NAP BONUS</span>
+            <strong id="burp-timer">15s</strong>
+          </div>
+
+          <button id="venue-prompt" class="context-prompt hidden" type="button">
+            <span class="prompt-key">E</span>
+            <span class="prompt-copy">
+              <strong id="venue-prompt-name">Vineapple Cafe</strong>
+              <small id="venue-prompt-meta">CAFE &bull; Press E to enter</small>
+            </span>
+          </button>
+
+          <!-- Feeding Mini-Game Overlay -->
+          <div id="feed-minigame" class="minigame-card hidden">
+            <div class="minigame-head">
+              <div>
+                <span class="hud-eyebrow">WAKE WINDOW CARE</span>
+                <h3>FEEDING &mdash; KEEP IT IN THE GOLD ZONE</h3>
+              </div>
+              <button id="feed-close-btn" class="icon-close" type="button">&times;</button>
+            </div>
+            <div class="feed-track">
+              <div id="feed-zone" class="feed-zone"></div>
+              <div id="feed-cursor" class="feed-cursor"></div>
+            </div>
+            <div class="progress-shell">
+              <div id="feed-progress-fill" class="progress-fill gold"></div>
+            </div>
+            <div class="minigame-foot">
+              <span>Hold <kbd>SPACE</kbd> or press &amp; hold button below</span>
+              <button id="feed-hold-btn" class="btn-action-gta" type="button">HOLD TO FEED</button>
+            </div>
+          </div>
+
+          <!-- Burping Mini-Game Overlay -->
+          <div id="burp-minigame" class="minigame-card hidden">
+            <div class="minigame-head">
+              <div>
+                <span class="hud-eyebrow">RHYTHM PAT</span>
+                <h3>BURPING &mdash; LAND 3 PATS IN THE CENTER</h3>
+              </div>
+              <button id="burp-close-btn" class="icon-close" type="button">&times;</button>
+            </div>
+            <div class="burp-track">
+              <div class="burp-sweet"></div>
+              <div id="burp-cursor" class="burp-cursor"></div>
+            </div>
+            <div class="burp-pips">
+              <span class="burp-pip" id="burp-pip-0"></span>
+              <span class="burp-pip" id="burp-pip-1"></span>
+              <span class="burp-pip" id="burp-pip-2"></span>
+            </div>
+            <div class="minigame-foot">
+              <span id="burp-feedback">Tap <kbd>SPACE</kbd> when the needle hits center</span>
+              <button id="burp-pat-btn" class="btn-action-gta" type="button">PAT! (SPACE)</button>
+            </div>
+          </div>
+
+          <!-- Quick Action Dock -->
+          <div id="quick-dock" class="quick-dock">
+            <button id="dock-feed-btn" class="dock-btn" type="button">
+              <kbd>F</kbd><span>FEED</span>
+            </button>
+            <button id="dock-burp-btn" class="dock-btn" type="button">
+              <kbd>B</kbd><span>BURP</span>
+            </button>
+            <button id="dock-boost-btn" class="dock-btn" type="button">
+              <kbd>SHIFT</kbd><span>BOOST</span>
+            </button>
+          </div>
+          <div class="controls-hint">
+            WASD / Arrows to steer &bull; Shift Espresso Boost &bull; Q Look Ahead/Down &bull; F Feed &bull; B Burp &bull; E Enter Venue &bull; G Gear
+          </div>
+        </div>
+
+        <!-- Bottom-Right: Compact Touch/Click D-Pad for accessibility -->
+        <div id="touch-pad" class="touch-pad" aria-label="Driving controls">
+          <button type="button" class="pad-btn up" data-dir="up" aria-label="Accelerate">&#9650;</button>
+          <div class="pad-mid">
+            <button type="button" class="pad-btn left" data-dir="left" aria-label="Turn left">&#9664;</button>
+            <button type="button" class="pad-btn down" data-dir="down" aria-label="Reverse">&#9660;</button>
+            <button type="button" class="pad-btn right" data-dir="right" aria-label="Turn right">&#9654;</button>
+          </div>
+        </div>
+
+        <!-- Center Toast / Floating Callout -->
+        <div id="toast-layer" class="toast-layer" aria-live="polite"></div>
+
+        <!-- Meltdown Warning Bar (4 Stars) -->
+        <div id="meltdown-warning" class="meltdown-warning hidden">
+          <span>4&#9733; MELTDOWN IN <strong id="meltdown-timer">20</strong>s</span>
+          <small>PRESS <kbd>F</kbd> TO FEED OR <kbd>B</kbd> TO BURP NOW</small>
+        </div>
+
+        <!-- Fullscreen Cinematic Banner (NAP ACHIEVED! / MELTDOWN) -->
+        <div id="cinematic-banner" class="cinematic-banner hidden">
+          <div id="cinematic-title" class="cinematic-title">NAP ACHIEVED</div>
+          <div id="cinematic-sub" class="cinematic-sub">+400 GOLDEN WINDOW BONUS</div>
+        </div>
+
+        <!-- Venue Photographic Postcard Modal -->
+        <div id="venue-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="venue-modal-title">
+          <div class="modal-card venue-card">
+            <button id="venue-modal-close" class="modal-close" type="button" aria-label="Close venue">&times;</button>
+            <div class="venue-hero">
+              <img id="venue-modal-img" src="/assets/venue_cafe.jpg" alt="Brooklyn venue interior" />
+              <div class="venue-hero-scrim"></div>
+              <div class="venue-hero-info">
+                <div class="venue-tags-row">
+                  <span id="venue-modal-cat" class="cat-pill">CAFE</span>
+                  <span id="venue-modal-hotspot" class="hotspot-pill hidden">2&times; HOT SPOT</span>
+                  <span id="venue-modal-playdate" class="playdate-pill hidden">PARENT NEARBY</span>
+                </div>
+                <h2 id="venue-modal-title">Vineapple Cafe</h2>
+                <p id="venue-modal-address">71 Pineapple St, Brooklyn Heights</p>
+              </div>
+            </div>
+            <div class="venue-body">
+              <p id="venue-modal-vibe" class="venue-vibe"></p>
+              <div id="venue-actions-list" class="venue-actions-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Stroller & Baby Carrier Showroom Modal -->
+        <div id="gear-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gear-modal-title">
+          <div class="modal-card gear-modal-card">
+            <div class="modal-top-bar">
+              <div>
+                <span class="hud-eyebrow">BROOKLYN GARAGE &amp; BOUTIQUE</span>
+                <h2 id="gear-modal-title">STROLLERS &amp; CARRIERS</h2>
+              </div>
+              <button id="gear-modal-close" class="modal-close static" type="button" aria-label="Close showroom">&times;</button>
+            </div>
+            <div id="gear-grid" class="gear-grid"></div>
+          </div>
+        </div>
+
+        <!-- Leaderboard Modal -->
+        <div id="leaderboard-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="lb-modal-title">
+          <div class="modal-card lb-card">
+            <div class="modal-top-bar">
+              <div>
+                <span class="hud-eyebrow">CLOUDFLARE DURABLE OBJECT</span>
+                <h2 id="lb-modal-title">BROOKLYN TOP PARENTS</h2>
+              </div>
+              <button id="lb-modal-close" class="modal-close static" type="button" aria-label="Close leaderboard">&times;</button>
+            </div>
+            <div id="leaderboard-rows" class="lb-rows"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

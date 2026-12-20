@@ -1,0 +1,742 @@
+import { NEIGHBORHOODS, NEIGHBORHOOD_BY_ID, VENUE_BY_ID, VENUE_CATEGORY_META } from '../../shared/brooklynData';
+import { GEAR_BY_ID, GEAR_MODELS } from '../../shared/gear';
+import type {
+  FeedEvent,
+  GearId,
+  LeaderboardEntry,
+  NeighborhoodId,
+  Venue,
+} from '../../shared/types';
+import type { GameEngine, HudSnapshot } from '../game/gameEngine';
+
+const STAR_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.4l2.85 5.77 6.37.93-4.61 4.49 1.09 6.35L12 16.94 6.3 19.94l1.09-6.35-4.61-4.49 6.37-.93L12 2.4z"/></svg>`;
+
+const RANDOM_HANDLES = [
+  'OatMilk_Montague',
+  'StrollerDad_7thAve',
+  'LinenWrap_Bedford',
+  'CortadoMom_Slope',
+  'Sourdough_HicksSt',
+  'MatchaPapi_Wythe',
+  'Brownstone_Babe',
+  'Uppababy_CEO',
+  'ParkSlope_Coop',
+  'Promenade_Pusher',
+  'ToteBag_DUMBO',
+  'PetNat_Parent',
+  'Mafaldine_Mom',
+  'Bilingual_Storytime',
+  'McCarren_Jogger',
+  'Artipoppe_Aura',
+  'Cobblestone_Cruiser',
+  'Montague_Espresso',
+  'GrandArmy_Glide',
+  'SleepTrained_BK',
+  'Pistachio_Croissant',
+  'Organic_Cheddar',
+];
+
+function pickRandomHandle(exclude?: string): string {
+  const pool = exclude && RANDOM_HANDLES.length > 1
+    ? RANDOM_HANDLES.filter((h) => h !== exclude)
+    : RANDOM_HANDLES;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function formatMmSs(totalSec: number): string {
+  const sec = Math.max(0, Math.ceil(totalSec));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function el<T extends HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Missing element #${id}`);
+  return node as T;
+}
+
+export class HudController {
+  private selectedNeighborhood: NeighborhoodId = 'brooklyn-heights';
+  private selectedGear: GearId = 'uppababy';
+  private engine: GameEngine | null = null;
+  private bannerTimer: number | null = null;
+  private starNodes: HTMLDivElement[] = [];
+
+  private splashScreen = el('splash-screen');
+  private hudRoot = el('hud-root');
+  private nameInput = el<HTMLInputElement>('player-name-input');
+  private rerollNameBtn = el<HTMLButtonElement>('reroll-name-btn');
+  private hoodName = el('hood-name');
+  private onlineCount = el('online-count');
+  private wsStatusDot = el('ws-status-dot');
+  private hotspotName = el('hotspot-name');
+  private hotspotTimer = el('hotspot-timer');
+  private angryStarsEl = el('angry-stars');
+  private angryLabel = el('angry-label');
+  private angryBarFill = el('angry-bar-fill');
+  private scoreReadout = el('score-readout');
+  private comboBadge = el('combo-badge');
+  private wakePhaseLabel = el('wake-phase-label');
+  private wakePhaseHint = el('wake-phase-hint');
+  private wakeBarFill = el('wake-bar-fill');
+  private energyPct = el('energy-pct');
+  private energyBarFill = el('energy-bar-fill');
+  private radarGearName = el('radar-gear-name');
+  private radarSpeed = el('radar-speed');
+  private radarFrame = el('radar-frame');
+  private alertVignette = el('alert-vignette');
+  private venuePrompt = el('venue-prompt');
+  private venuePromptName = el('venue-prompt-name');
+  private venuePromptMeta = el('venue-prompt-meta');
+  private burpCallout = el('burp-callout');
+  private burpTimer = el('burp-timer');
+  private meltdownWarning = el('meltdown-warning');
+  private meltdownTimer = el('meltdown-timer');
+  private mpFeed = el('mp-feed');
+  private toastLayer = el('toast-layer');
+  private cinematicBanner = el('cinematic-banner');
+  private cinematicTitle = el('cinematic-title');
+  private cinematicSub = el('cinematic-sub');
+
+  private feedMinigame = el('feed-minigame');
+  private feedZone = el('feed-zone');
+  private feedCursor = el('feed-cursor');
+  private feedProgressFill = el('feed-progress-fill');
+
+  private burpMinigame = el('burp-minigame');
+  private burpSweet = document.querySelector('#burp-minigame .burp-sweet') as HTMLElement;
+  private burpCursor = el('burp-cursor');
+  private burpFeedback = el('burp-feedback');
+  private burpPatBtn = el<HTMLButtonElement>('burp-pat-btn');
+
+  private dockFeedBtn = el<HTMLButtonElement>('dock-feed-btn');
+  private dockBurpBtn = el<HTMLButtonElement>('dock-burp-btn');
+  private dockFeedLabel = el('dock-feed-btn').querySelector('span') as HTMLElement;
+  private dockBurpLabel = el('dock-burp-btn').querySelector('span') as HTMLElement;
+
+  private venueModal = el('venue-modal');
+  private gearModal = el('gear-modal');
+  private leaderboardModal = el('leaderboard-modal');
+
+  private label3D = el('label-3d');
+  private labelCam = el('label-cam');
+  private labelLook = el('label-look');
+  private labelMute = el('label-mute');
+
+  private ftButtons = new Map<NeighborhoodId, HTMLButtonElement>();
+  private lastVenueModalRef: Venue | null = null;
+  private lastVenueHotSpotId = '';
+  private lastVenueAngryStars = 0;
+  private lastModalTickSec = 0;
+
+  constructor(private readonly onStartGame: (name: string, hood: NeighborhoodId, gear: GearId) => void) {
+    this.nameInput.value = pickRandomHandle();
+    this.buildStars();
+    this.buildSplashPickers();
+    this.buildFastTravel();
+    this.buildGearShowroom();
+    this.bindStaticUi();
+  }
+
+  public attachEngine(engine: GameEngine): void {
+    this.engine = engine;
+  }
+
+  private buildStars(): void {
+    this.angryStarsEl.innerHTML = '';
+    this.starNodes = [];
+    for (let i = 0; i < 4; i++) {
+      const node = document.createElement('div');
+      node.className = 'star-icon off';
+      node.innerHTML = STAR_SVG;
+      this.angryStarsEl.appendChild(node);
+      this.starNodes.push(node);
+    }
+  }
+
+  private buildSplashPickers(): void {
+    const hoodContainer = el('splash-neighborhoods');
+    hoodContainer.innerHTML = '';
+    for (const hood of NEIGHBORHOODS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `seg-btn ${hood.id === this.selectedNeighborhood ? 'active' : ''}`;
+      btn.textContent = hood.shortName;
+      btn.addEventListener('click', () => {
+        this.selectedNeighborhood = hood.id;
+        hoodContainer.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+      });
+      hoodContainer.appendChild(btn);
+    }
+
+    const gearStrip = el('splash-gear-strip');
+    gearStrip.innerHTML = '';
+    for (const gear of GEAR_MODELS) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `splash-gear-card ${gear.id === this.selectedGear ? 'active' : ''}`;
+      card.innerHTML = `
+        <img src="${gear.image}" alt="${gear.name}" />
+        <div class="sg-meta">
+          <span class="sg-name">${gear.shortName}</span>
+          <span class="sg-tag">${gear.msrp} &bull; ${gear.type.toUpperCase()}</span>
+        </div>
+      `;
+      card.addEventListener('click', () => {
+        this.selectedGear = gear.id;
+        gearStrip.querySelectorAll('.splash-gear-card').forEach((c) => c.classList.remove('active'));
+        card.classList.add('active');
+      });
+      gearStrip.appendChild(card);
+    }
+  }
+
+  private buildFastTravel(): void {
+    const bar = el('fast-travel-bar');
+    bar.innerHTML = '';
+    for (const hood of NEIGHBORHOODS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ft-btn';
+      btn.id = `ft-${hood.id}`;
+      btn.innerHTML = `<span class="ft-key">[${hood.hotkey}]</span><span>${hood.shortName}</span>`;
+      btn.addEventListener('click', () => this.engine?.flyToNeighborhood(hood.id));
+      bar.appendChild(btn);
+      this.ftButtons.set(hood.id, btn);
+    }
+  }
+
+  private buildGearShowroom(): void {
+    const grid = el('gear-grid');
+    grid.innerHTML = '';
+    for (const gear of GEAR_MODELS) {
+      const card = document.createElement('article');
+      card.className = 'gear-card';
+      card.dataset.gearId = gear.id;
+      card.innerHTML = `
+        <img src="${gear.image}" alt="${gear.name}" loading="lazy" />
+        <div class="gear-card-body">
+          <div>
+            <div class="gear-title-row">
+              <h3>${gear.name}</h3>
+              <span class="gear-msrp">${gear.msrp}</span>
+            </div>
+            <span class="gear-tag">${gear.neighborhoodTag}</span>
+          </div>
+          <p class="gear-tagline">${gear.tagline}</p>
+          <div class="gear-stats">
+            <div class="gstat-row"><span>SPEED</span><div class="gstat-bar"><div class="gstat-fill" style="width:${gear.speedStat}%"></div></div></div>
+            <div class="gstat-row"><span>CALM</span><div class="gstat-bar"><div class="gstat-fill" style="width:${gear.comfortStat}%"></div></div></div>
+            <div class="gstat-row"><span>BOUGIE</span><div class="gstat-bar"><div class="gstat-fill" style="width:${gear.bougieStat}%"></div></div></div>
+          </div>
+          <button type="button" class="gear-equip-btn">EQUIP RIDE</button>
+        </div>
+      `;
+      const btn = card.querySelector('.gear-equip-btn') as HTMLButtonElement;
+      btn.addEventListener('click', () => {
+        this.engine?.setGear(gear.id);
+        this.highlightEquippedGear(gear.id);
+      });
+      grid.appendChild(card);
+    }
+  }
+
+  private highlightEquippedGear(gearId: GearId): void {
+    document.querySelectorAll<HTMLElement>('.gear-card').forEach((card) => {
+      const active = card.dataset.gearId === gearId;
+      card.classList.toggle('equipped', active);
+      const btn = card.querySelector('.gear-equip-btn') as HTMLButtonElement;
+      btn.textContent = active ? 'EQUIPPED' : 'EQUIP RIDE';
+    });
+  }
+
+  private bindStaticUi(): void {
+    const startAction = () => {
+      const handle = this.nameInput.value.trim() || pickRandomHandle();
+      this.splashScreen.classList.add('hidden');
+      this.hudRoot.classList.remove('hidden');
+      this.onStartGame(handle, this.selectedNeighborhood, this.selectedGear);
+    };
+
+    el('start-game-btn').addEventListener('click', startAction);
+    this.rerollNameBtn.addEventListener('click', () => {
+      this.nameInput.value = pickRandomHandle(this.nameInput.value.trim());
+    });
+    this.nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') startAction();
+    });
+
+    // Global shortcut G (Gear) & L (Leaderboard)
+    window.addEventListener('keydown', (e) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (this.hudRoot.classList.contains('hidden')) return;
+      if (e.repeat) return;
+      if (e.code === 'KeyG') this.toggleGearModal();
+      else if (e.code === 'KeyL') this.toggleLeaderboardModal();
+    });
+
+    el('hotspot-banner').addEventListener('click', () => this.engine?.flyToHotSpot());
+    el('btn-gear').addEventListener('click', () => this.toggleGearModal());
+    el('btn-leaderboard').addEventListener('click', () => this.toggleLeaderboardModal());
+    el('btn-3d').addEventListener('click', () => this.engine?.toggleGroundStyle());
+    el('btn-cam').addEventListener('click', () => this.engine?.toggleCam());
+    el('btn-look').addEventListener('click', () => this.engine?.toggleLookAngle());
+    el('btn-mute').addEventListener('click', () => {
+      const muted = this.engine?.toggleMute() ?? false;
+      this.labelMute.textContent = muted ? 'MUTE' : 'SFX';
+    });
+
+    el('venue-prompt').addEventListener('click', () => this.engine?.openNearestVenue());
+    el('dock-feed-btn').addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement).blur();
+      this.engine?.startFeedMinigame();
+    });
+    el('dock-burp-btn').addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement).blur();
+      this.engine?.startBurpMinigame();
+    });
+    const boostBtn = el('dock-boost-btn');
+    boostBtn.addEventListener('pointerdown', () => this.engine?.setTouchDir('boost', true));
+    boostBtn.addEventListener('pointerup', () => this.engine?.setTouchDir('boost', false));
+    boostBtn.addEventListener('pointerleave', () => this.engine?.setTouchDir('boost', false));
+
+    // Mini-game controls
+    el('feed-close-btn').addEventListener('click', () => this.engine?.cancelMinigame());
+    const holdBtn = el('feed-hold-btn');
+    holdBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.engine?.setFeedHold(true);
+    });
+    const releaseHold = () => this.engine?.setFeedHold(false);
+    holdBtn.addEventListener('pointerup', releaseHold);
+    holdBtn.addEventListener('pointerleave', releaseHold);
+    holdBtn.addEventListener('pointercancel', releaseHold);
+
+    el('burp-close-btn').addEventListener('click', () => this.engine?.cancelMinigame());
+    this.burpPatBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      (e.currentTarget as HTMLElement).blur();
+      this.engine?.triggerBurpPat();
+    });
+
+    // Modal closes
+    el('venue-modal-close').addEventListener('click', () => this.closeModals());
+    el('gear-modal-close').addEventListener('click', () => this.closeModals());
+    el('lb-modal-close').addEventListener('click', () => this.closeModals());
+
+    [this.venueModal, this.gearModal, this.leaderboardModal].forEach((overlay) => {
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) this.closeModals();
+      });
+    });
+
+    // Touch D-Pad
+    document.querySelectorAll<HTMLButtonElement>('.pad-btn').forEach((btn) => {
+      const dir = btn.dataset.dir;
+      if (!dir) return;
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        btn.classList.add('active');
+        this.engine?.setTouchDir(dir, true);
+      });
+      const stop = () => {
+        btn.classList.remove('active');
+        this.engine?.setTouchDir(dir, false);
+      };
+      btn.addEventListener('pointerup', stop);
+      btn.addEventListener('pointerleave', stop);
+      btn.addEventListener('pointercancel', stop);
+    });
+  }
+
+  public toggleGearModal(): void {
+    const opening = this.gearModal.classList.contains('hidden');
+    this.closeModals();
+    if (opening && this.engine) {
+      this.highlightEquippedGear(this.engine.gearId);
+      this.gearModal.classList.remove('hidden');
+      this.engine.setModalOpen(true);
+    }
+  }
+
+  public async toggleLeaderboardModal(): Promise<void> {
+    const opening = this.leaderboardModal.classList.contains('hidden');
+    this.closeModals();
+    if (opening && this.engine) {
+      this.leaderboardModal.classList.remove('hidden');
+      this.engine.setModalOpen(true);
+      this.renderLeaderboard(this.engine.getLeaderboard());
+      const fresh = await this.engine.refreshLeaderboard();
+      this.renderLeaderboard(fresh);
+    }
+  }
+
+  public openVenueModal(venue: Venue, hotSpotVenueId: string, angryStars: number, nearbyParent: string | null): void {
+    this.closeModals();
+    this.lastVenueModalRef = venue;
+    this.lastVenueHotSpotId = hotSpotVenueId;
+    this.lastVenueAngryStars = angryStars;
+    this.lastModalTickSec = Math.floor(Date.now() / 1000);
+    const meta = VENUE_CATEGORY_META[venue.category];
+
+    (el('venue-modal-img') as HTMLImageElement).src = venue.image;
+    el('venue-modal-cat').textContent = meta.label.toUpperCase();
+    el('venue-modal-cat').style.background = meta.color;
+    el('venue-modal-hotspot').classList.toggle('hidden', venue.id !== hotSpotVenueId);
+    const pdPill = el('venue-modal-playdate');
+    pdPill.classList.toggle('hidden', !nearbyParent);
+    if (nearbyParent) pdPill.textContent = `PLAYDATE: ${nearbyParent}`;
+
+    el('venue-modal-title').textContent = venue.name;
+    el('venue-modal-address').textContent = venue.address;
+    el('venue-modal-vibe').textContent = venue.vibe;
+
+    this.renderVenueActions(venue, hotSpotVenueId, angryStars);
+
+    this.venueModal.classList.remove('hidden');
+    this.engine?.setModalOpen(true);
+  }
+
+  private renderVenueActions(venue: Venue, hotSpotVenueId: string, angryStars: number): void {
+    const list = el('venue-actions-list');
+    list.innerHTML = '';
+
+    for (const action of venue.actions) {
+      const cdSec = this.engine?.getActionCooldownRemainingSec(venue.id, action.id) ?? 0;
+      const onCooldown = cdSec > 0;
+      const locked = !onCooldown && angryStars > action.maxStarsAllowed;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = onCooldown ? 'venue-action-btn on-cooldown' : 'venue-action-btn';
+      btn.disabled = onCooldown || locked;
+
+      const subtitle = onCooldown
+        ? 'On cooldown — explore another Brooklyn spot!'
+        : action.subtitle;
+      const badgeClass = onCooldown
+        ? 'va-cooldown'
+        : locked
+          ? 'va-locked'
+          : action.angryDelta < 0
+            ? 'va-star-good'
+            : 'va-star-bad';
+      const badgeText = onCooldown
+        ? `COOLDOWN ${formatMmSs(cdSec)}`
+        : locked
+          ? `REQUIRES ≤ ${action.maxStarsAllowed}★`
+          : action.angryDelta < 0
+            ? `${action.angryDelta.toFixed(1)}★ CALM`
+            : `+${action.angryDelta.toFixed(1)}★ RISK`;
+
+      btn.innerHTML = `
+        <div class="va-left">
+          <strong>${action.label}</strong>
+          <small>${subtitle}</small>
+        </div>
+        <div class="va-right">
+          <span class="va-pts">+${venue.id === hotSpotVenueId ? action.socialPoints * 2 : action.socialPoints} PTS</span>
+          <span class="${badgeClass}">${badgeText}</span>
+        </div>
+      `;
+      btn.dataset.actionId = action.id;
+      btn.addEventListener('click', () => {
+        if (!this.engine) return;
+        const result = this.engine.executeVenueAction(venue, action);
+        if (result.ok) {
+          this.closeModals();
+        } else if (result.reason) {
+          this.showToast(result.reason, 'danger');
+        }
+      });
+      list.appendChild(btn);
+    }
+  }
+
+  private updateVenueActionStates(venue: Venue, hotSpotVenueId: string, angryStars: number): void {
+    const list = el('venue-actions-list');
+    for (const action of venue.actions) {
+      const btn = list.querySelector<HTMLButtonElement>(`[data-action-id="${action.id}"]`);
+      if (!btn) continue;
+      const cdSec = this.engine?.getActionCooldownRemainingSec(venue.id, action.id) ?? 0;
+      const onCooldown = cdSec > 0;
+      const locked = !onCooldown && angryStars > action.maxStarsAllowed;
+
+      btn.className = onCooldown ? 'venue-action-btn on-cooldown' : 'venue-action-btn';
+      btn.disabled = onCooldown || locked;
+
+      const small = btn.querySelector('.va-left small');
+      if (small) {
+        small.textContent = onCooldown
+          ? 'On cooldown — explore another Brooklyn spot!'
+          : action.subtitle;
+      }
+      const pts = btn.querySelector('.va-pts');
+      if (pts) {
+        pts.textContent = `+${venue.id === hotSpotVenueId ? action.socialPoints * 2 : action.socialPoints} PTS`;
+      }
+      const badge = btn.querySelector('.va-right > span:last-child');
+      if (badge) {
+        badge.className = onCooldown
+          ? 'va-cooldown'
+          : locked
+            ? 'va-locked'
+            : action.angryDelta < 0
+              ? 'va-star-good'
+              : 'va-star-bad';
+        badge.textContent = onCooldown
+          ? `COOLDOWN ${formatMmSs(cdSec)}`
+          : locked
+            ? `REQUIRES ≤ ${action.maxStarsAllowed}★`
+            : action.angryDelta < 0
+              ? `${action.angryDelta.toFixed(1)}★ CALM`
+              : `+${action.angryDelta.toFixed(1)}★ RISK`;
+      }
+    }
+  }
+
+  public closeModals(): void {
+    this.venueModal.classList.add('hidden');
+    this.gearModal.classList.add('hidden');
+    this.leaderboardModal.classList.add('hidden');
+    this.lastVenueModalRef = null;
+    this.engine?.setModalOpen(false);
+  }
+
+  public renderLeaderboard(entries: LeaderboardEntry[]): void {
+    const container = el('leaderboard-rows');
+    container.innerHTML = '';
+    if (!entries.length) {
+      container.innerHTML = '<div class="mono-dim" style="padding:12px">No scores yet. Go land a Perfect Burp!</div>';
+      return;
+    }
+    entries.slice(0, 12).forEach((entry, idx) => {
+      const row = document.createElement('div');
+      row.className = 'lb-row';
+      const gearName = GEAR_BY_ID[entry.gearId]?.shortName ?? entry.gearId;
+      const hoodName = NEIGHBORHOOD_BY_ID[entry.neighborhood]?.shortName ?? entry.neighborhood;
+      row.innerHTML = `
+        <span class="lb-rank">#${idx + 1}</span>
+        <div class="lb-name">
+          <strong>${escapeHtml(entry.name)}</strong>
+          <small>${escapeHtml(gearName)} &bull; ${escapeHtml(hoodName)}</small>
+        </div>
+        <span class="lb-meta">${entry.venuesVisited} spots &bull; ${entry.burpsLanded} burps</span>
+        <span class="lb-score">${entry.score.toLocaleString()}</span>
+      `;
+      container.appendChild(row);
+    });
+  }
+
+  public updateHud(snap: HudSnapshot): void {
+    const hood = NEIGHBORHOOD_BY_ID[snap.neighborhood];
+    this.hoodName.textContent = hood.name.toUpperCase();
+    this.ftButtons.forEach((btn, id) => {
+      btn.classList.toggle('active', id === snap.neighborhood);
+    });
+
+    this.onlineCount.textContent = `${snap.onlineCount} ONLINE`;
+    this.wsStatusDot.className = `status-dot ${snap.wsConnected ? 'connected' : 'offline'}`;
+
+    const hsVenue = VENUE_BY_ID[snap.hotSpot.venueId];
+    this.hotspotName.textContent = hsVenue ? hsVenue.name : 'Brooklyn Hot Spot';
+    const remSec = Math.max(0, Math.floor((snap.hotSpot.expiresAt - Date.now()) / 1000));
+    this.hotspotTimer.textContent = `0:${String(remSec).padStart(2, '0')}`;
+
+    // Angry Baby 4-Star Meter
+    this.starNodes.forEach((node, idx) => {
+      const active = idx < snap.angryStars;
+      node.className = 'star-icon';
+      if (active) {
+        node.classList.add('on');
+        if (snap.angryStars >= 4) node.classList.add('critical', 'flash');
+        else if (snap.angryStars >= 3) node.classList.add('hot', 'flash');
+        else if (snap.angryStars >= 2) node.classList.add('hot');
+      } else {
+        node.classList.add('off');
+      }
+    });
+
+    const labels = ['CHILL', 'SQUIRMY', 'FUSSY', 'LOUD!', 'MELTDOWN!'];
+    this.angryLabel.textContent = labels[Math.min(4, snap.angryStars)];
+    this.angryBarFill.style.width = `${Math.min(100, (snap.angryLevel / 4) * 100)}%`;
+
+    this.alertVignette.className =
+      snap.angryStars >= 4 ? 'level-4' : snap.angryStars >= 3 ? 'level-3' : '';
+    this.radarFrame.classList.toggle('alert', snap.angryStars >= 3);
+
+    if (snap.meltdownTimer !== null) {
+      this.meltdownWarning.classList.remove('hidden');
+      this.meltdownTimer.textContent = String(Math.ceil(snap.meltdownTimer));
+    } else {
+      this.meltdownWarning.classList.add('hidden');
+    }
+
+    this.scoreReadout.textContent = snap.score.toLocaleString();
+    this.comboBadge.classList.toggle('hidden', snap.combo <= 1.01);
+    this.comboBadge.textContent = `×${snap.combo.toFixed(2)}`;
+
+    // Wake window
+    const phaseMeta: Record<HudSnapshot['wakePhase'], { label: string; hint: string }> = {
+      fresh: { label: 'FRESH', hint: 'Hit venues & mingle' },
+      hungry: { label: 'HUNGRY', hint: 'Feed [F] + Burp [B] 2×!' },
+      witching: { label: 'WITCHING', hint: 'Care urgent! Calm baby!' },
+      nap: { label: 'NAP', hint: 'Golden bliss! Score free!' },
+    };
+    const pm = phaseMeta[snap.wakePhase];
+    this.wakePhaseLabel.textContent = pm.label;
+    this.wakePhaseLabel.className = `wake-pill ${snap.wakePhase}`;
+    this.wakePhaseHint.textContent = pm.hint;
+    this.wakeBarFill.style.width = `${Math.round(snap.wakeProgress * 100)}%`;
+
+    this.energyPct.textContent = `${Math.round(snap.energy)}%`;
+    this.energyBarFill.style.width = `${Math.round(snap.energy)}%`;
+
+    this.radarGearName.textContent = GEAR_BY_ID[snap.gearId].shortName;
+    this.radarSpeed.textContent = `${snap.speedMph} mph`;
+
+    this.label3D.textContent = snap.groundMode === 'stylized' ? 'WORLD' : 'SAT';
+    this.labelLook.textContent = snap.lookAngle === 'forward' ? 'AHEAD' : 'DOWN';
+    this.labelCam.textContent =
+      snap.cameraMode === 'third-person'
+        ? '3RD'
+        : snap.cameraMode === 'chase'
+          ? 'CHASE'
+          : 'MAP';
+    this.labelMute.textContent = snap.muted ? 'MUTE' : 'SFX';
+
+    // Quick dock cooldown indicators
+    this.dockFeedLabel.textContent =
+      snap.feedCooldownSec > 0 ? `FEED ${snap.feedCooldownSec}s` : 'FEED';
+    this.dockFeedBtn.classList.toggle('cooling', snap.feedCooldownSec > 0);
+    this.dockBurpLabel.textContent =
+      snap.burpCooldownSec > 0 ? `BURP ${snap.burpCooldownSec}s` : 'BURP';
+    this.dockBurpBtn.classList.toggle('cooling', snap.burpCooldownSec > 0);
+
+    // Live-refresh open venue modal cooldown timers once per second
+    if (this.lastVenueModalRef && !this.venueModal.classList.contains('hidden')) {
+      this.lastVenueHotSpotId = snap.hotSpot.venueId;
+      this.lastVenueAngryStars = snap.angryStars;
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (nowSec !== this.lastModalTickSec) {
+        this.lastModalTickSec = nowSec;
+        this.updateVenueActionStates(
+          this.lastVenueModalRef,
+          this.lastVenueHotSpotId,
+          this.lastVenueAngryStars,
+        );
+      }
+    }
+
+    // Burp combo callout
+    if (snap.burpReadyTimer > 0 && snap.activeMinigame === 'none') {
+      this.burpCallout.classList.remove('hidden');
+      this.burpTimer.textContent = `${Math.ceil(snap.burpReadyTimer)}s`;
+    } else {
+      this.burpCallout.classList.add('hidden');
+    }
+
+    // Venue prompt
+    const showPrompt =
+      snap.nearestVenue &&
+      snap.activeMinigame === 'none' &&
+      this.venueModal.classList.contains('hidden') &&
+      this.gearModal.classList.contains('hidden') &&
+      this.leaderboardModal.classList.contains('hidden');
+    if (showPrompt && snap.nearestVenue) {
+      const cat = VENUE_CATEGORY_META[snap.nearestVenue.category].label.toUpperCase();
+      const hotSuffix = snap.nearestVenue.id === snap.hotSpot.venueId ? ' (2× HOT SPOT)' : '';
+      this.venuePromptName.textContent = snap.nearestVenue.name;
+      this.venuePromptMeta.textContent =
+        snap.venueCooldownSec > 0
+          ? `${cat} • Visited recently (${formatMmSs(snap.venueCooldownSec)})${hotSuffix}`
+          : `${cat} • Press E to enter${hotSuffix}`;
+      this.venuePrompt.classList.remove('hidden');
+    } else {
+      this.venuePrompt.classList.add('hidden');
+    }
+
+    // Active mini-game overlays
+    this.feedMinigame.classList.toggle('hidden', snap.activeMinigame !== 'feed');
+    if (snap.activeMinigame === 'feed') {
+      this.feedZone.style.left = `${snap.feedState.zoneStart * 100}%`;
+      this.feedZone.style.width = `${snap.feedState.zoneWidth * 100}%`;
+      this.feedCursor.style.left = `${snap.feedState.cursor * 100}%`;
+      this.feedProgressFill.style.width = `${snap.feedState.progress * 100}%`;
+    }
+
+    this.burpMinigame.classList.toggle('hidden', snap.activeMinigame !== 'burp');
+    if (snap.activeMinigame === 'burp') {
+      const { cursor, hits, feedback, inSweetZone, triesLeft } = snap.burpState;
+      this.burpCursor.style.left = `${cursor * 100}%`;
+      this.burpCursor.classList.toggle('in-zone', inSweetZone);
+      this.burpSweet.classList.toggle('lit', inSweetZone);
+      this.burpPatBtn.textContent = inSweetZone ? 'PAT NOW! (SPACE)' : 'PAT (SPACE)';
+
+      const misses = 5 - triesLeft - hits;
+      const showTries =
+        misses > 0 &&
+        hits < 3 &&
+        triesLeft > 0 &&
+        !feedback.includes('Tries left');
+      this.burpFeedback.textContent = showTries
+        ? `${feedback} · Tries left: ${triesLeft}`
+        : feedback;
+
+      for (let i = 0; i < 3; i++) {
+        const pip = el(`burp-pip-${i}`);
+        pip.className = 'burp-pip';
+        if (i < hits) pip.classList.add('hit');
+      }
+    }
+  }
+
+  public addFeedEvent(evt: FeedEvent): void {
+    const item = document.createElement('div');
+    item.className = `feed-item ${evt.kind}`;
+    item.textContent = evt.text;
+    this.mpFeed.prepend(item);
+    while (this.mpFeed.children.length > 4) {
+      this.mpFeed.lastElementChild?.remove();
+    }
+  }
+
+  public showToast(text: string, tone: 'gold' | 'sage' | 'danger' | 'neutral'): void {
+    const toast = document.createElement('div');
+    toast.className = `toast ${tone}`;
+    toast.textContent = text;
+    this.toastLayer.appendChild(toast);
+    window.setTimeout(() => {
+      toast.remove();
+    }, 3200);
+  }
+
+  public showBanner(title: string, subtitle: string, kind: 'nap' | 'meltdown'): void {
+    this.cinematicTitle.textContent = title;
+    this.cinematicSub.textContent = subtitle;
+    this.cinematicBanner.className = `cinematic-banner ${kind}`;
+    if (this.bannerTimer !== null) window.clearTimeout(this.bannerTimer);
+    this.bannerTimer = window.setTimeout(() => {
+      this.cinematicBanner.classList.add('hidden');
+      this.bannerTimer = null;
+    }, 2800);
+  }
+
+  public getLastOpenVenue(): Venue | null {
+    return this.lastVenueModalRef;
+  }
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case '&': return '&amp;';
+      case '<': return '&lt;';
+      case '>': return '&gt;';
+      case '"': return '&quot;';
+      case "'": return '&#39;';
+      default: return ch;
+    }
+  });
+}
