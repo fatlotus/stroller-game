@@ -7,426 +7,56 @@ export interface AnimatedEntity {
   animate: (dt: number, speed: number, time: number) => void;
 }
 
+function markShared<T extends { userData: Record<string, unknown> }>(obj: T): T {
+  obj.userData.shared = true;
+  return obj;
+}
+
+const _stdMatCache = new Map<string, THREE.MeshStandardMaterial>();
 function mat(color: string, roughness = 0.72, metalness = 0.1): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness, metalness });
-}
-
-function basicMat(color: string, opacity = 1): THREE.MeshBasicMaterial {
-  return new THREE.MeshBasicMaterial({
-    color,
-    transparent: opacity < 1,
-    opacity,
-    side: THREE.DoubleSide,
-  });
-}
-
-/**
- * Articulated 3D Brooklyn parent + stroller / baby carrier / wagon facing -Z (North).
- * Scaled ~1.32x real height for crisp natural proportions in close third-person street view.
- */
-export function createPlayerGearGroup(gearId: GearId, isLocal: boolean): AnimatedEntity {
-  const gear = GEAR_BY_ID[gearId] ?? GEAR_BY_ID.uppababy;
-  const group = new THREE.Group();
-  const root = new THREE.Group();
-  root.scale.setScalar(1.32);
-  group.add(root);
-
-  // Soft ground shadow disc
-  const shadow = new THREE.Mesh(
-    new THREE.CircleGeometry(1.15, 24),
-    new THREE.MeshBasicMaterial({
-      color: '#090807',
-      transparent: true,
-      opacity: 0.4,
-      depthWrite: false,
-    }),
-  );
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.03;
-  root.add(shadow);
-
-  // Subtle player halo ring underneath
-  const ringColor = isLocal ? '#e5a93c' : '#68b5e8';
-  const ring = new THREE.Mesh(
-    new THREE.RingGeometry(1.02, 1.18, 32),
-    basicMat(ringColor, isLocal ? 0.78 : 0.6),
-  );
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.05;
-  root.add(ring);
-
-  // === STYLISH BROOKLYN PARENT ===
-  const parent = new THREE.Group();
-  const parentZ = gear.type === 'carrier' ? 0 : 0.82;
-  parent.position.set(0, 0, parentZ);
-  root.add(parent);
-
-  const coatColor = isLocal ? '#2c2926' : '#3d5a73';
-  const trouserColor = '#1e2022';
-  const skinColor = '#d9b191';
-  const hairColor = isLocal ? '#3c2a1e' : '#241c17';
-
-  // Articulated legs
-  const legGeo = new THREE.BoxGeometry(0.18, 0.74, 0.2);
-  const leftLeg = new THREE.Group();
-  leftLeg.position.set(-0.13, 0.76, 0);
-  const leftLegMesh = new THREE.Mesh(legGeo, mat(trouserColor));
-  leftLegMesh.position.y = -0.37;
-  leftLeg.add(leftLegMesh);
-  parent.add(leftLeg);
-
-  const rightLeg = new THREE.Group();
-  rightLeg.position.set(0.13, 0.76, 0);
-  const rightLegMesh = new THREE.Mesh(legGeo, mat(trouserColor));
-  rightLegMesh.position.y = -0.37;
-  rightLeg.add(rightLegMesh);
-  parent.add(rightLeg);
-
-  // Sneakers
-  const shoeGeo = new THREE.BoxGeometry(0.19, 0.1, 0.29);
-  const shoeMat = mat('#ece6da', 0.8);
-  const lShoe = new THREE.Mesh(shoeGeo, shoeMat);
-  lShoe.position.set(0, -0.74, -0.05);
-  leftLeg.add(lShoe);
-  const rShoe = new THREE.Mesh(shoeGeo, shoeMat);
-  rShoe.position.set(0, -0.74, -0.05);
-  rightLeg.add(rShoe);
-
-  // Torso trench coat / jacket
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.66, 0.28), mat(coatColor, 0.82));
-  torso.position.set(0, 1.09, 0);
-  parent.add(torso);
-
-  // Scarf accent
-  const scarf = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.31), mat(gear.accentColor, 0.85));
-  scarf.position.set(0, 1.4, 0);
-  parent.add(scarf);
-
-  // Head + hair + sunglasses
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 14, 12), mat(skinColor, 0.7));
-  head.position.set(0, 1.64, 0);
-  parent.add(head);
-
-  const hair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.205, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
-    mat(hairColor, 0.9),
-  );
-  hair.position.set(0, 1.66, 0.02);
-  parent.add(hair);
-
-  const shades = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.06, 0.06), mat('#111111', 0.25, 0.4));
-  shades.position.set(0, 1.64, -0.17);
-  parent.add(shades);
-
-  // Arms
-  const armMat = mat(coatColor, 0.82);
-  const handMat = mat(skinColor, 0.72);
-  if (gear.type === 'carrier') {
-    const armGeo = new THREE.BoxGeometry(0.13, 0.54, 0.13);
-    const leftArm = new THREE.Mesh(armGeo, armMat);
-    const rightArm = new THREE.Mesh(armGeo, armMat);
-    leftArm.position.set(-0.27, 1.08, -0.16);
-    leftArm.rotation.x = 0.78;
-    rightArm.position.set(0.27, 1.08, -0.2);
-    rightArm.rotation.x = 1.05;
-    parent.add(leftArm, rightArm);
-    // Iced matcha latte cup in right hand!
-    const matcha = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.045, 0.036, 0.15, 10),
-      mat('#88b36d', 0.35),
-    );
-    matcha.position.set(0.28, 1.13, -0.44);
-    parent.add(matcha);
-    const lid = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.048, 0.048, 0.02, 10),
-      mat('#ece8e0', 0.4),
-    );
-    lid.position.set(0.28, 1.21, -0.44);
-    parent.add(lid);
-  } else {
-    // Handlebar in parent local space (parent is at z = 0.82):
-    // stroller handle: y = 1.08, z = 0.49 - 0.82 = -0.33
-    // wagon handle:    y = 1.00, z = 0.52 - 0.82 = -0.30
-    const isWagon = gear.type === 'wagon';
-    const shoulderY = 1.32;
-    const shoulderZ = -0.02;
-    const handY = isWagon ? 1.0 : 1.08;
-    const handZ = isWagon ? -0.3 : -0.33;
-    const armX = isWagon ? 0.3 : 0.27;
-    const dy = handY - shoulderY;
-    const dz = handZ - shoulderZ;
-    const armLen = Math.hypot(dy, dz) + 0.06;
-    const armRotX = Math.atan2(-dz, -dy);
-
-    const armGeo = new THREE.BoxGeometry(0.125, armLen, 0.125);
-    const leftArm = new THREE.Mesh(armGeo, armMat);
-    const rightArm = new THREE.Mesh(armGeo, armMat);
-    leftArm.position.set(-armX, (shoulderY + handY) * 0.5, (shoulderZ + handZ) * 0.5);
-    leftArm.rotation.x = armRotX;
-    rightArm.position.set(armX, (shoulderY + handY) * 0.5, (shoulderZ + handZ) * 0.5);
-    rightArm.rotation.x = armRotX;
-    parent.add(leftArm, rightArm);
-
-    // Hands gripping the handlebar
-    const handGeo = new THREE.SphereGeometry(0.068, 10, 8);
-    const leftHand = new THREE.Mesh(handGeo, handMat);
-    leftHand.position.set(-armX, handY, handZ);
-    const rightHand = new THREE.Mesh(handGeo, handMat);
-    rightHand.position.set(armX, handY, handZ);
-    parent.add(leftHand, rightHand);
-  }
-
-  // === GEAR MODEL ===
-  const wheels: THREE.Object3D[] = [];
-  const wheelMat = mat('#151517', 0.85, 0.15);
-  const frameMat = mat('#1f2124', 0.4, 0.55);
-  const primaryMat = mat(gear.primaryColor, 0.72);
-  const secondaryMat = mat(gear.secondaryColor, 0.68);
-  const accentMat = mat(gear.accentColor, 0.5, 0.2);
-
-  const addWheel = (x: number, y: number, z: number, radius: number, width = 0.08) => {
-    const wg = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 14), wheelMat);
-    wg.rotation.z = Math.PI / 2;
-    wg.position.set(x, y, z);
-    root.add(wg);
-    wheels.push(wg);
-  };
-
-  if (gear.type === 'carrier') {
-    // Artipoppe woven linen herringbone carrier strapped to chest
-    const wrap = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.44, 0.18), primaryMat);
-    wrap.position.set(0, 1.12, -0.2);
-    parent.add(wrap);
-
-    const strapL = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.42, 0.05), secondaryMat);
-    strapL.position.set(-0.14, 1.28, -0.15);
-    strapL.rotation.z = -0.22;
-    parent.add(strapL);
-    const strapR = strapL.clone();
-    strapR.position.x = 0.14;
-    strapR.rotation.z = 0.22;
-    parent.add(strapR);
-
-    // Baby snuggled facing inward with knit beanie
-    const babyHead = new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 10), mat('#e8c4a6', 0.7));
-    babyHead.position.set(0, 1.38, -0.22);
-    parent.add(babyHead);
-    const beanie = new THREE.Mesh(
-      new THREE.SphereGeometry(0.122, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
-      mat('#f1e7d7', 0.9),
-    );
-    beanie.position.set(0, 1.4, -0.22);
-    parent.add(beanie);
-  } else if (gear.type === 'wagon') {
-    // WonderFold W4 four-seater luxury stroller wagon
-    const wRadius = 0.24;
-    addWheel(-0.56, wRadius, -0.56, wRadius, 0.1);
-    addWheel(0.56, wRadius, -0.56, wRadius, 0.1);
-    addWheel(-0.56, wRadius, 0.28, wRadius, 0.1);
-    addWheel(0.56, wRadius, 0.28, wRadius, 0.1);
-
-    // Deep wagon tub
-    const tub = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.62, 1.18), primaryMat);
-    tub.position.set(0, 0.56, -0.14);
-    root.add(tub);
-
-    // Accent bumper rail
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.08, 1.24), accentMat);
-    rail.position.set(0, 0.87, -0.14);
-    root.add(rail);
-
-    // 4 canopy posts + overhead canopy roof
-    const postGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.58, 6);
-    for (const px of [-0.46, 0.46]) {
-      for (const pz of [-0.66, 0.38]) {
-        const post = new THREE.Mesh(postGeo, frameMat);
-        post.position.set(px, 1.14, pz);
-        root.add(post);
-      }
-    }
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.08, 1.14), mat('#24262a', 0.8));
-    roof.position.set(0, 1.44, -0.14);
-    root.add(roof);
-
-    // Push handlebar
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.94, 8), accentMat);
-    handle.rotation.z = Math.PI / 2;
-    handle.position.set(0, 1.0, 0.52);
-    root.add(handle);
-  } else {
-    // Classic luxury strollers (UPPAbaby Vista / Bugaboo Fox / Doona / Thule Jogger)
-    const isJogger = gear.id === 'thule';
-    const isDoona = gear.id === 'doona';
-    const frontR = isJogger ? 0.25 : isDoona ? 0.14 : 0.17;
-    const rearR = isJogger ? 0.27 : isDoona ? 0.16 : 0.22;
-
-    if (isJogger) {
-      addWheel(0, frontR, -0.82, frontR, 0.09);
-    } else {
-      addWheel(-0.34, frontR, -0.58, frontR);
-      addWheel(0.34, frontR, -0.58, frontR);
-    }
-    addWheel(-0.38, rearR, 0.18, rearR, 0.09);
-    addWheel(0.38, rearR, 0.18, rearR, 0.09);
-
-    // Under-seat cargo basket
-    if (!isDoona) {
-      const basket = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.66), mat('#1b1b1d', 0.9));
-      basket.position.set(0, 0.34, -0.18);
-      root.add(basket);
-    }
-
-    // Main tubular rails from rear wheels to handlebar
-    const strutGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.92, 6);
-    for (const sx of [-0.34, 0.34]) {
-      const strut = new THREE.Mesh(strutGeo, frameMat);
-      strut.position.set(sx, 0.72, 0.28);
-      strut.rotation.x = 0.45;
-      root.add(strut);
-    }
-
-    // Bassinet / seat body
-    const bodyW = isDoona ? 0.56 : 0.68;
-    const bodyL = isDoona ? 0.74 : 0.94;
-    const bodyH = isDoona ? 0.38 : 0.4;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(bodyW, bodyH, bodyL), primaryMat);
-    body.position.set(0, isDoona ? 0.62 : 0.82, -0.22);
-    root.add(body);
-
-    // Arched hood canopy
-    const canopy = new THREE.Mesh(
-      new THREE.SphereGeometry(bodyW * 0.52, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52),
-      secondaryMat,
-    );
-    canopy.scale.set(1, 0.92, 1.05);
-    canopy.position.set(0, isDoona ? 0.78 : 0.98, -0.02);
-    root.add(canopy);
-
-    // Baby peeking out under canopy
-    const baby = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), mat('#f2dfd0', 0.75));
-    baby.position.set(0, isDoona ? 0.84 : 1.04, -0.34);
-    root.add(baby);
-
-    // Leather-wrapped handlebar
-    const handle = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.032, 0.032, 0.7, 8),
-      accentMat,
-    );
-    handle.rotation.z = Math.PI / 2;
-    handle.position.set(0, 1.08, 0.49);
-    root.add(handle);
-  }
-
-  let walkPhase = 0;
-  return {
-    group,
-    animate: (dt: number, speed: number, time: number) => {
-      const absSpeed = Math.abs(speed);
-      if (absSpeed > 0.4) {
-        walkPhase += dt * Math.min(14, absSpeed * 0.9);
-        const swing = Math.sin(walkPhase) * Math.min(0.65, absSpeed * 0.055);
-        leftLeg.rotation.x = swing;
-        rightLeg.rotation.x = -swing;
-        parent.position.y = Math.abs(Math.sin(walkPhase)) * 0.055;
-        for (const w of wheels) {
-          w.rotation.x -= dt * speed * 1.4;
-        }
-      } else {
-        leftLeg.rotation.x *= Math.max(0, 1 - dt * 10);
-        rightLeg.rotation.x *= Math.max(0, 1 - dt * 10);
-        parent.position.y = Math.sin(time * 2.2) * 0.015;
-      }
-      // Subtle ring breathe
-      const pulse = 1 + Math.sin(time * 3) * 0.04;
-      ring.scale.set(pulse, pulse, 1);
-    },
-  };
-}
-
-export type NpcKind =
-  | 'pedestrian'
-  | 'dogwalker'
-  | 'jogger'
-  | 'bike'
-  | 'stroller_parent'
-  | 'coffee_walker';
-
-function hashNpcSeed(str: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h >>> 0);
-}
-
-const _lambertMatCache = new Map<string, THREE.MeshLambertMaterial>();
-function lambertMat(color: string): THREE.MeshLambertMaterial {
-  let cached = _lambertMatCache.get(color);
+  const key = `${color}|${roughness}|${metalness}`;
+  let cached = _stdMatCache.get(key);
   if (!cached) {
-    cached = new THREE.MeshLambertMaterial({ color });
-    _lambertMatCache.set(color, cached);
+    cached = markShared(new THREE.MeshStandardMaterial({ color, roughness, metalness }));
+    _stdMatCache.set(key, cached);
   }
   return cached;
 }
 
-const _npcShadowMat = new THREE.MeshBasicMaterial({
-  color: '#080706',
-  transparent: true,
-  opacity: 0.34,
-  depthWrite: false,
-});
-
-const _npcShadowGeoCache = new Map<number, THREE.CircleGeometry>();
-function getNpcShadowGeo(radius: number): THREE.CircleGeometry {
-  let g = _npcShadowGeoCache.get(radius);
-  if (!g) {
-    g = new THREE.CircleGeometry(radius, 16);
-    _npcShadowGeoCache.set(radius, g);
+const _basicMatCache = new Map<string, THREE.MeshBasicMaterial>();
+function basicMat(color: string, opacity = 1): THREE.MeshBasicMaterial {
+  const key = `${color}|${opacity}`;
+  let cached = _basicMatCache.get(key);
+  if (!cached) {
+    cached = markShared(
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: opacity < 1,
+        opacity,
+        side: THREE.DoubleSide,
+      }),
+    );
+    _basicMatCache.set(key, cached);
   }
-  return g;
+  return cached;
 }
 
-const _npcStrollerWheelGeoCache = new Map<number, THREE.CylinderGeometry>();
-function getNpcStrollerWheelGeo(radius: number): THREE.CylinderGeometry {
-  let g = _npcStrollerWheelGeoCache.get(radius);
-  if (!g) {
-    g = new THREE.CylinderGeometry(radius, radius, 0.065, 12);
-    _npcStrollerWheelGeoCache.set(radius, g);
-  }
-  return g;
-}
+const _playerShadowMat = markShared(
+  new THREE.MeshBasicMaterial({
+    color: '#090807',
+    transparent: true,
+    opacity: 0.4,
+    depthWrite: false,
+  }),
+);
 
-const _npcGeo = {
-  leg: null as THREE.BoxGeometry | null,
-  torso: null as THREE.BoxGeometry | null,
-  head: null as THREE.SphereGeometry | null,
-  hair: null as THREE.SphereGeometry | null,
-  arm: null as THREE.BoxGeometry | null,
-  tote: null as THREE.BoxGeometry | null,
-  toteStrap: null as THREE.BoxGeometry | null,
-  scarfCoffee: null as THREE.BoxGeometry | null,
-  scarfPed: null as THREE.BoxGeometry | null,
-  dogBody: null as THREE.BoxGeometry | null,
-  dogHead: null as THREE.SphereGeometry | null,
-  dogLeg: null as THREE.BoxGeometry | null,
-  leash: null as THREE.BufferGeometry | null,
-  bikeWheel: null as THREE.CylinderGeometry | null,
-  bikeFrame: null as THREE.BoxGeometry | null,
-  strollerStrut: null as THREE.CylinderGeometry | null,
-  strollerBassinet: null as THREE.BoxGeometry | null,
-  strollerCanopy: null as THREE.SphereGeometry | null,
-  strollerBaby: null as THREE.SphereGeometry | null,
-  strollerHandle: null as THREE.CylinderGeometry | null,
-  coffeeCup: null as THREE.CylinderGeometry | null,
-  coffeeLid: null as THREE.CylinderGeometry | null,
-  coffeeStraw: null as THREE.CylinderGeometry | null,
-  headband: null as THREE.CylinderGeometry | null,
-};
-
-let _leashLineMat: THREE.LineBasicMaterial | null = null;
-const _npcMergedMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-const _npcBodyGeoCache = new Map<string, THREE.BufferGeometry>();
+const _playerMergedMat = markShared(
+  new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.72,
+    metalness: 0.14,
+  }),
+);
 
 interface MergedPart {
   geo: THREE.BufferGeometry;
@@ -435,6 +65,7 @@ interface MergedPart {
   rot?: [number, number, number];
   scale?: [number, number, number];
   matrix?: THREE.Matrix4;
+  disposeGeo?: boolean;
 }
 
 function mergeColoredParts(parts: MergedPart[]): THREE.BufferGeometry {
@@ -526,6 +157,9 @@ function mergeColoredParts(parts: MergedPart[]): THREE.BufferGeometry {
     if (shouldDispose) {
       geo.dispose();
     }
+    if (part.disposeGeo) {
+      part.geo.dispose();
+    }
   }
 
   const merged = new THREE.BufferGeometry();
@@ -535,6 +169,482 @@ function mergeColoredParts(parts: MergedPart[]): THREE.BufferGeometry {
   merged.computeBoundingSphere();
   return merged;
 }
+
+const _playerSharedGeo = {
+  shadow: null as THREE.CircleGeometry | null,
+  ring: null as THREE.RingGeometry | null,
+  leg: null as THREE.BufferGeometry | null,
+};
+
+function getPlayerLegGeo(): THREE.BufferGeometry {
+  if (!_playerSharedGeo.leg) {
+    const legBox = new THREE.BoxGeometry(0.18, 0.74, 0.2);
+    const shoeBox = new THREE.BoxGeometry(0.19, 0.1, 0.29);
+    _playerSharedGeo.leg = markShared(
+      mergeColoredParts([
+        { geo: legBox, color: '#1e2022', pos: [0, -0.37, 0], disposeGeo: true },
+        { geo: shoeBox, color: '#ece6da', pos: [0, -0.74, -0.05], disposeGeo: true },
+      ]),
+    );
+  }
+  return _playerSharedGeo.leg;
+}
+
+/**
+ * Articulated 3D Brooklyn parent + stroller / baby carrier / wagon facing -Z (North).
+ * Scaled ~1.32x real height for crisp natural proportions in close third-person street view.
+ * Static parent upper-body parts, gear chassis parts, and wheel pairs are merged to minimize draw calls.
+ */
+export function createPlayerGearGroup(gearId: GearId, isLocal: boolean): AnimatedEntity {
+  const gear = GEAR_BY_ID[gearId] ?? GEAR_BY_ID.uppababy;
+  const group = new THREE.Group();
+  const root = new THREE.Group();
+  root.scale.setScalar(1.32);
+  group.add(root);
+
+  // 1. Soft ground shadow disc
+  const shadowGeo = (_playerSharedGeo.shadow ??= markShared(new THREE.CircleGeometry(1.15, 24)));
+  const shadow = new THREE.Mesh(shadowGeo, _playerShadowMat);
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.03;
+  root.add(shadow);
+
+  // 2. Subtle player halo ring underneath
+  const ringColor = isLocal ? '#e5a93c' : '#68b5e8';
+  const ringGeo = (_playerSharedGeo.ring ??= markShared(new THREE.RingGeometry(1.02, 1.18, 32)));
+  const ring = new THREE.Mesh(ringGeo, basicMat(ringColor, isLocal ? 0.78 : 0.6));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.05;
+  root.add(ring);
+
+  // === STYLISH BROOKLYN PARENT ===
+  const parent = new THREE.Group();
+  const parentZ = gear.type === 'carrier' ? 0 : 0.82;
+  parent.position.set(0, 0, parentZ);
+  root.add(parent);
+
+  const coatColor = isLocal ? '#2c2926' : '#3d5a73';
+  const skinColor = '#d9b191';
+  const hairColor = isLocal ? '#3c2a1e' : '#241c17';
+
+  // 3 & 4. Articulated legs (each merges trouser + sneaker into 1 draw call)
+  const legGeo = getPlayerLegGeo();
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.13, 0.76, 0);
+  leftLeg.add(new THREE.Mesh(legGeo, _playerMergedMat));
+  parent.add(leftLeg);
+
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(0.13, 0.76, 0);
+  rightLeg.add(new THREE.Mesh(legGeo, _playerMergedMat));
+  parent.add(rightLeg);
+
+  // 5. Merged parent upper body (torso, scarf, head, hair, shades, arms, hands, carrier/matcha)
+  const parentParts: MergedPart[] = [];
+  parentParts.push({
+    geo: new THREE.BoxGeometry(0.48, 0.66, 0.28),
+    color: coatColor,
+    pos: [0, 1.09, 0],
+    disposeGeo: true,
+  });
+  parentParts.push({
+    geo: new THREE.BoxGeometry(0.36, 0.14, 0.31),
+    color: gear.accentColor,
+    pos: [0, 1.4, 0],
+    disposeGeo: true,
+  });
+  parentParts.push({
+    geo: new THREE.SphereGeometry(0.19, 14, 12),
+    color: skinColor,
+    pos: [0, 1.64, 0],
+    disposeGeo: true,
+  });
+  parentParts.push({
+    geo: new THREE.SphereGeometry(0.205, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    color: hairColor,
+    pos: [0, 1.66, 0.02],
+    disposeGeo: true,
+  });
+  parentParts.push({
+    geo: new THREE.BoxGeometry(0.24, 0.06, 0.06),
+    color: '#111111',
+    pos: [0, 1.64, -0.17],
+    disposeGeo: true,
+  });
+
+  if (gear.type === 'carrier') {
+    const armGeo = new THREE.BoxGeometry(0.13, 0.54, 0.13);
+    parentParts.push({
+      geo: armGeo,
+      color: coatColor,
+      pos: [-0.27, 1.08, -0.16],
+      rot: [0.78, 0, 0],
+    });
+    parentParts.push({
+      geo: armGeo,
+      color: coatColor,
+      pos: [0.27, 1.08, -0.2],
+      rot: [1.05, 0, 0],
+      disposeGeo: true,
+    });
+    // Iced matcha latte cup in right hand
+    parentParts.push({
+      geo: new THREE.CylinderGeometry(0.045, 0.036, 0.15, 10),
+      color: '#88b36d',
+      pos: [0.28, 1.13, -0.44],
+      disposeGeo: true,
+    });
+    parentParts.push({
+      geo: new THREE.CylinderGeometry(0.048, 0.048, 0.02, 10),
+      color: '#ece8e0',
+      pos: [0.28, 1.21, -0.44],
+      disposeGeo: true,
+    });
+    // Artipoppe woven linen herringbone carrier strapped to chest
+    parentParts.push({
+      geo: new THREE.BoxGeometry(0.38, 0.44, 0.18),
+      color: gear.primaryColor,
+      pos: [0, 1.12, -0.2],
+      disposeGeo: true,
+    });
+    const strapGeo = new THREE.BoxGeometry(0.09, 0.42, 0.05);
+    parentParts.push({
+      geo: strapGeo,
+      color: gear.secondaryColor,
+      pos: [-0.14, 1.28, -0.15],
+      rot: [0, 0, -0.22],
+    });
+    parentParts.push({
+      geo: strapGeo,
+      color: gear.secondaryColor,
+      pos: [0.14, 1.28, -0.15],
+      rot: [0, 0, 0.22],
+      disposeGeo: true,
+    });
+    // Baby snuggled facing inward with knit beanie
+    parentParts.push({
+      geo: new THREE.SphereGeometry(0.115, 12, 10),
+      color: '#e8c4a6',
+      pos: [0, 1.38, -0.22],
+      disposeGeo: true,
+    });
+    parentParts.push({
+      geo: new THREE.SphereGeometry(0.122, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      color: '#f1e7d7',
+      pos: [0, 1.4, -0.22],
+      disposeGeo: true,
+    });
+  } else {
+    // Handlebar in parent local space (parent is at z = 0.82):
+    // stroller handle: y = 1.08, z = 0.49 - 0.82 = -0.33
+    // wagon handle:    y = 1.00, z = 0.52 - 0.82 = -0.30
+    const isWagon = gear.type === 'wagon';
+    const shoulderY = 1.32;
+    const shoulderZ = -0.02;
+    const handY = isWagon ? 1.0 : 1.08;
+    const handZ = isWagon ? -0.3 : -0.33;
+    const armX = isWagon ? 0.3 : 0.27;
+    const dy = handY - shoulderY;
+    const dz = handZ - shoulderZ;
+    const armLen = Math.hypot(dy, dz) + 0.06;
+    const armRotX = Math.atan2(-dz, -dy);
+
+    const armGeo = new THREE.BoxGeometry(0.125, armLen, 0.125);
+    parentParts.push({
+      geo: armGeo,
+      color: coatColor,
+      pos: [-armX, (shoulderY + handY) * 0.5, (shoulderZ + handZ) * 0.5],
+      rot: [armRotX, 0, 0],
+    });
+    parentParts.push({
+      geo: armGeo,
+      color: coatColor,
+      pos: [armX, (shoulderY + handY) * 0.5, (shoulderZ + handZ) * 0.5],
+      rot: [armRotX, 0, 0],
+      disposeGeo: true,
+    });
+
+    // Hands gripping the handlebar
+    const handGeo = new THREE.SphereGeometry(0.068, 10, 8);
+    parentParts.push({
+      geo: handGeo,
+      color: skinColor,
+      pos: [-armX, handY, handZ],
+    });
+    parentParts.push({
+      geo: handGeo,
+      color: skinColor,
+      pos: [armX, handY, handZ],
+      disposeGeo: true,
+    });
+  }
+
+  const parentBodyMesh = new THREE.Mesh(mergeColoredParts(parentParts), _playerMergedMat);
+  parent.add(parentBodyMesh);
+
+  // === GEAR MODEL (merged static chassis + merged front/rear wheel axles) ===
+  const wheels: THREE.Object3D[] = [];
+  const wheelMat = mat('#151517', 0.85, 0.15);
+  const frameColor = '#1f2124';
+
+  const addWheelAxle = (xs: number[], y: number, z: number, radius: number, width = 0.08) => {
+    const cylGeo = new THREE.CylinderGeometry(radius, radius, width, 14);
+    const axleParts: MergedPart[] = xs.map((x, idx) => ({
+      geo: cylGeo,
+      color: '#151517',
+      pos: [x, 0, 0],
+      rot: [0, 0, Math.PI / 2],
+      disposeGeo: idx === xs.length - 1,
+    }));
+    const axleMesh = new THREE.Mesh(mergeColoredParts(axleParts), wheelMat);
+    axleMesh.position.set(0, y, z);
+    root.add(axleMesh);
+    wheels.push(axleMesh);
+  };
+
+  if (gear.type === 'wagon') {
+    // WonderFold W4 four-seater luxury stroller wagon
+    const wRadius = 0.24;
+    addWheelAxle([-0.56, 0.56], wRadius, -0.56, wRadius, 0.1);
+    addWheelAxle([-0.56, 0.56], wRadius, 0.28, wRadius, 0.1);
+
+    const wagonParts: MergedPart[] = [];
+    // Deep wagon tub
+    wagonParts.push({
+      geo: new THREE.BoxGeometry(0.98, 0.62, 1.18),
+      color: gear.primaryColor,
+      pos: [0, 0.56, -0.14],
+      disposeGeo: true,
+    });
+    // Accent bumper rail
+    wagonParts.push({
+      geo: new THREE.BoxGeometry(1.04, 0.08, 1.24),
+      color: gear.accentColor,
+      pos: [0, 0.87, -0.14],
+      disposeGeo: true,
+    });
+    // 4 canopy posts
+    const postGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.58, 6);
+    const postCoords: Array<[number, number]> = [
+      [-0.46, -0.66],
+      [-0.46, 0.38],
+      [0.46, -0.66],
+      [0.46, 0.38],
+    ];
+    for (let i = 0; i < postCoords.length; i++) {
+      const [px, pz] = postCoords[i];
+      wagonParts.push({
+        geo: postGeo,
+        color: frameColor,
+        pos: [px, 1.14, pz],
+        disposeGeo: i === postCoords.length - 1,
+      });
+    }
+    // Overhead canopy roof
+    wagonParts.push({
+      geo: new THREE.BoxGeometry(1.02, 0.08, 1.14),
+      color: '#24262a',
+      pos: [0, 1.44, -0.14],
+      disposeGeo: true,
+    });
+    // Push handlebar
+    wagonParts.push({
+      geo: new THREE.CylinderGeometry(0.032, 0.032, 0.94, 8),
+      color: gear.accentColor,
+      pos: [0, 1.0, 0.52],
+      rot: [0, 0, Math.PI / 2],
+      disposeGeo: true,
+    });
+
+    root.add(new THREE.Mesh(mergeColoredParts(wagonParts), _playerMergedMat));
+  } else if (gear.type !== 'carrier') {
+    // Classic luxury strollers (UPPAbaby Vista / Bugaboo Fox / Doona / Thule Jogger)
+    const isJogger = gear.id === 'thule';
+    const isDoona = gear.id === 'doona';
+    const frontR = isJogger ? 0.25 : isDoona ? 0.14 : 0.17;
+    const rearR = isJogger ? 0.27 : isDoona ? 0.16 : 0.22;
+
+    if (isJogger) {
+      addWheelAxle([0], frontR, -0.82, frontR, 0.09);
+    } else {
+      addWheelAxle([-0.34, 0.34], frontR, -0.58, frontR);
+    }
+    addWheelAxle([-0.38, 0.38], rearR, 0.18, rearR, 0.09);
+
+    const strollerParts: MergedPart[] = [];
+    // Under-seat cargo basket
+    if (!isDoona) {
+      strollerParts.push({
+        geo: new THREE.BoxGeometry(0.56, 0.18, 0.66),
+        color: '#1b1b1d',
+        pos: [0, 0.34, -0.18],
+        disposeGeo: true,
+      });
+    }
+    // Main tubular rails from rear wheels to handlebar
+    const strutGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.92, 6);
+    strollerParts.push({
+      geo: strutGeo,
+      color: frameColor,
+      pos: [-0.34, 0.72, 0.28],
+      rot: [0.45, 0, 0],
+    });
+    strollerParts.push({
+      geo: strutGeo,
+      color: frameColor,
+      pos: [0.34, 0.72, 0.28],
+      rot: [0.45, 0, 0],
+      disposeGeo: true,
+    });
+    // Bassinet / seat body
+    const bodyW = isDoona ? 0.56 : 0.68;
+    const bodyL = isDoona ? 0.74 : 0.94;
+    const bodyH = isDoona ? 0.38 : 0.4;
+    strollerParts.push({
+      geo: new THREE.BoxGeometry(bodyW, bodyH, bodyL),
+      color: gear.primaryColor,
+      pos: [0, isDoona ? 0.62 : 0.82, -0.22],
+      disposeGeo: true,
+    });
+    // Arched hood canopy
+    strollerParts.push({
+      geo: new THREE.SphereGeometry(bodyW * 0.52, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      color: gear.secondaryColor,
+      pos: [0, isDoona ? 0.78 : 0.98, -0.02],
+      scale: [1, 0.92, 1.05],
+      disposeGeo: true,
+    });
+    // Baby peeking out under canopy
+    strollerParts.push({
+      geo: new THREE.SphereGeometry(0.12, 10, 8),
+      color: '#f2dfd0',
+      pos: [0, isDoona ? 0.84 : 1.04, -0.34],
+      disposeGeo: true,
+    });
+    // Leather-wrapped handlebar
+    strollerParts.push({
+      geo: new THREE.CylinderGeometry(0.032, 0.032, 0.7, 8),
+      color: gear.accentColor,
+      pos: [0, 1.08, 0.49],
+      rot: [0, 0, Math.PI / 2],
+      disposeGeo: true,
+    });
+
+    root.add(new THREE.Mesh(mergeColoredParts(strollerParts), _playerMergedMat));
+  }
+
+  let walkPhase = 0;
+  return {
+    group,
+    animate: (dt: number, speed: number, time: number) => {
+      const absSpeed = Math.abs(speed);
+      if (absSpeed > 0.4) {
+        walkPhase += dt * Math.min(14, absSpeed * 0.9);
+        const swing = Math.sin(walkPhase) * Math.min(0.65, absSpeed * 0.055);
+        leftLeg.rotation.x = swing;
+        rightLeg.rotation.x = -swing;
+        parent.position.y = Math.abs(Math.sin(walkPhase)) * 0.055;
+        for (const w of wheels) {
+          w.rotation.x -= dt * speed * 1.4;
+        }
+      } else {
+        leftLeg.rotation.x *= Math.max(0, 1 - dt * 10);
+        rightLeg.rotation.x *= Math.max(0, 1 - dt * 10);
+        parent.position.y = Math.sin(time * 2.2) * 0.015;
+      }
+      // Subtle ring breathe
+      const pulse = 1 + Math.sin(time * 3) * 0.04;
+      ring.scale.set(pulse, pulse, 1);
+    },
+  };
+}
+
+export type NpcKind =
+  | 'pedestrian'
+  | 'dogwalker'
+  | 'jogger'
+  | 'bike'
+  | 'stroller_parent'
+  | 'coffee_walker';
+
+function hashNpcSeed(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h >>> 0);
+}
+
+const _lambertMatCache = new Map<string, THREE.MeshLambertMaterial>();
+function lambertMat(color: string): THREE.MeshLambertMaterial {
+  let cached = _lambertMatCache.get(color);
+  if (!cached) {
+    cached = markShared(new THREE.MeshLambertMaterial({ color }));
+    _lambertMatCache.set(color, cached);
+  }
+  return cached;
+}
+
+const _npcShadowMat = markShared(
+  new THREE.MeshBasicMaterial({
+    color: '#080706',
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+  }),
+);
+
+const _npcShadowGeoCache = new Map<number, THREE.CircleGeometry>();
+function getNpcShadowGeo(radius: number): THREE.CircleGeometry {
+  let g = _npcShadowGeoCache.get(radius);
+  if (!g) {
+    g = markShared(new THREE.CircleGeometry(radius, 16));
+    _npcShadowGeoCache.set(radius, g);
+  }
+  return g;
+}
+
+const _npcStrollerWheelGeoCache = new Map<number, THREE.CylinderGeometry>();
+function getNpcStrollerWheelGeo(radius: number): THREE.CylinderGeometry {
+  let g = _npcStrollerWheelGeoCache.get(radius);
+  if (!g) {
+    g = markShared(new THREE.CylinderGeometry(radius, radius, 0.065, 12));
+    _npcStrollerWheelGeoCache.set(radius, g);
+  }
+  return g;
+}
+
+const _npcGeo = {
+  leg: null as THREE.BoxGeometry | null,
+  torso: null as THREE.BoxGeometry | null,
+  head: null as THREE.SphereGeometry | null,
+  hair: null as THREE.SphereGeometry | null,
+  arm: null as THREE.BoxGeometry | null,
+  tote: null as THREE.BoxGeometry | null,
+  toteStrap: null as THREE.BoxGeometry | null,
+  scarfCoffee: null as THREE.BoxGeometry | null,
+  scarfPed: null as THREE.BoxGeometry | null,
+  dogBody: null as THREE.BoxGeometry | null,
+  dogHead: null as THREE.SphereGeometry | null,
+  dogLeg: null as THREE.BoxGeometry | null,
+  leash: null as THREE.BufferGeometry | null,
+  bikeWheel: null as THREE.CylinderGeometry | null,
+  bikeFrame: null as THREE.BoxGeometry | null,
+  strollerStrut: null as THREE.CylinderGeometry | null,
+  strollerBassinet: null as THREE.BoxGeometry | null,
+  strollerCanopy: null as THREE.SphereGeometry | null,
+  strollerBaby: null as THREE.SphereGeometry | null,
+  strollerHandle: null as THREE.CylinderGeometry | null,
+  coffeeCup: null as THREE.CylinderGeometry | null,
+  coffeeLid: null as THREE.CylinderGeometry | null,
+  coffeeStraw: null as THREE.CylinderGeometry | null,
+  headband: null as THREE.CylinderGeometry | null,
+};
+
+let _leashLineMat: THREE.LineBasicMaterial | null = null;
+const _npcMergedMat = markShared(new THREE.MeshLambertMaterial({ vertexColors: true }));
+const _npcBodyGeoCache = new Map<string, THREE.BufferGeometry>();
 
 function makeTransformMatrix(
   px: number,
@@ -800,7 +910,7 @@ function getNpcBodyGeometry(kind: NpcKind, color: string): THREE.BufferGeometry 
     });
   }
 
-  const merged = mergeColoredParts(parts);
+  const merged = markShared(mergeColoredParts(parts));
   _npcBodyGeoCache.set(cacheKey, merged);
   return merged;
 }
@@ -810,7 +920,6 @@ const _beaconGeo = {
   ring: null as THREE.RingGeometry | null,
   beam: null as THREE.CylinderGeometry | null,
   gem: null as THREE.OctahedronGeometry | null,
-  awning: null as THREE.BoxGeometry | null,
 };
 
 export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
@@ -834,7 +943,7 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
 
   const leftLeg = new THREE.Group();
   const rightLeg = new THREE.Group();
-  const legGeo = (_npcGeo.leg ??= new THREE.BoxGeometry(0.155, 0.72, 0.16));
+  const legGeo = (_npcGeo.leg ??= markShared(new THREE.BoxGeometry(0.155, 0.72, 0.16)));
   const legMat = lambertMat(seed % 3 === 0 ? '#2b333d' : '#222426');
 
   leftLeg.position.set(-0.11, 0.72, 0);
@@ -859,13 +968,15 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
   }
 
   if (kind === 'dogwalker') {
-    const leashGeo = (_npcGeo.leash ??= new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0.26, 0.92, -0.2),
-      new THREE.Vector3(0.32, 0.46, -1.08),
-    ]));
+    const leashGeo = (_npcGeo.leash ??= markShared(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0.26, 0.92, -0.2),
+        new THREE.Vector3(0.32, 0.46, -1.08),
+      ]),
+    ));
     const leash = new THREE.Line(
       leashGeo,
-      (_leashLineMat ??= new THREE.LineBasicMaterial({ color: '#b54c3a' })),
+      (_leashLineMat ??= markShared(new THREE.LineBasicMaterial({ color: '#b54c3a' }))),
     );
     group.add(leash);
   }
@@ -909,21 +1020,25 @@ function getBeaconMaterials(color: string, isHotSpot: boolean): BeaconMaterialBu
     const col = isHotSpot ? '#f3c969' : color;
     const emissive = isHotSpot ? '#e5a93c' : color;
     bundle = {
-      disc: basicMat(col, 0.36),
-      ring: basicMat(col, 0.85),
-      beam: new THREE.MeshBasicMaterial({
-        color: col,
-        transparent: true,
-        opacity: isHotSpot ? 0.24 : 0.14,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      }),
-      gem: new THREE.MeshLambertMaterial({
-        color: col,
-        emissive,
-        emissiveIntensity: 0.65,
-      }),
+      disc: basicMat(col, 0.3),
+      ring: basicMat(col, 0.8),
+      beam: markShared(
+        new THREE.MeshBasicMaterial({
+          color: col,
+          transparent: true,
+          opacity: isHotSpot ? 0.16 : 0.09,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      ),
+      gem: markShared(
+        new THREE.MeshLambertMaterial({
+          color: col,
+          emissive,
+          emissiveIntensity: 0.65,
+        }),
+      ),
     };
     _beaconMatCache.set(key, bundle);
   }
@@ -937,7 +1052,10 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
   const initMats = isHotSpot ? hotMats : baseMats;
 
   // Ground entry disc
-  const disc = new THREE.Mesh((_beaconGeo.disc ??= new THREE.CircleGeometry(3.4, 28)), initMats.disc);
+  const disc = new THREE.Mesh(
+    (_beaconGeo.disc ??= markShared(new THREE.CircleGeometry(2.4, 24))),
+    initMats.disc,
+  );
   disc.rotation.x = -Math.PI / 2;
   disc.position.y = 0.08;
   disc.matrixAutoUpdate = false;
@@ -945,37 +1063,32 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
   group.add(disc);
 
   // Outer ground ring
-  const ring = new THREE.Mesh((_beaconGeo.ring ??= new THREE.RingGeometry(3.2, 3.7, 28)), initMats.ring);
+  const ring = new THREE.Mesh(
+    (_beaconGeo.ring ??= markShared(new THREE.RingGeometry(2.25, 2.6, 24))),
+    initMats.ring,
+  );
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.1;
   group.add(ring);
 
-  // Vertical translucent light beam visible down Brooklyn streets
+  // Slim vertical translucent light beam visible down Brooklyn streets without blocking close views
   const beam = new THREE.Mesh(
-    (_beaconGeo.beam ??= new THREE.CylinderGeometry(1.4, 2.2, 24, 18, 1, true)),
+    (_beaconGeo.beam ??= markShared(new THREE.CylinderGeometry(0.55, 0.95, 14, 16, 1, true))),
     initMats.beam,
   );
-  beam.position.y = 12;
+  beam.position.y = 7.0;
   beam.matrixAutoUpdate = false;
   beam.updateMatrix();
   group.add(beam);
 
-  // Floating spinning diamond marker at eye/roofline level
-  const gem = new THREE.Mesh((_beaconGeo.gem ??= new THREE.OctahedronGeometry(1.15, 0)), initMats.gem);
-  gem.position.y = 5.4;
-  gem.scale.setScalar(isHotSpot ? 1.35 : 1.0);
-  group.add(gem);
-
-  // Storefront sidewalk awning canopy
-  const awning = new THREE.Mesh(
-    (_beaconGeo.awning ??= new THREE.BoxGeometry(5.2, 0.35, 2.2)),
-    lambertMat(color),
+  // Floating spinning diamond marker above eye level
+  const gem = new THREE.Mesh(
+    (_beaconGeo.gem ??= markShared(new THREE.OctahedronGeometry(0.85, 0))),
+    initMats.gem,
   );
-  awning.position.set(0, 3.3, -1.6);
-  awning.rotation.x = 0.22;
-  awning.matrixAutoUpdate = false;
-  awning.updateMatrix();
-  group.add(awning);
+  gem.position.y = 4.6;
+  gem.scale.setScalar(isHotSpot ? 1.3 : 1.0);
+  group.add(gem);
 
   let currentHot = isHotSpot;
   return {
@@ -988,11 +1101,11 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
       ring.material = mats.ring;
       beam.material = mats.beam;
       gem.material = mats.gem;
-      gem.scale.setScalar(hot ? 1.35 : 1.0);
+      gem.scale.setScalar(hot ? 1.3 : 1.0);
     },
     animate: (time: number) => {
       gem.rotation.y = time * 1.9;
-      gem.position.y = 5.4 + Math.sin(time * 2.8) * 0.45;
+      gem.position.y = 4.6 + Math.sin(time * 2.8) * 0.4;
       const s = 1 + Math.sin(time * 3.2) * (currentHot ? 0.14 : 0.06);
       ring.scale.set(s, s, 1);
     },

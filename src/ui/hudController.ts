@@ -11,6 +11,15 @@ import type { GameEngine, HudSnapshot } from '../game/gameEngine';
 
 const STAR_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.4l2.85 5.77 6.37.93-4.61 4.49 1.09 6.35L12 16.94 6.3 19.94l1.09-6.35-4.61-4.49 6.37-.93L12 2.4z"/></svg>`;
 
+const ANGRY_LABELS = ['CHILL', 'SQUIRMY', 'FUSSY', 'LOUD!', 'MELTDOWN!'] as const;
+
+const PHASE_META: Record<HudSnapshot['wakePhase'], { label: string; hint: string }> = {
+  fresh: { label: 'FRESH', hint: 'Hit venues & mingle' },
+  hungry: { label: 'HUNGRY', hint: 'Feed [F] + Burp [B] 2×!' },
+  witching: { label: 'WITCHING', hint: 'Care urgent! Calm baby!' },
+  nap: { label: 'NAP', hint: 'Golden bliss! Score free!' },
+};
+
 const RANDOM_HANDLES = [
   'OatMilk_Montague',
   'StrollerDad_7thAve',
@@ -112,6 +121,7 @@ export class HudController {
   private burpCursor = el('burp-cursor');
   private burpFeedback = el('burp-feedback');
   private burpPatBtn = el<HTMLButtonElement>('burp-pat-btn');
+  private burpPips: HTMLElement[] = [el('burp-pip-0'), el('burp-pip-1'), el('burp-pip-2')];
 
   private dockFeedBtn = el<HTMLButtonElement>('dock-feed-btn');
   private dockBurpBtn = el<HTMLButtonElement>('dock-burp-btn');
@@ -119,6 +129,9 @@ export class HudController {
   private dockBurpLabel = el('dock-burp-btn').querySelector('span') as HTMLElement;
 
   private venueModal = el('venue-modal');
+  private venueModalImg = el<HTMLImageElement>('venue-modal-img');
+  private venueModalHotspot = el('venue-modal-hotspot');
+  private venueActionsList = el('venue-actions-list');
   private gearModal = el('gear-modal');
   private leaderboardModal = el('leaderboard-modal');
 
@@ -133,6 +146,11 @@ export class HudController {
   private lastVenueHotSpotId = '';
   private lastVenueAngryStars = 0;
   private lastModalTickSec = 0;
+  private latestGearId: GearId = 'uppababy';
+  private latestCombo = 1;
+  private latestPlayerName = '';
+  private feedTrackW = 0;
+  private burpTrackW = 0;
 
   constructor(private readonly onStartGame: (name: string, hood: NeighborhoodId, gear: GearId) => void) {
     this.nameInput.value = pickRandomHandle();
@@ -141,6 +159,10 @@ export class HudController {
     this.buildFastTravel();
     this.buildGearShowroom();
     this.bindStaticUi();
+    window.addEventListener('resize', () => {
+      this.feedTrackW = 0;
+      this.burpTrackW = 0;
+    });
   }
 
   public attachEngine(engine: GameEngine): void {
@@ -258,7 +280,10 @@ export class HudController {
 
   private bindStaticUi(): void {
     const startAction = () => {
+      if (this.splashScreen.classList.contains('hidden')) return;
       const handle = this.nameInput.value.trim() || pickRandomHandle();
+      this.latestPlayerName = handle;
+      this.latestGearId = this.selectedGear;
       this.splashScreen.classList.add('hidden');
       this.hudRoot.classList.remove('hidden');
       this.onStartGame(handle, this.selectedNeighborhood, this.selectedGear);
@@ -269,13 +294,22 @@ export class HudController {
       this.nameInput.value = pickRandomHandle(this.nameInput.value.trim());
     });
     this.nameInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') startAction();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        startAction();
+      }
     });
 
-    // Global shortcut G (Gear) & L (Leaderboard)
+    // Global Enter on splash screen & G (Gear) / L (Leaderboard) during gameplay
     window.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !this.splashScreen.classList.contains('hidden')) {
+        if (e.repeat) return;
+        e.preventDefault();
+        startAction();
+        return;
+      }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (this.hudRoot.classList.contains('hidden')) return;
+      if (!this.splashScreen.classList.contains('hidden') || this.hudRoot.classList.contains('hidden')) return;
       if (e.repeat) return;
       if (e.code === 'KeyG') this.toggleGearModal();
       else if (e.code === 'KeyL') this.toggleLeaderboardModal();
@@ -289,7 +323,7 @@ export class HudController {
     el('btn-look').addEventListener('click', () => this.engine?.toggleLookAngle());
     el('btn-mute').addEventListener('click', () => {
       const muted = this.engine?.toggleMute() ?? false;
-      this.labelMute.textContent = muted ? 'MUTE' : 'SFX';
+      this.setText('labelMute', this.labelMute, muted ? 'MUTE' : 'SFX');
     });
 
     el('venue-prompt').addEventListener('click', () => this.engine?.openNearestVenue());
@@ -302,9 +336,14 @@ export class HudController {
       this.engine?.startBurpMinigame();
     });
     const boostBtn = el('dock-boost-btn');
-    boostBtn.addEventListener('pointerdown', () => this.engine?.setTouchDir('boost', true));
-    boostBtn.addEventListener('pointerup', () => this.engine?.setTouchDir('boost', false));
-    boostBtn.addEventListener('pointerleave', () => this.engine?.setTouchDir('boost', false));
+    boostBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.engine?.setTouchDir('boost', true);
+    });
+    const releaseBoost = () => this.engine?.setTouchDir('boost', false);
+    boostBtn.addEventListener('pointerup', releaseBoost);
+    boostBtn.addEventListener('pointerleave', releaseBoost);
+    boostBtn.addEventListener('pointercancel', releaseBoost);
 
     // Mini-game controls
     el('feed-close-btn').addEventListener('click', () => this.engine?.cancelMinigame());
@@ -382,6 +421,12 @@ export class HudController {
     return fallbackId ? venueId === fallbackId : false;
   }
 
+  private computeActionPreviewPoints(basePoints: number, isHotSpot: boolean): number {
+    const gear = GEAR_BY_ID[this.latestGearId] ?? GEAR_BY_ID.uppababy;
+    const combo = Math.max(1, this.latestCombo);
+    return Math.round(basePoints * gear.socialBonus * combo * (isHotSpot ? 2 : 1));
+  }
+
   public openVenueModal(
     venue: Venue,
     hotSpotVenueId: string | readonly string[] | ReadonlySet<string>,
@@ -390,6 +435,9 @@ export class HudController {
   ): void {
     this.closeModals();
     this.lastVenueModalRef = venue;
+    if (this.engine) {
+      this.latestGearId = this.engine.gearId;
+    }
     if (typeof hotSpotVenueId === 'string') {
       this.lastVenueHotSpotId = hotSpotVenueId;
     } else {
@@ -401,10 +449,10 @@ export class HudController {
     const meta = VENUE_CATEGORY_META[venue.category];
     const isHotSpot = this.isVenueHotSpot(venue.id, this.lastVenueHotSpotId);
 
-    (el('venue-modal-img') as HTMLImageElement).src = venue.image;
+    this.venueModalImg.src = venue.image;
     el('venue-modal-cat').textContent = meta.label.toUpperCase();
     el('venue-modal-cat').style.background = meta.color;
-    el('venue-modal-hotspot').classList.toggle('hidden', !isHotSpot);
+    this.setToggle('vmHotspotHide', this.venueModalHotspot, 'hidden', !isHotSpot);
     const pdPill = el('venue-modal-playdate');
     pdPill.classList.toggle('hidden', !nearbyParent);
     if (nearbyParent) pdPill.textContent = `PLAYDATE: ${nearbyParent}`;
@@ -420,7 +468,7 @@ export class HudController {
   }
 
   private renderVenueActions(venue: Venue, hotSpotVenueId: string, angryStars: number): void {
-    const list = el('venue-actions-list');
+    const list = this.venueActionsList;
     list.innerHTML = '';
     const isHotSpot = this.isVenueHotSpot(venue.id, hotSpotVenueId);
 
@@ -450,6 +498,7 @@ export class HudController {
           : action.angryDelta < 0
             ? `${action.angryDelta.toFixed(1)}★ CALM`
             : `+${action.angryDelta.toFixed(1)}★ RISK`;
+      const previewPts = this.computeActionPreviewPoints(action.socialPoints, isHotSpot);
 
       btn.innerHTML = `
         <div class="va-left">
@@ -457,7 +506,7 @@ export class HudController {
           <small>${subtitle}</small>
         </div>
         <div class="va-right">
-          <span class="va-pts">+${isHotSpot ? action.socialPoints * 2 : action.socialPoints} PTS</span>
+          <span class="va-pts">+${previewPts} PTS</span>
           <span class="${badgeClass}">${badgeText}</span>
         </div>
       `;
@@ -476,7 +525,7 @@ export class HudController {
   }
 
   private updateVenueActionStates(venue: Venue, hotSpotVenueId: string, angryStars: number): void {
-    const list = el('venue-actions-list');
+    const list = this.venueActionsList;
     const isHotSpot = this.isVenueHotSpot(venue.id, hotSpotVenueId);
     for (const action of venue.actions) {
       const btn = list.querySelector<HTMLButtonElement>(`[data-action-id="${action.id}"]`);
@@ -496,7 +545,7 @@ export class HudController {
       }
       const pts = btn.querySelector('.va-pts');
       if (pts) {
-        pts.textContent = `+${isHotSpot ? action.socialPoints * 2 : action.socialPoints} PTS`;
+        pts.textContent = `+${this.computeActionPreviewPoints(action.socialPoints, isHotSpot)} PTS`;
       }
       const badge = btn.querySelector('.va-right > span:last-child');
       if (badge) {
@@ -533,18 +582,23 @@ export class HudController {
       container.innerHTML = '<div class="mono-dim" style="padding:12px">No scores yet. Go land a Perfect Burp!</div>';
       return;
     }
+    const selfLower = this.latestPlayerName.trim().toLowerCase();
     entries.slice(0, 12).forEach((entry, idx) => {
+      const isSelf = Boolean(selfLower) && entry.name.trim().toLowerCase() === selfLower;
       const row = document.createElement('div');
-      row.className = 'lb-row';
+      row.className = isSelf ? 'lb-row is-self' : 'lb-row';
       const gearName = GEAR_BY_ID[entry.gearId]?.shortName ?? entry.gearId;
       const hoodName = NEIGHBORHOOD_BY_ID[entry.neighborhood]?.shortName ?? entry.neighborhood;
+      const spotUnit = entry.venuesVisited === 1 ? 'spot' : 'spots';
+      const burpUnit = entry.burpsLanded === 1 ? 'burp' : 'burps';
+      const youBadge = isSelf ? '<span class="lb-you-badge">YOU</span>' : '';
       row.innerHTML = `
         <span class="lb-rank">#${idx + 1}</span>
         <div class="lb-name">
-          <strong>${escapeHtml(entry.name)}</strong>
+          <strong>${escapeHtml(entry.name)}${youBadge}</strong>
           <small>${escapeHtml(gearName)} &bull; ${escapeHtml(hoodName)}</small>
         </div>
-        <span class="lb-meta">${entry.venuesVisited} spots &bull; ${entry.burpsLanded} burps</span>
+        <span class="lb-meta">${entry.venuesVisited} ${spotUnit} &bull; ${entry.burpsLanded} ${burpUnit}</span>
         <span class="lb-score">${entry.score.toLocaleString()}</span>
       `;
       container.appendChild(row);
@@ -571,6 +625,12 @@ export class HudController {
     node.style.width = value;
   }
 
+  private setLeft(key: string, node: HTMLElement, value: string): void {
+    if (this.hudCache.get(key) === value) return;
+    this.hudCache.set(key, value);
+    node.style.left = value;
+  }
+
   private setTransform(key: string, node: HTMLElement, value: string): void {
     if (this.hudCache.get(key) === value) return;
     this.hudCache.set(key, value);
@@ -584,6 +644,10 @@ export class HudController {
   }
 
   public updateHud(snap: HudSnapshot): void {
+    this.latestGearId = snap.gearId;
+    this.latestCombo = snap.combo;
+    this.latestPlayerName = snap.name;
+
     const hood = NEIGHBORHOOD_BY_ID[snap.neighborhood];
     this.setText(
       'hoodName',
@@ -629,13 +693,9 @@ export class HudController {
       this.setClass(`star:${idx}`, node, cls);
     }
 
-    const labels = ['CHILL', 'SQUIRMY', 'FUSSY', 'LOUD!', 'MELTDOWN!'];
-    this.setText('angryLabel', this.angryLabel, labels[Math.min(4, snap.angryStars)]);
-    this.setWidth(
-      'angryBar',
-      this.angryBarFill,
-      `${Math.min(100, (snap.angryLevel / 4) * 100).toFixed(1)}%`,
-    );
+    this.setText('angryLabel', this.angryLabel, ANGRY_LABELS[Math.min(4, snap.angryStars)]);
+    const angryRatio = Math.max(0, Math.min(1, snap.angryLevel / 4));
+    this.setTransform('angryBar', this.angryBarFill, `scaleX(${angryRatio.toFixed(3)})`);
 
     this.setClass(
       'vignette',
@@ -656,21 +716,17 @@ export class HudController {
     this.setText('combo', this.comboBadge, `×${snap.combo.toFixed(2)}`);
 
     // Wake window
-    const phaseMeta: Record<HudSnapshot['wakePhase'], { label: string; hint: string }> = {
-      fresh: { label: 'FRESH', hint: 'Hit venues & mingle' },
-      hungry: { label: 'HUNGRY', hint: 'Feed [F] + Burp [B] 2×!' },
-      witching: { label: 'WITCHING', hint: 'Care urgent! Calm baby!' },
-      nap: { label: 'NAP', hint: 'Golden bliss! Score free!' },
-    };
-    const pm = phaseMeta[snap.wakePhase];
+    const pm = PHASE_META[snap.wakePhase];
     this.setText('wakeLabel', this.wakePhaseLabel, pm.label);
     this.setClass('wakeCls', this.wakePhaseLabel, `wake-pill ${snap.wakePhase}`);
     this.setText('wakeHint', this.wakePhaseHint, pm.hint);
-    this.setWidth('wakeBar', this.wakeBarFill, `${Math.round(snap.wakeProgress * 100)}%`);
+    const wakeRatio = Math.max(0, Math.min(1, snap.wakeProgress));
+    this.setTransform('wakeBar', this.wakeBarFill, `scaleX(${wakeRatio.toFixed(3)})`);
 
     const energyInt = Math.round(snap.energy);
     this.setText('energyPct', this.energyPct, `${energyInt}%`);
-    this.setWidth('energyBar', this.energyBarFill, `${energyInt}%`);
+    const energyRatio = Math.max(0, Math.min(1, snap.energy / 100));
+    this.setTransform('energyBar', this.energyBarFill, `scaleX(${energyRatio.toFixed(3)})`);
 
     this.setText('radarGear', this.radarGearName, GEAR_BY_ID[snap.gearId].shortName);
     this.setText(
@@ -712,7 +768,9 @@ export class HudController {
     if (this.lastVenueModalRef && !this.venueModal.classList.contains('hidden')) {
       this.lastVenueHotSpotId = snap.hotSpot.venueId;
       this.lastVenueAngryStars = snap.angryStars;
-      el('venue-modal-hotspot').classList.toggle(
+      this.setToggle(
+        'vmHotspotHide',
+        this.venueModalHotspot,
         'hidden',
         !this.isVenueHotSpot(this.lastVenueModalRef.id, this.lastVenueHotSpotId),
       );
@@ -763,16 +821,28 @@ export class HudController {
     // Active mini-game overlays
     this.setToggle('feedHide', this.feedMinigame, 'hidden', snap.activeMinigame !== 'feed');
     if (snap.activeMinigame === 'feed') {
-      this.feedZone.style.left = `${snap.feedState.zoneStart * 100}%`;
-      this.feedZone.style.width = `${snap.feedState.zoneWidth * 100}%`;
-      this.feedCursor.style.left = `${snap.feedState.cursor * 100}%`;
-      this.feedProgressFill.style.width = `${snap.feedState.progress * 100}%`;
+      if (this.feedTrackW <= 0) {
+        this.feedTrackW = this.feedCursor.parentElement?.clientWidth || 320;
+      }
+      this.setWidth('feedZoneW', this.feedZone, `${(snap.feedState.zoneWidth * 100).toFixed(2)}%`);
+      const zoneX = snap.feedState.zoneStart * this.feedTrackW;
+      this.setTransform('feedZoneT', this.feedZone, `translate3d(${zoneX.toFixed(1)}px, 0, 0)`);
+      const curX = snap.feedState.cursor * this.feedTrackW;
+      this.setTransform('feedCurT', this.feedCursor, `translate3d(${curX.toFixed(1)}px, 0, 0)`);
+      const feedRatio = Math.max(0, Math.min(1, snap.feedState.progress));
+      this.setTransform('feedProg', this.feedProgressFill, `scaleX(${feedRatio.toFixed(3)})`);
+    } else {
+      this.feedTrackW = 0;
     }
 
     this.setToggle('burpHide', this.burpMinigame, 'hidden', snap.activeMinigame !== 'burp');
     if (snap.activeMinigame === 'burp') {
-      const { cursor, hits, feedback, inSweetZone, triesLeft } = snap.burpState;
-      this.burpCursor.style.left = `${cursor * 100}%`;
+      if (this.burpTrackW <= 0) {
+        this.burpTrackW = this.burpCursor.parentElement?.clientWidth || 320;
+      }
+      const { cursor, hits, attempts, feedback, inSweetZone, triesLeft } = snap.burpState;
+      const curX = cursor * this.burpTrackW;
+      this.setTransform('burpCurT', this.burpCursor, `translate3d(${curX.toFixed(1)}px, 0, 0)`);
       this.setToggle('burpCurZone', this.burpCursor, 'in-zone', inSweetZone);
       this.setToggle('burpSweetLit', this.burpSweet, 'lit', inSweetZone);
       this.setText(
@@ -793,10 +863,18 @@ export class HudController {
         showTries ? `${feedback} · Tries left: ${triesLeft}` : feedback,
       );
 
-      for (let i = 0; i < 3; i++) {
-        const pip = el(`burp-pip-${i}`);
-        this.setClass(`burpPip:${i}`, pip, i < hits ? 'burp-pip hit' : 'burp-pip');
+      for (let i = 0; i < this.burpPips.length; i++) {
+        const state = attempts?.[i];
+        const pipCls =
+          state === 'hit'
+            ? 'burp-pip hit'
+            : state === 'miss'
+              ? 'burp-pip miss'
+              : 'burp-pip';
+        this.setClass(`burpPip:${i}`, this.burpPips[i], pipCls);
       }
+    } else {
+      this.burpTrackW = 0;
     }
   }
 
@@ -805,7 +883,7 @@ export class HudController {
     item.className = `feed-item ${evt.kind}`;
     item.textContent = evt.text;
     this.mpFeed.prepend(item);
-    while (this.mpFeed.children.length > 4) {
+    while (this.mpFeed.children.length > 3) {
       this.mpFeed.lastElementChild?.remove();
     }
   }

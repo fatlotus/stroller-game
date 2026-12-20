@@ -164,10 +164,10 @@ export class MultiplayerClient {
     }
   }
 
-  public sendState(payload: PlayerStatePayload, moving: boolean): void {
+  public sendState(payload: PlayerStatePayload, moving: boolean, force = false): void {
     const now = performance.now();
     const minInterval = moving ? 85 : 500;
-    if (now - this.lastSendAt < minInterval) return;
+    if (!force && now - this.lastSendAt < minInterval) return;
     this.lastSendAt = now;
     this.startCoords = { lng: payload.lng, lat: payload.lat, heading: payload.heading };
     this.gearId = payload.gearId;

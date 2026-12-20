@@ -10,6 +10,7 @@ interface GeomAccum {
   pos: number[];
   norm: number[];
   col: number[];
+  idx: number[];
 }
 
 interface Vec3 {
@@ -28,15 +29,21 @@ interface BridgeAxis {
 }
 
 function makeAccum(): GeomAccum {
-  return { pos: [], norm: [], col: [] };
+  return { pos: [], norm: [], col: [], idx: [] };
 }
 
 function accumToGeometry(acc: GeomAccum): THREE.BufferGeometry | null {
   if (acc.pos.length === 0) return null;
   const geo = new THREE.BufferGeometry();
+  const vertCount = acc.pos.length / 3;
   geo.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(acc.norm, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
+  geo.setIndex(
+    vertCount > 65535
+      ? new THREE.Uint32BufferAttribute(acc.idx, 1)
+      : new THREE.Uint16BufferAttribute(acc.idx, 1),
+  );
   geo.computeBoundingSphere();
   return geo;
 }
@@ -66,9 +73,11 @@ function pushTri(
   nx: number, ny: number, nz: number,
   r: number, g: number, b: number,
 ): void {
+  const base = acc.pos.length / 3;
   acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
   acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
   acc.col.push(r, g, b, r, g, b, r, g, b);
+  acc.idx.push(base, base + 1, base + 2);
 }
 
 function pushQuad(
@@ -80,8 +89,11 @@ function pushQuad(
   nx: number, ny: number, nz: number,
   r: number, g: number, b: number,
 ): void {
-  pushTri(acc, ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, r, g, b);
-  pushTri(acc, ax, ay, az, cx, cy, cz, dx, dy, dz, nx, ny, nz, r, g, b);
+  const base = acc.pos.length / 3;
+  acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
+  acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  acc.col.push(r, g, b, r, g, b, r, g, b, r, g, b);
+  acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
 }
 
 /**
@@ -323,18 +335,26 @@ function pushCylinderBetween(
     const rg = cg * sideShade;
     const rb = cb * sideShade;
     // Outward CCW winding: (p00, p10, p11, p01) since f x o = +r for o = r x f
+    const base = acc.pos.length / 3;
     acc.pos.push(
-      p00x, p00y, p00z, p10x, p10y, p10z, p11x, p11y, p11z,
-      p00x, p00y, p00z, p11x, p11y, p11z, p01x, p01y, p01z,
+      p00x, p00y, p00z,
+      p10x, p10y, p10z,
+      p11x, p11y, p11z,
+      p01x, p01y, p01z,
     );
     acc.norm.push(
-      n0x, n0y, n0z, n0x, n0y, n0z, n1x, n1y, n1z,
-      n0x, n0y, n0z, n1x, n1y, n1z, n1x, n1y, n1z,
+      n0x, n0y, n0z,
+      n0x, n0y, n0z,
+      n1x, n1y, n1z,
+      n1x, n1y, n1z,
     );
     acc.col.push(
-      rr, rg, rb, rr, rg, rb, rr, rg, rb,
-      rr, rg, rb, rr, rg, rb, rr, rg, rb,
+      rr, rg, rb,
+      rr, rg, rb,
+      rr, rg, rb,
+      rr, rg, rb,
     );
+    acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
 }
 
@@ -398,15 +418,30 @@ function pushSphere(
       const rb = cb * light;
 
       // Outward CCW winding: (p00, p01, p11, p10)
+      const base = acc.pos.length / 3;
+      acc.pos.push(
+        p00x, p00y, p00z,
+        p01x, p01y, p01z,
+        p11x, p11y, p11z,
+        p10x, p10y, p10z,
+      );
+      acc.norm.push(
+        n00x, n00y, n00z,
+        n01x, n01y, n01z,
+        n11x, n11y, n11z,
+        n10x, n10y, n10z,
+      );
+      acc.col.push(
+        rr, rg, rb,
+        rr, rg, rb,
+        rr, rg, rb,
+        rr, rg, rb,
+      );
       if (iy > 0) {
-        acc.pos.push(p00x, p00y, p00z, p01x, p01y, p01z, p11x, p11y, p11z);
-        acc.norm.push(n00x, n00y, n00z, n01x, n01y, n01z, n11x, n11y, n11z);
-        acc.col.push(rr, rg, rb, rr, rg, rb, rr, rg, rb);
+        acc.idx.push(base, base + 1, base + 2);
       }
       if (iy < segH - 1) {
-        acc.pos.push(p00x, p00y, p00z, p11x, p11y, p11z, p10x, p10y, p10z);
-        acc.norm.push(n00x, n00y, n00z, n11x, n11y, n11z, n10x, n10y, n10z);
-        acc.col.push(rr, rg, rb, rr, rg, rb, rr, rg, rb);
+        acc.idx.push(base, base + 2, base + 3);
       }
     }
   }
@@ -574,11 +609,11 @@ function buildBrooklynBridge(
   lampMat: THREE.Material,
   beaconAcc: GeomAccum,
 ): THREE.Group {
-  const BK_APPROACH: [number, number] = [-73.98960, 40.70040];
-  const BK_ANCHOR: [number, number] = [-73.99210, 40.70222];
-  const BK_TOWER: [number, number] = [-73.99476, 40.70415];
-  const MN_TOWER: [number, number] = [-73.99900, 40.70720];
-  const MN_ANCHOR: [number, number] = [-74.00166, 40.70912];
+  const BK_APPROACH: [number, number] = [-73.99037, 40.70049];
+  const BK_ANCHOR: [number, number] = [-73.99230, 40.70226];
+  const BK_TOWER: [number, number] = [-73.99438, 40.70418];
+  const MN_TOWER: [number, number] = [-73.99805, 40.70755];
+  const MN_ANCHOR: [number, number] = [-74.00008, 40.70942];
 
   const axis = createBridgeAxis('brooklyn-bridge', BK_TOWER, MN_TOWER);
   const sBkApp = axis.toLocalS(BK_APPROACH[0], BK_APPROACH[1]);
@@ -913,11 +948,11 @@ function buildManhattanBridge(
   glowMat: THREE.Material,
   beaconAcc: GeomAccum,
 ): { group: THREE.Group; animate: (dt: number, time: number) => void } {
-  const BK_APPROACH: [number, number] = [-73.98880, 40.70060];
-  const BK_ANCHOR: [number, number] = [-73.98965, 40.70362];
-  const BK_TOWER: [number, number] = [-73.99021, 40.70556];
-  const MN_TOWER: [number, number] = [-73.99137, 40.70953];
-  const MN_ANCHOR: [number, number] = [-73.99193, 40.71147];
+  const BK_APPROACH: [number, number] = [-73.98686, 40.70037];
+  const BK_ANCHOR: [number, number] = [-73.98810, 40.70270];
+  const BK_TOWER: [number, number] = [-73.98910, 40.70458];
+  const MN_TOWER: [number, number] = [-73.99109, 40.70831];
+  const MN_ANCHOR: [number, number] = [-73.99209, 40.71019];
 
   const axis = createBridgeAxis('manhattan-bridge', BK_TOWER, MN_TOWER);
   const sBkApp = axis.toLocalS(BK_APPROACH[0], BK_APPROACH[1]);
@@ -1189,12 +1224,12 @@ function buildWilliamsburgBridge(
   glowMat: THREE.Material,
   beaconAcc: GeomAccum,
 ): { group: THREE.Group; animate: (dt: number, time: number) => void } {
-  const BK_APPROACH: [number, number] = [-73.96120, 40.70990];
-  const BK_ANCHOR: [number, number] = [-73.96685, 40.71176];
-  const BK_TOWER: [number, number] = [-73.96900, 40.71247];
-  const MN_TOWER: [number, number] = [-73.97450, 40.71429];
-  const MN_ANCHOR: [number, number] = [-73.97665, 40.71500];
-  const MN_APPROACH: [number, number] = [-73.98100, 40.71645];
+  const BK_APPROACH: [number, number] = [-73.96120, 40.71045];
+  const BK_ANCHOR: [number, number] = [-73.96685, 40.71204];
+  const BK_TOWER: [number, number] = [-73.96905, 40.71265];
+  const MN_TOWER: [number, number] = [-73.97455, 40.71415];
+  const MN_ANCHOR: [number, number] = [-73.97675, 40.71476];
+  const MN_APPROACH: [number, number] = [-73.98100, 40.71595];
 
   const axis = createBridgeAxis('williamsburg-bridge', BK_TOWER, MN_TOWER);
   const sBkApp = axis.toLocalS(BK_APPROACH[0], BK_APPROACH[1]);

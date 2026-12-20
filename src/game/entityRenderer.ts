@@ -108,6 +108,7 @@ export class EntityRenderer {
     local: LocalRenderState,
     remotes: RemotePlayer[],
     buildingStore: BuildingStore,
+    fastProject?: (lng: number, lat: number, yOffset?: number) => { x: number; y: number } | null,
   ): void {
     this.time += dt;
     const w = window.innerWidth;
@@ -130,6 +131,21 @@ export class EntityRenderer {
     const pitchDeg = mapEngine.map.getPitch();
     const zoom = mapEngine.map.getZoom();
 
+    // Probe whether the 3D layer's fast projection matrix is initialized yet.
+    // Once active, null results from fastProject mean behind-camera and are skipped
+    // without falling back to expensive mapEngine.project().
+    const fastProjectReady = Boolean(
+      fastProject &&
+        (fastProject(local.lng, local.lat, 1.0) !== null ||
+          fastProject(camCenter.lng, camCenter.lat, 0) !== null),
+    );
+    const project = (lng: number, lat: number, yOffset = 0): { x: number; y: number } | null => {
+      if (fastProjectReady && fastProject) {
+        return fastProject(lng, lat, yOffset);
+      }
+      return fastProject?.(lng, lat, yOffset) ?? mapEngine.project(lng, lat);
+    };
+
     let remoteKey = '';
     for (let i = 0; i < remotes.length; i++) {
       const rp = remotes[i];
@@ -141,7 +157,7 @@ export class EntityRenderer {
     const isAnimatedOverlay = this.trail.length > 0 || local.wakePhase === 'nap';
     const overlayKey = isAnimatedOverlay
       ? ''
-      : `${w}x${h}|${Math.round(local.lng * 1e5)},${Math.round(local.lat * 1e5)}|${Math.round(camCenter.lng * 1e6)},${Math.round(camCenter.lat * 1e6)}|${bearingDeg.toFixed(2)},${pitchDeg.toFixed(2)},${zoom.toFixed(3)}|${local.nearestVenueId ?? ''}|${hsKey}|${remoteKey}`;
+      : `${w}x${h}|${Math.round(local.lng * 1e5)},${Math.round(local.lat * 1e5)}|${Math.round(camCenter.lng * 1e6)},${Math.round(camCenter.lat * 1e6)}|${bearingDeg.toFixed(2)},${pitchDeg.toFixed(2)},${zoom.toFixed(3)}|${mapEngine.cameraMode}|${fastProject ? 1 : 0}:${fastProjectReady ? 1 : 0}|${mapEngine.isFlying() ? 1 : 0}|${local.nearestVenueId ?? ''}|${hsKey}|${remoteKey}`;
 
     if (isAnimatedOverlay || overlayKey !== this.lastOverlayKey) {
       this.lastOverlayKey = overlayKey;
@@ -150,7 +166,8 @@ export class EntityRenderer {
       if (this.trail.length > 1) {
         ctx.save();
         for (const tp of this.trail) {
-          const pt = mapEngine.project(tp.lng, tp.lat);
+          const pt = project(tp.lng, tp.lat, 0.15);
+          if (!pt) continue;
           const alpha = Math.max(0, tp.life / 0.35) * 0.35;
           ctx.fillStyle = `rgba(229, 169, 60, ${alpha.toFixed(3)})`;
           ctx.beginPath();
@@ -160,45 +177,227 @@ export class EntityRenderer {
         ctx.restore();
       }
 
+      type LabelCandidate =
+        | {
+            kind: 'venue';
+            priority: number;
+            dist: number;
+            x: number;
+            y: number;
+            pillW: number;
+            pillH: number;
+            extraBottom: number;
+            venue: Venue;
+            isHotSpot: boolean;
+            isNearest: boolean;
+            labelText: string;
+          }
+        | {
+            kind: 'player';
+            priority: number;
+            dist: number;
+            x: number;
+            y: number;
+            pillW: number;
+            pillH: number;
+            extraBottom: number;
+            nameText: string;
+            statusText: string;
+          };
+
+      const candidates: LabelCandidate[] = [];
+
       // Distance-culled floating venue tags (keeps third-person skyline clean!)
       for (const venue of VENUES) {
         const dist = distanceMeters(local.lng, local.lat, venue.lng, venue.lat);
+        const isActiveHotSpot = venue.id === local.hotSpotVenueId;
         const isHotSpot = hotSpotIds.has(venue.id);
         const isNearest = venue.id === local.nearestVenueId;
-        if (!isHotSpot && !isNearest && dist > 155) continue;
 
-        const pt = mapEngine.project(venue.lng, venue.lat);
+        if (isActiveHotSpot) {
+          if (!isNearest && dist > 1200) continue;
+        } else if (!isNearest && dist > 155) {
+          continue;
+        }
+
+        const pt = project(venue.lng, venue.lat, 3.0);
+        if (!pt) continue;
         if (pt.x < -80 || pt.x > w + 80 || pt.y < 10 || pt.y > h - 60) continue;
-        if (pt.x > w - 260 && pt.y < 250 && !isHotSpot && !isNearest) continue;
+        if (this.isPointInHudExclusion(pt.x, pt.y, w, h)) continue;
 
-        this.drawVenueLabel(ctx, venue, pt.x, pt.y - 34, isHotSpot, isNearest, Math.round(dist));
+        const distM = Math.round(dist);
+        const labelText = isHotSpot
+          ? `2X ${venue.name} · ${distM}m`
+          : isNearest
+            ? `${venue.name}`
+            : `${venue.name} · ${distM}m`;
+        ctx.font =
+          isHotSpot || isNearest
+            ? '700 11px "Inter", sans-serif'
+            : '600 10px "Inter", sans-serif';
+        const pillW = ctx.measureText(labelText).width + 16;
+        const pillH = 20;
+        const baseY = fastProjectReady ? pt.y - 18 : pt.y - 34;
+
+        candidates.push({
+          kind: 'venue',
+          priority: isNearest ? 0 : isActiveHotSpot ? 1 : isHotSpot ? 2 : 3,
+          dist,
+          x: pt.x,
+          y: baseY,
+          pillW,
+          pillH,
+          extraBottom: 0,
+          venue,
+          isHotSpot,
+          isNearest,
+          labelText,
+        });
       }
 
       // Remote multiplayer parent floating badges
       for (const rp of remotes) {
         const dist = distanceMeters(local.lng, local.lat, rp.lng, rp.lat);
         if (dist > 320) continue;
-        const pt = mapEngine.project(rp.lng, rp.lat);
+        const pt = project(rp.lng, rp.lat, 2.6);
+        if (!pt) continue;
         if (pt.x < -80 || pt.x > w + 80 || pt.y < -40 || pt.y > h + 40) continue;
-        this.drawPlayerBadge(ctx, pt.x, pt.y - 54, rp.name, rp.angryStars, rp.statusText);
+        if (this.isPointInHudExclusion(pt.x, pt.y, w, h)) continue;
+
+        const starSuffix = rp.angryStars > 0 ? ` ${'★'.repeat(rp.angryStars)}` : '';
+        const nameText = `${rp.name}${starSuffix}`;
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        const pillW = ctx.measureText(nameText).width + 12;
+        const pillH = 18;
+        const baseY = fastProjectReady ? pt.y - 16 : pt.y - 68;
+
+        candidates.push({
+          kind: 'player',
+          priority: 1,
+          dist,
+          x: pt.x,
+          y: baseY,
+          pillW,
+          pillH,
+          extraBottom: rp.statusText ? 12 : 0,
+          nameText,
+          statusText: rp.statusText,
+        });
+      }
+
+      // Sort by importance then proximity so closer / higher-priority labels keep their anchors
+      candidates.sort((a, b) => a.priority - b.priority || a.dist - b.dist);
+
+      const placed: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+      for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i];
+        const halfW = c.pillW * 0.5 + 4;
+        const topPad = c.pillH * 0.5 + 3;
+        const botPad = c.pillH * 0.5 + c.extraBottom + 3;
+        let y = c.y;
+        let blocked = false;
+
+        // Vertical screen-space de-overlapping so nearby pills never stack directly
+        for (let iter = 0; iter < 6; iter++) {
+          const left = c.x - halfW;
+          const right = c.x + halfW;
+          const top = y - topPad;
+          const bottom = y + botPad;
+          let collidedTop: number | null = null;
+          for (let j = 0; j < placed.length; j++) {
+            const p = placed[j];
+            if (right > p.left && left < p.right && bottom > p.top && top < p.bottom) {
+              collidedTop = collidedTop === null ? p.top : Math.min(collidedTop, p.top);
+            }
+          }
+          if (collidedTop === null) break;
+          y = collidedTop - botPad - 2;
+          if (iter === 5) blocked = true;
+        }
+        if (blocked) continue;
+
+        const left = c.x - halfW;
+        const right = c.x + halfW;
+        const top = y - topPad;
+        const bottom = y + botPad;
+
+        if (top < 8 || bottom > h - 12 || right < 4 || left > w - 4) continue;
+        if (this.isRectInHudExclusion(left, top, right, bottom, w, h)) continue;
+
+        // Final collision check in case the last nudge hit another pill
+        let overlaps = false;
+        for (let j = 0; j < placed.length; j++) {
+          const p = placed[j];
+          if (right > p.left && left < p.right && bottom > p.top && top < p.bottom) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (overlaps) continue;
+
+        placed.push({ left, right, top, bottom });
+        if (c.kind === 'venue') {
+          this.drawVenueLabel(
+            ctx,
+            c.venue,
+            c.x,
+            y,
+            c.isHotSpot,
+            c.isNearest,
+            c.labelText,
+            c.pillW,
+            c.pillH,
+          );
+        } else {
+          this.drawPlayerBadge(ctx, c.x, y, c.nameText, c.pillW, c.pillH, c.statusText);
+        }
       }
 
       // Local golden nap indicator
       if (local.wakePhase === 'nap') {
-        const selfPt = mapEngine.project(local.lng, local.lat);
-        ctx.save();
-        ctx.font = '700 13px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#f3c969';
-        const bob = Math.sin(this.time * 3) * 4;
-        ctx.fillText('zZz', selfPt.x + 24, selfPt.y - 52 + bob);
-        ctx.restore();
+        const selfPt = project(local.lng, local.lat, 2.2);
+        if (selfPt) {
+          ctx.save();
+          ctx.font = '700 13px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#f3c969';
+          const bob = Math.sin(this.time * 3) * 4;
+          const napY = fastProjectReady ? selfPt.y - 14 + bob : selfPt.y - 52 + bob;
+          ctx.fillText('zZz', selfPt.x + 24, napY);
+          ctx.restore();
+        }
       }
     }
 
     // GTA Radar Minimap with REAL NYC building footprints!
     const bearingRad = (bearingDeg * Math.PI) / 180;
     this.renderRadar(local, remotes, bearingRad, buildingStore, hotSpotIds);
+  }
+
+  private isPointInHudExclusion(x: number, y: number, w: number, h: number): boolean {
+    // Top-left HUD, top-right HUD, bottom-left radar
+    return (
+      (x < 300 && y < 145) ||
+      (x > w - 290 && y < 275) ||
+      (x < 260 && y > h - 250)
+    );
+  }
+
+  private isRectInHudExclusion(
+    left: number,
+    top: number,
+    right: number,
+    bottom: number,
+    w: number,
+    h: number,
+  ): boolean {
+    // Top-left HUD: [0, 300] x [0, 145]
+    if (left < 300 && top < 145) return true;
+    // Top-right HUD: [w - 290, w] x [0, 275]
+    if (right > w - 290 && top < 275) return true;
+    // Bottom-left radar: [0, 260] x [h - 250, h]
+    if (left < 260 && bottom > h - 250) return true;
+    return false;
   }
 
   private getHotSpotSet(local: LocalRenderState): ReadonlySet<string> {
@@ -225,22 +424,16 @@ export class EntityRenderer {
     y: number,
     isHotSpot: boolean,
     isNearest: boolean,
-    distM: number,
+    labelText: string,
+    pillW: number,
+    pillH: number,
   ): void {
     const meta = VENUE_CATEGORY_META[venue.category];
     ctx.save();
-    const labelText = isHotSpot
-      ? `2X ${venue.name} · ${distM}m`
-      : isNearest
-        ? `${venue.name}`
-        : `${venue.name} · ${distM}m`;
-
-    ctx.font = isHotSpot || isNearest
-      ? '700 11px "Inter", sans-serif'
-      : '600 10px "Inter", sans-serif';
-    const textW = ctx.measureText(labelText).width;
-    const pillW = textW + 16;
-    const pillH = 20;
+    ctx.font =
+      isHotSpot || isNearest
+        ? '700 11px "Inter", sans-serif'
+        : '600 10px "Inter", sans-serif';
 
     ctx.fillStyle = isHotSpot ? 'rgba(229, 169, 60, 0.94)' : 'rgba(14, 12, 11, 0.84)';
     ctx.strokeStyle = isHotSpot ? '#17130f' : meta.color;
@@ -260,20 +453,18 @@ export class EntityRenderer {
     ctx: CanvasRenderingContext2D,
     x: number,
     y: number,
-    name: string,
-    angryStars: number,
+    text: string,
+    pillW: number,
+    pillH: number,
     statusText: string,
   ): void {
     ctx.save();
     ctx.font = '700 10px "JetBrains Mono", monospace';
-    const starSuffix = angryStars > 0 ? ` ${'★'.repeat(angryStars)}` : '';
-    const text = `${name}${starSuffix}`;
-    const w = ctx.measureText(text).width + 12;
 
     ctx.fillStyle = 'rgba(14, 12, 11, 0.88)';
     ctx.strokeStyle = '#68b5e8';
     ctx.lineWidth = 1.3;
-    this.roundRect(ctx, x - w / 2, y - 9, w, 18, 3);
+    this.roundRect(ctx, x - pillW / 2, y - pillH / 2, pillW, pillH, 3);
     ctx.fill();
     ctx.stroke();
 

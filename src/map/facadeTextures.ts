@@ -42,13 +42,14 @@ const CUTAWAY_FRAG_BODY = `
 if (uCutawayOn > 0.5) {
   vec3 ab = uPlayerPos - uCamPos;
   float abLenSq = max(dot(ab, ab), 0.001);
-  float t = clamp(dot(vCutWorldPos - uCamPos, ab) / abLenSq, 0.0, 1.0);
+  float tRaw = dot(vCutWorldPos - uCamPos, ab) / abLenSq;
+  float t = clamp(tRaw, 0.0, 1.0);
   vec3 closest = uCamPos + ab * t;
   float perpDist = distance(vCutWorldPos.xz, closest.xz);
-  if (t > 0.05 && t < 0.94 && vCutWorldPos.y > 0.25 && vCutWorldPos.y < uCamPos.y + 30.0 && perpDist < 4.4) {
-    float fade = smoothstep(4.4, 1.6, perpDist) * smoothstep(0.05, 0.16, t) * smoothstep(0.94, 0.80, t);
-    float keepThreshold = max(0.08, 1.0 - fade * 0.95);
-    if (gtsBayer4x4(gl_FragCoord.xy) >= keepThreshold) {
+  if (tRaw >= 0.0 && t < 0.94 && vCutWorldPos.y > 0.25 && vCutWorldPos.y < uCamPos.y + 30.0 && perpDist < 6.8) {
+    float fade = smoothstep(6.8, 2.4, perpDist) * smoothstep(0.94, 0.80, t);
+    float keepThreshold = clamp(1.0 - fade * 1.05, 0.0, 1.0);
+    if (keepThreshold <= 0.001 || gtsBayer4x4(gl_FragCoord.xy) >= keepThreshold) {
       discard;
     }
   }
@@ -59,7 +60,7 @@ export function attachCutawayShader(
   mat: THREE.MeshLambertMaterial,
   uniforms: CutawayUniforms = cutawayUniforms,
 ): THREE.MeshLambertMaterial {
-  mat.customProgramCacheKey = () => 'brooklyn-cutaway-v1';
+  mat.customProgramCacheKey = () => 'brooklyn-cutaway-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPlayerPos = uniforms.uPlayerPos;
     shader.uniforms.uCamPos = uniforms.uCamPos;
@@ -93,12 +94,13 @@ export const FACADE_LAYER_INDEX = {
   roof: 10,
   slateRoof: 11,
   solid: 12,
+  foundation: 13,
 } as const;
 
 export type FacadeLayerIndex = (typeof FACADE_LAYER_INDEX)[keyof typeof FACADE_LAYER_INDEX];
 
 const ATLAS_SIZE = 512;
-const ATLAS_LAYERS = 13;
+const ATLAS_LAYERS = 14;
 
 function seededRand(seed: number): () => number {
   let s = seed % 2147483647;
@@ -113,7 +115,7 @@ function tileCanvasTo512(src: HTMLCanvasElement): HTMLCanvasElement {
   const out = document.createElement('canvas');
   out.width = ATLAS_SIZE;
   out.height = ATLAS_SIZE;
-  const ctx = out.getContext('2d')!;
+  const ctx = out.getContext('2d', { willReadFrequently: true })!;
   const half = ATLAS_SIZE / 2;
   ctx.drawImage(src, 0, 0, half, half);
   ctx.drawImage(src, half, 0, half, half);
@@ -356,7 +358,7 @@ function makeBrownstoneTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(101);
 
   ctx.fillStyle = '#7e5540';
@@ -430,7 +432,7 @@ function makeLimestoneTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(155);
 
   ctx.fillStyle = '#ddd4c1';
@@ -498,7 +500,7 @@ function makeFederalBrickTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(202);
 
   ctx.fillStyle = '#bdb19f';
@@ -556,7 +558,7 @@ function makeClapboardTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(277);
 
   ctx.fillStyle = '#ece8df';
@@ -626,7 +628,7 @@ function makePrewarAptTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(311);
 
   ctx.fillStyle = '#9c8f78';
@@ -731,7 +733,7 @@ function makeIndustrialTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(303);
 
   ctx.fillStyle = '#75685d';
@@ -788,7 +790,7 @@ function makeCivicTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(389);
 
   ctx.fillStyle = '#cdc5b6';
@@ -856,7 +858,7 @@ function makeModernTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(404);
 
   ctx.fillStyle = '#3b4046';
@@ -934,7 +936,7 @@ function makeStorefrontTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(512);
 
   // Dark painted wood/iron base surround
@@ -1057,7 +1059,7 @@ function makeStoopBaseTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(616);
 
   // Dark rusticated brownstone basement courses
@@ -1167,7 +1169,7 @@ function makeSlateRoofTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(707);
 
   ctx.fillStyle = '#2d3138';
@@ -1201,7 +1203,7 @@ function makeRoofTexture(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const rand = seededRand(505);
 
   ctx.fillStyle = '#47433e';
@@ -1225,6 +1227,47 @@ function makeRoofTexture(): HTMLCanvasElement {
   return canvas;
 }
 
+// Specialized 4: Plain rusticated stone masonry for hillside foundation skirts (no doors, windows, or railings)
+function makeFoundationTexture(): HTMLCanvasElement {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  const rand = seededRand(818);
+
+  // Mortar bed
+  ctx.fillStyle = '#4e4842';
+  ctx.fillRect(0, 0, size, size);
+
+  const rows = 8;
+  const rh = size / rows;
+  for (let r = 0; r < rows; r++) {
+    const y = r * rh;
+    const cols = 4;
+    const cw = size / cols;
+    const off = r % 2 === 0 ? 0 : cw * 0.5;
+    for (let c = -1; c <= cols; c++) {
+      const tone = Math.floor((rand() - 0.5) * 18);
+      ctx.fillStyle = `rgb(${112 + tone}, ${105 + tone}, ${98 + tone})`;
+      ctx.fillRect(c * cw + off + 2, y + 2, cw - 4, rh - 4);
+      // Subtle top chisel highlight & bottom shadow
+      ctx.fillStyle = 'rgba(255,250,242,0.08)';
+      ctx.fillRect(c * cw + off + 2, y + 2, cw - 4, 3);
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(c * cw + off + 2, y + rh - 5, cw - 4, 3);
+    }
+  }
+
+  // Subtle vertical weathering streaks
+  for (let i = 0; i < 24; i++) {
+    ctx.fillStyle = `rgba(26,22,18,${0.04 + rand() * 0.05})`;
+    ctx.fillRect(rand() * size, 0, 4 + rand() * 12, size);
+  }
+
+  return canvas;
+}
+
 export interface FacadeMaterialSet {
   atlasSolid: THREE.MeshLambertMaterial;
   atlasCutaway: THREE.MeshLambertMaterial;
@@ -1239,7 +1282,7 @@ function attachFacadeAtlasShader(
   uniforms: CutawayUniforms,
 ): THREE.MeshLambertMaterial {
   mat.customProgramCacheKey = () =>
-    withCutaway ? 'brooklyn-atlas-cutaway-v1' : 'brooklyn-atlas-solid-v1';
+    withCutaway ? 'brooklyn-atlas-cutaway-v2' : 'brooklyn-atlas-solid-v1';
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFacadeArray = { value: facadeArrayTex };
@@ -1290,19 +1333,20 @@ function attachFacadeAtlasShader(
 }
 
 export function createFacadeMaterials(): FacadeMaterialSet {
-  const layerCanvases: HTMLCanvasElement[] = [
-    makeBrownstoneTexture(),
-    makeLimestoneTexture(),
-    makeFederalBrickTexture(),
-    makeClapboardTexture(),
-    makePrewarAptTexture(),
-    makeIndustrialTexture(),
-    makeCivicTexture(),
-    makeModernTexture(),
-    makeStorefrontTexture(),
-    makeStoopBaseTexture(),
-    tileCanvasTo512(makeRoofTexture()),
-    tileCanvasTo512(makeSlateRoofTexture()),
+  const layerCanvases: Array<{ layerIdx: number; canvas: HTMLCanvasElement }> = [
+    { layerIdx: FACADE_LAYER_INDEX.brownstone, canvas: makeBrownstoneTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.limestone, canvas: makeLimestoneTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.federal_brick, canvas: makeFederalBrickTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.clapboard, canvas: makeClapboardTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.prewar_apt, canvas: makePrewarAptTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.industrial, canvas: makeIndustrialTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.civic, canvas: makeCivicTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.modern, canvas: makeModernTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.storefront, canvas: makeStorefrontTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.stoopBase, canvas: makeStoopBaseTexture() },
+    { layerIdx: FACADE_LAYER_INDEX.roof, canvas: tileCanvasTo512(makeRoofTexture()) },
+    { layerIdx: FACADE_LAYER_INDEX.slateRoof, canvas: tileCanvasTo512(makeSlateRoofTexture()) },
+    { layerIdx: FACADE_LAYER_INDEX.foundation, canvas: tileCanvasTo512(makeFoundationTexture()) },
   ];
 
   const rowBytes = ATLAS_SIZE * 4;
@@ -1310,8 +1354,9 @@ export function createFacadeMaterials(): FacadeMaterialSet {
   const data = new Uint8Array(sliceBytes * ATLAS_LAYERS);
 
   // Flip each 512x512 canvas vertically on copy because DataArrayTexture has flipY = false
-  for (let layerIdx = 0; layerIdx < layerCanvases.length; layerIdx++) {
-    const ctx = layerCanvases[layerIdx].getContext('2d')!;
+  for (let i = 0; i < layerCanvases.length; i++) {
+    const { layerIdx, canvas } = layerCanvases[i];
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     const src = ctx.getImageData(0, 0, ATLAS_SIZE, ATLAS_SIZE).data;
     const layerOffset = layerIdx * sliceBytes;
     for (let srcY = 0; srcY < ATLAS_SIZE; srcY++) {
@@ -1323,7 +1368,8 @@ export function createFacadeMaterials(): FacadeMaterialSet {
   }
 
   // Layer 12 (solid): pure white RGBA (255,255,255,255) for vertex-colored trims & rooftop props
-  data.fill(255, FACADE_LAYER_INDEX.solid * sliceBytes);
+  const solidStart = FACADE_LAYER_INDEX.solid * sliceBytes;
+  data.fill(255, solidStart, solidStart + sliceBytes);
 
   const facadeArrayTex = new THREE.DataArrayTexture(data, ATLAS_SIZE, ATLAS_SIZE, ATLAS_LAYERS);
   facadeArrayTex.colorSpace = THREE.SRGBColorSpace;
@@ -1348,7 +1394,7 @@ export function createFacadeMaterials(): FacadeMaterialSet {
   const atlasCutaway = attachFacadeAtlasShader(
     new THREE.MeshLambertMaterial({
       vertexColors: true,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     }),
     facadeArrayTex,
     true,

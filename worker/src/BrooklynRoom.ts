@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { VENUES, VENUE_BY_ID } from '../../shared/brooklynData';
+import { VENUES, VENUE_BY_ID, distanceMeters } from '../../shared/brooklynData';
 import type {
   ClientMessage,
   FeedEvent,
@@ -31,6 +31,7 @@ const MAX_FEED_ITEMS = 12;
 const MAX_LEADERBOARD = 20;
 const PLAYDATE_BONUS = 150;
 const PLAYDATE_COOLDOWN_MS = 30_000;
+const PLAYDATE_RADIUS_METERS = 70;
 
 const DEFAULT_SEED_LEADERBOARD: LeaderboardEntry[] = [
   {
@@ -187,13 +188,21 @@ export class BrooklynRoom extends DurableObject<Env> {
     this.pushFeed(evt);
 
     if (broadcast) {
-      this.broadcast({
-        type: 'hotspot',
-        hotspot: this.hotspots['brooklyn-heights'],
-        hotspots: this.hotspots,
-        venueName:
-          VENUE_BY_ID[this.hotspots['brooklyn-heights'].venueId]?.name ?? 'Brooklyn Hot Spot',
-      });
+      for (const ws of this.ctx.getWebSockets()) {
+        const att = this.readAttachment(ws);
+        const nid: NeighborhoodId =
+          att?.neighborhood && this.hotspots[att.neighborhood]
+            ? att.neighborhood
+            : 'brooklyn-heights';
+        const localHotspot = this.hotspots[nid];
+        this.send(ws, {
+          type: 'hotspot',
+          hotspot: localHotspot,
+          hotspots: this.hotspots,
+          neighborhood: nid,
+          venueName: VENUE_BY_ID[localHotspot.venueId]?.name ?? 'Brooklyn Hot Spot',
+        });
+      }
       this.broadcast({ type: 'event', event: evt });
       await this.scheduleAlarm();
     }
@@ -339,7 +348,7 @@ export class BrooklynRoom extends DurableObject<Env> {
         type: 'welcome',
         playerId,
         players: Array.from(this.players.values()),
-        hotspot: this.hotspots['brooklyn-heights'],
+        hotspot: this.hotspots[nbParam] ?? this.hotspots['brooklyn-heights'],
         hotspots: this.hotspots,
         leaderboard: this.leaderboard,
         feed: this.feed,
@@ -453,13 +462,14 @@ export class BrooklynRoom extends DurableObject<Env> {
         });
       }
 
-      // Check Playdate Bonus if sharing a venue with another online parent
-      if (msg.inVenueId && existing?.inVenueId !== msg.inVenueId) {
+      // Check Playdate Bonus if sharing a venue (or within 70m) with another online parent
+      const venueChanged = existing?.inVenueId !== msg.inVenueId;
+      if (msg.inVenueId && venueChanged) {
         this.checkPlaydateBonus(player, msg.inVenueId);
       }
 
       const now = Date.now();
-      if (now - this.lastBroadcastAt >= 75) {
+      if (venueChanged || now - this.lastBroadcastAt >= 75) {
         this.lastBroadcastAt = now;
         this.pruneStalePlayers();
         this.broadcast({
@@ -501,7 +511,11 @@ export class BrooklynRoom extends DurableObject<Env> {
 
     for (const other of this.players.values()) {
       if (other.id === actor.id) continue;
-      if (other.inVenueId !== venueId) continue;
+      if (now - other.lastSeen > PLAYER_STALE_MS) continue;
+      const atOrNearVenue =
+        other.inVenueId === venueId ||
+        distanceMeters(other.lng, other.lat, venue.lng, venue.lat) < PLAYDATE_RADIUS_METERS;
+      if (!atOrNearVenue) continue;
 
       const pairKey = [actor.id, other.id].sort().join(':') + `:${venueId}`;
       const last = this.playdateCooldowns.get(pairKey) ?? 0;

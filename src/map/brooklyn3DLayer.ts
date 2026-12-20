@@ -25,6 +25,7 @@ import {
 } from './brooklynBridges';
 import {
   BESPOKE_WATERFRONT_BINS,
+  WATERFRONT_PIER_ZONES,
   createBrooklynWaterfront,
   type BrooklynWaterfrontHandle,
 } from './brooklynWaterfront';
@@ -55,6 +56,90 @@ const AWNING_PALETTE: Array<[number, number, number]> = [
   [0.16, 0.17, 0.19], // charcoal
   [0.64, 0.26, 0.18], // bistro rust
 ];
+
+// Piecewise-linear East River eastern shoreline [lat, minLandLng] for rejecting water-spawning park trees
+const BBP_SHORELINE: ReadonlyArray<readonly [number, number]> = [
+  [40.6915, -74.0012],
+  [40.6935, -74.0002],
+  [40.6955, -73.9992],
+  [40.6970, -73.9981],
+  [40.6985, -73.9973],
+  [40.7000, -73.9966],
+  [40.7015, -73.9958],
+  [40.7030, -73.9950],
+  [40.7044, -73.9942],
+];
+
+const WILLIAMSBURG_SHORELINE: ReadonlyArray<readonly [number, number]> = [
+  [40.7130, -73.9675],
+  [40.7155, -73.9673],
+  [40.7170, -73.9662],
+  [40.7180, -73.9646],
+  [40.7190, -73.9628],
+  [40.7205, -73.9625],
+  [40.7225, -73.9618],
+];
+
+function pointInLngLatPoly(
+  lng: number,
+  lat: number,
+  poly: ReadonlyArray<readonly [number, number]>,
+): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const intersect =
+      yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function interpolateShorelineLng(
+  lat: number,
+  pts: ReadonlyArray<readonly [number, number]>,
+): number {
+  if (lat <= pts[0][0]) return pts[0][1];
+  const last = pts[pts.length - 1];
+  if (lat >= last[0]) return last[1];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [lat0, lng0] = pts[i];
+    const [lat1, lng1] = pts[i + 1];
+    if (lat >= lat0 && lat <= lat1) {
+      const t = (lat - lat0) / Math.max(1e-9, lat1 - lat0);
+      return lng0 + (lng1 - lng0) * t;
+    }
+  }
+  return last[1];
+}
+
+function isOnAllowedWaterfrontPier(lng: number, lat: number): boolean {
+  for (let i = 0; i < WATERFRONT_PIER_ZONES.length; i++) {
+    const zone = WATERFRONT_PIER_ZONES[i];
+    if (zone.id === 'pier-2' || zone.id === 'pier-5') continue;
+    if (pointInLngLatPoly(lng, lat, zone.polygon)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInEastRiverWater(lng: number, lat: number): boolean {
+  if (isOnAllowedWaterfrontPier(lng, lat)) return false;
+  if (lat >= 40.691 && lat <= 40.7044) {
+    return lng < interpolateShorelineLng(lat, BBP_SHORELINE);
+  }
+  if (lat > 40.7044 && lat <= 40.706 && lng < -73.986) {
+    return true;
+  }
+  if (lat >= 40.712 && lat <= 40.725) {
+    return lng < interpolateShorelineLng(lat, WILLIAMSBURG_SHORELINE);
+  }
+  return false;
+}
 
 interface NpcSyncItem {
   id: number;
@@ -130,6 +215,30 @@ interface BuildingChunk {
   mesh: THREE.Mesh | null;
   cutawayActive: boolean;
 }
+
+interface PendingBuildingChunk {
+  key: string;
+  tileKey: string;
+  buildings: StoredBuilding[];
+  collectFallbackTrees: boolean;
+  centerX: number;
+  centerZ: number;
+}
+
+interface PendingTreeChunk {
+  key: string;
+  trees: TreeEntry[];
+  centerX: number;
+  centerZ: number;
+}
+
+type RegroundableWaterfrontHandle = BrooklynWaterfrontHandle & {
+  reground?: (getTerrainY: (lng: number, lat: number) => number) => void;
+};
+
+type CorridorAwareBqeHandle = BqePromenadeHandle & {
+  corridorBounds?: Array<{ object: THREE.Object3D; bounds: THREE.Box3 }>;
+};
 
 function boxDistSqXZ(px: number, pz: number, box: THREE.Box3): number {
   let dx = 0;
@@ -603,6 +712,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private tileTreeChunks = new Map<string, TreeChunk[]>();
   private tileTreeChunkCount = 0;
   private leafInstMat = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+  private leafCanopyUniforms = {
+    uCanopyCamPos: { value: new THREE.Vector3(0, 45, 55) },
+    uCanopyFadeOn: { value: 0.0 },
+  };
   private leafPalette = [
     new THREE.Color('#4f7342'),
     new THREE.Color('#64854a'),
@@ -616,11 +729,28 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private waterfrontBounds: Array<{ obj: THREE.Object3D; bounds: THREE.Box3 }> = [];
   private bqe: BqePromenadeHandle | null = null;
   private bqeBounds: THREE.Box3 | null = null;
+  private bqeCorridorBounds: Array<{ object: THREE.Object3D; bounds: THREE.Box3 }> | null = null;
   private time = 0;
 
-  // Preallocated scratch objects for zero-alloc frustum culling in render()
+  // Preallocated scratch objects for zero-alloc frustum culling and screen projection
   private tmpMvp = new THREE.Matrix4();
   private tmpProj = new THREE.Matrix4();
+  private lastMvp = new THREE.Matrix4();
+  private lastCssW = 0;
+  private lastCssH = 0;
+  private modalPaused = false;
+  private handleMapResize = (): void => {
+    if (!this.map) return;
+    const canvas = this.map.getCanvas();
+    this.lastCssW = canvas.clientWidth;
+    this.lastCssH = canvas.clientHeight;
+  };
+
+  public setModalPaused(paused: boolean): void {
+    this.modalPaused = paused;
+    if (!paused) this.map?.triggerRepaint();
+  }
+  private tmpProjVec = new THREE.Vector4();
   private tmpFrustum = new THREE.Frustum();
   private tmpSphere = new THREE.Sphere();
 
@@ -629,6 +759,9 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private lastCutawayOn = false;
   private hotSpotVenueSet = new Set<string>();
   private npcFrameCounter = 0;
+  private parkTreeCheckCounter = 0;
+  private pendingTileChunks: PendingBuildingChunk[] = [];
+  private pendingCensusTreeChunks: PendingTreeChunk[] = [];
   private pendingTreeRegrounds: TreeChunk[] = [];
   private pendingBuildingRegroundChecks: BuildingChunk[] = [];
   private pendingChunkRebuilds: BuildingChunk[] = [];
@@ -655,6 +788,52 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       .scale(new THREE.Vector3(ORIGIN_METER_SCALE, -ORIGIN_METER_SCALE, ORIGIN_METER_SCALE))
       .multiply(rotX);
 
+    // Camera-proximity Bayer dither fade on curbside tree canopies so they never blind the camera
+    const canopyUniforms = this.leafCanopyUniforms;
+    this.leafInstMat.customProgramCacheKey = () => 'brooklyn-tree-canopy-fade-v1';
+    this.leafInstMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uCanopyCamPos = canopyUniforms.uCanopyCamPos;
+      shader.uniforms.uCanopyFadeOn = canopyUniforms.uCanopyFadeOn;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vCanopyWorldPos;')
+        .replace(
+          '#include <project_vertex>',
+          `#include <project_vertex>
+vec4 canopyWp = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+  canopyWp = instanceMatrix * canopyWp;
+#endif
+vCanopyWorldPos = (modelMatrix * canopyWp).xyz;`,
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uCanopyCamPos;
+uniform float uCanopyFadeOn;
+varying vec3 vCanopyWorldPos;`,
+        )
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+if (uCanopyFadeOn > 0.5) {
+  float canopyCamDist = distance(vCanopyWorldPos, uCanopyCamPos);
+  if (canopyCamDist < 4.4) {
+    float keep = smoothstep(2.0, 4.4, canopyCamDist);
+    vec2 bp = mod(floor(gl_FragCoord.xy), 4.0);
+    float m0 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
+    float m1 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
+    float b0 = (m0 == 0.0) ? 0.0 : (m0 == 1.0) ? 3.0 : (m0 == 2.0) ? 2.0 : 1.0;
+    float b1 = (m1 == 0.0) ? 0.0 : (m1 == 1.0) ? 3.0 : (m1 == 2.0) ? 2.0 : 1.0;
+    float bayer = (b0 * 4.0 + b1) * (1.0 / 16.0);
+    if (keep <= 0.001 || bayer >= keep) {
+      discard;
+    }
+  }
+}`,
+        );
+    };
+
     // Golden-hour Brooklyn street lighting
     const hemi = new THREE.HemisphereLight('#ffe5ba', '#3e3834', 1.05);
     const sun = new THREE.DirectionalLight('#ffefd1', 1.25);
@@ -672,6 +851,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
 
   public onAdd(map: maplibregl.Map, gl: WebGLRenderingContext): void {
     this.map = map;
+    this.handleMapResize();
+    map.on('resize', this.handleMapResize);
     this.materials = createFacadeMaterials();
 
     this.renderer = new THREE.WebGLRenderer({
@@ -695,7 +876,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.venuePositions.set(v.id, pos);
     }
 
-    // Ensure any already-loaded tiles build immediately
+    // Ensure any already-loaded tiles queue/build
     for (const [tileKey, list] of this.buildingStore.getAllLoadedTiles().entries()) {
       this.buildTile(tileKey, list);
     }
@@ -724,7 +905,14 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.scene.add(this.bqe.group);
       this.bqe.group.updateMatrixWorld(true);
       this.bqe.group.matrixAutoUpdate = false;
-      this.bqeBounds = new THREE.Box3().setFromObject(this.bqe.group);
+      const corridorBounds = (this.bqe as CorridorAwareBqeHandle).corridorBounds;
+      if (corridorBounds && corridorBounds.length > 0) {
+        this.bqeCorridorBounds = corridorBounds;
+        this.bqeBounds = null;
+      } else {
+        this.bqeCorridorBounds = null;
+        this.bqeBounds = new THREE.Box3().setFromObject(this.bqe.group);
+      }
     }
 
     // Add photo-accurate Brooklyn Bridge Park waterfront & DUMBO landmarks
@@ -743,10 +931,105 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   }
 
   public onRemove(): void {
+    this.map?.off('resize', this.handleMapResize);
+    if (this.localEntity) {
+      this.entitiesRoot.remove(this.localEntity.group);
+      this.disposeObject3D(this.localEntity.group);
+      this.localEntity = null;
+    }
+    for (const entry of this.remoteEntities.values()) {
+      this.entitiesRoot.remove(entry.entity.group);
+      this.disposeObject3D(entry.entity.group);
+    }
+    this.remoteEntities.clear();
+    for (const chunk of this.buildingChunks.values()) {
+      this.buildingsRoot.remove(chunk.group);
+      this.disposeGroupGeometries(chunk.group);
+    }
+    this.buildingChunks.clear();
+    for (const chunk of this.censusTreeChunks.values()) this.disposeTreeChunk(chunk);
+    this.censusTreeChunks.clear();
+    for (const chunk of this.parkTreeChunks.values()) this.disposeTreeChunk(chunk);
+    this.parkTreeChunks.clear();
+    for (const chunks of this.tileTreeChunks.values()) {
+      for (const chunk of chunks) this.disposeTreeChunk(chunk);
+    }
+    this.tileTreeChunks.clear();
+    this.tileTreeChunkCount = 0;
+    this.pendingTileChunks = [];
+    this.pendingCensusTreeChunks = [];
+    this.pendingTreeRegrounds = [];
+    this.pendingBuildingRegroundChecks = [];
+    this.pendingChunkRebuilds = [];
     this.materials?.dispose();
     this.materials = null;
     this.renderer = null;
     this.map = null;
+  }
+
+  public projectWorldToScreen(
+    lng: number,
+    lat: number,
+    yOffset = 0,
+  ): { x: number; y: number } | null {
+    if (this.lastCssW <= 0 || this.lastCssH <= 0) return null;
+    const local = lngLatToLocal(lng, lat);
+    const groundY = this.elevationField ? this.elevationField.getPlayerGroundY(lng, lat) : 0;
+    const v = this.tmpProjVec
+      .set(local.x, groundY + yOffset, local.z, 1)
+      .applyMatrix4(this.lastMvp);
+    if (v.w <= 1e-5) return null;
+    const ndcX = v.x / v.w;
+    const ndcY = v.y / v.w;
+    return {
+      x: (ndcX * 0.5 + 0.5) * this.lastCssW,
+      y: (0.5 - ndcY * 0.5) * this.lastCssH,
+    };
+  }
+
+  private disposeObject3D(obj: THREE.Object3D): void {
+    obj.traverse((child) => {
+      if (child instanceof THREE.InstancedMesh) {
+        child.dispose();
+      }
+      if (
+        child instanceof THREE.Mesh ||
+        child instanceof THREE.Line ||
+        child instanceof THREE.Points
+      ) {
+        const geo = child.geometry as THREE.BufferGeometry | undefined;
+        if (
+          geo &&
+          geo !== this.sharedTrunk &&
+          geo !== this.sharedCanopy &&
+          !geo.userData?.shared
+        ) {
+          geo.dispose();
+        }
+        const mat = child.material;
+        if (Array.isArray(mat)) {
+          for (let i = 0; i < mat.length; i++) {
+            const m = mat[i];
+            if (m && !m.userData?.shared && m !== this.trunkMat && m !== this.leafInstMat) {
+              m.dispose();
+            }
+          }
+        } else if (
+          mat &&
+          !mat.userData?.shared &&
+          mat !== this.trunkMat &&
+          mat !== this.leafInstMat
+        ) {
+          mat.dispose();
+        }
+      }
+    });
+  }
+
+  private disposeTreeChunk(chunk: TreeChunk): void {
+    this.treesRoot.remove(chunk.group);
+    chunk.trunkInst.dispose();
+    chunk.canopyInst.dispose();
   }
 
   public getPerfStats() {
@@ -820,13 +1103,17 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       if (poly.length < 3) continue;
 
       const { lng: cLng, lat: cLat } = localToLngLat(b.centroidX, b.centroidZ);
-      let baseY = this.elevationField ? this.elevationField.getTerrainY(cLng, cLat) : 0;
-      if (baseY === 0 && typeof b.groundElev === 'number' && Number.isFinite(b.groundElev)) {
+      let baseY = 0;
+      let usedBakedElev = false;
+      if (typeof b.groundElev === 'number' && Number.isFinite(b.groundElev)) {
         baseY = Math.max(0, b.groundElev * TERRAIN_EXAGGERATION);
+        usedBakedElev = true;
+      } else if (this.elevationField) {
+        baseY = this.elevationField.getTerrainY(cLng, cLat);
       }
       const hasSkirt = baseY > 1.0;
       const skirtY = hasSkirt ? baseY - 6.0 : baseY;
-      if (bi % sampleStep === 0 && elevSamples.length < 12) {
+      if (!usedBakedElev && bi % sampleStep === 0 && elevSamples.length < 12) {
         elevSamples.push({ lng: cLng, lat: cLat, buildY: baseY });
       }
 
@@ -877,6 +1164,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         }
 
         // Outward normal for normalized polygon in (x, z)
+        // outerMeters is wound CW viewed from above, so a -> c runs right-to-left viewed from outside:
+        // assign u1/gu1 at a and u0/gu0 at c so storefront signs read left-to-right.
         const nx = dz / edgeLen;
         const nz = -dx / edgeLen;
         const u0 = cumU / 9.5;
@@ -884,17 +1173,17 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         const gu0 = cumU / 8.5;
         const gu1 = (cumU + edgeLen) / 8.5;
 
-        // Masonry foundation skirt (-6.0m below baseY) only on sloped hillside buildings
+        // Plain rusticated stone foundation skirt (-6.0m below baseY) on hillside buildings
         if (hasSkirt) {
           pushQuad(
             accum,
-            a.x, skirtY, a.z, gu0, 0,
-            c.x, skirtY, c.z, gu1, 0,
-            c.x, baseY, c.z, gu1, 1.5,
-            a.x, baseY, a.z, gu0, 1.5,
+            a.x, skirtY, a.z, gu1, 0,
+            c.x, skirtY, c.z, gu0, 0,
+            c.x, baseY, c.z, gu0, 1.5,
+            a.x, baseY, a.z, gu1, 1.5,
             nx, 0, nz,
-            0.60, 0.57, 0.54,
-            FACADE_LAYER_INDEX.stoopBase,
+            0.76, 0.74, 0.71,
+            FACADE_LAYER_INDEX.foundation,
           );
         }
 
@@ -907,10 +1196,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           const gb = storefront ? 0.94 + (tb - 1) * 0.2 : tb * 0.9;
           pushQuad(
             accum,
-            a.x, baseY, a.z, gu0, 0,
-            c.x, baseY, c.z, gu1, 0,
-            c.x, yBaseH, c.z, gu1, 1,
-            a.x, yBaseH, a.z, gu0, 1,
+            a.x, baseY, a.z, gu1, 0,
+            c.x, baseY, c.z, gu0, 0,
+            c.x, yBaseH, c.z, gu0, 1,
+            a.x, yBaseH, a.z, gu1, 1,
             nx, 0, nz,
             gr, gg, gb,
             groundLayer,
@@ -920,10 +1209,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         // Upper floors wall matching real PLUTO floor count
         pushQuad(
           accum,
-          a.x, yBaseH, a.z, u0, 0,
-          c.x, yBaseH, c.z, u1, 0,
-          c.x, yUpperTop, c.z, u1, upperFloors,
-          a.x, yUpperTop, a.z, u0, upperFloors,
+          a.x, yBaseH, a.z, u1, 0,
+          c.x, yBaseH, c.z, u0, 0,
+          c.x, yUpperTop, c.z, u0, upperFloors,
+          a.x, yUpperTop, a.z, u1, upperFloors,
           nx, 0, nz,
           tr, tg, tb,
           wallLayer,
@@ -1114,10 +1403,10 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           const u1 = (topU + edgeLen) / 9.5;
           pushQuad(
             accum,
-            a.x, yUpperTop, a.z, u0, 0,
-            c.x, yUpperTop, c.z, u1, 0,
-            c.x, yRoof, c.z, u1, topFloors,
-            a.x, yRoof, a.z, u0, topFloors,
+            a.x, yUpperTop, a.z, u1, 0,
+            c.x, yUpperTop, c.z, u0, 0,
+            c.x, yRoof, c.z, u0, topFloors,
+            a.x, yRoof, a.z, u1, topFloors,
             nx, 0, nz,
             tr, tg, tb,
             wallLayer,
@@ -1280,10 +1569,80 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     this.buildingChunks.set(next.key, next);
   }
 
+  private flushPendingTileChunks(maxChunks: number, maxMs: number): boolean {
+    if (!this.materials || this.pendingTileChunks.length === 0) return false;
+    const deadline = performance.now() + maxMs;
+    let builtAny = false;
+    let remaining = maxChunks;
+
+    while (remaining > 0 && this.pendingTileChunks.length > 0) {
+      const item = this.pendingTileChunks.shift()!;
+      const chunkTrees: TreeEntry[] = [];
+      const chunk = this.buildBuildingChunk(
+        item.key,
+        item.tileKey,
+        item.buildings,
+        item.collectFallbackTrees,
+        item.collectFallbackTrees ? chunkTrees : undefined,
+      );
+      this.buildingsRoot.add(chunk.group);
+      this.buildingChunks.set(item.key, chunk);
+
+      let keys = this.tileChunkKeys.get(item.tileKey);
+      if (!keys) {
+        keys = [];
+        this.tileChunkKeys.set(item.tileKey, keys);
+      }
+      keys.push(item.key);
+
+      if (item.collectFallbackTrees && chunkTrees.length > 0) {
+        const treeChunks = this.buildTreeChunksArray(chunkTrees, `${item.key}:`);
+        let tileTrees = this.tileTreeChunks.get(item.tileKey);
+        if (!tileTrees) {
+          tileTrees = [];
+          this.tileTreeChunks.set(item.tileKey, tileTrees);
+        }
+        for (let i = 0; i < treeChunks.length; i++) {
+          tileTrees.push(treeChunks[i]);
+          this.treesRoot.add(treeChunks[i].group);
+        }
+        this.tileTreeChunkCount += treeChunks.length;
+      }
+
+      builtAny = true;
+      remaining--;
+      if (performance.now() >= deadline) break;
+    }
+
+    return builtAny;
+  }
+
+  private flushPendingCensusTreeChunks(maxChunks: number, maxMs: number): boolean {
+    if (this.pendingCensusTreeChunks.length === 0) return false;
+    const deadline = performance.now() + maxMs;
+    let builtAny = false;
+    let remaining = maxChunks;
+
+    while (remaining > 0 && this.pendingCensusTreeChunks.length > 0) {
+      const item = this.pendingCensusTreeChunks.shift()!;
+      const chunk = this.buildTreeChunk(item.key, item.trees);
+      this.censusTreeChunks.set(chunk.key, chunk);
+      this.treesRoot.add(chunk.group);
+      builtAny = true;
+      remaining--;
+      if (performance.now() >= deadline) break;
+    }
+
+    return builtAny;
+  }
+
   public buildTile(tileKey: string, buildings: StoredBuilding[], isRebuild = false): void {
     if (!this.materials || (!isRebuild && this.builtTiles.has(tileKey))) return;
 
     if (isRebuild) {
+      if (this.pendingTileChunks.length > 0) {
+        this.pendingTileChunks = this.pendingTileChunks.filter((c) => c.tileKey !== tileKey);
+      }
       const oldKeys = this.tileChunkKeys.get(tileKey);
       if (oldKeys) {
         for (const ck of oldKeys) {
@@ -1299,9 +1658,19 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.builtTiles.delete(tileKey);
     }
 
+    let tileMinX = Infinity;
+    let tileMaxX = -Infinity;
+    let tileMinZ = Infinity;
+    let tileMaxZ = -Infinity;
+
     const buckets = new Map<string, StoredBuilding[]>();
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i];
+      if (b.minX < tileMinX) tileMinX = b.minX;
+      if (b.maxX > tileMaxX) tileMaxX = b.maxX;
+      if (b.minZ < tileMinZ) tileMinZ = b.minZ;
+      if (b.maxZ > tileMaxZ) tileMaxZ = b.maxZ;
+
       const cx = Math.floor(b.centroidX / CHUNK_SIZE);
       const cz = Math.floor(b.centroidZ / CHUNK_SIZE);
       const ck = `${tileKey}:${cx}:${cz}`;
@@ -1313,56 +1682,87 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       list.push(b);
     }
 
-    const tileTrees: TreeEntry[] = [];
-    const chunkKeys: string[] = [];
-    for (const [ck, list] of buckets.entries()) {
-      const chunk = this.buildBuildingChunk(ck, tileKey, list, !isRebuild, tileTrees);
-      this.buildingsRoot.add(chunk.group);
-      this.buildingChunks.set(ck, chunk);
-      chunkKeys.push(ck);
-    }
-
-    this.tileChunkKeys.set(tileKey, chunkKeys);
+    this.tileChunkKeys.set(tileKey, []);
     this.builtTiles.add(tileKey);
 
-    // Instanced multi-cluster 3D Brooklyn street trees chunked spatially (200m)
-    if (!isRebuild && tileTrees.length > 0) {
-      const chunks = this.buildTreeChunksArray(tileTrees, `${tileKey}:`);
-      this.tileTreeChunks.set(tileKey, chunks);
-      this.tileTreeChunkCount += chunks.length;
-      for (const tc of chunks) {
-        this.treesRoot.add(tc.group);
+    for (const [ck, list] of buckets.entries()) {
+      let sx = 0;
+      let sz = 0;
+      for (let i = 0; i < list.length; i++) {
+        sx += list[i].centroidX;
+        sz += list[i].centroidZ;
       }
+      const inv = list.length > 0 ? 1 / list.length : 1;
+      this.pendingTileChunks.push({
+        key: ck,
+        tileKey,
+        buildings: list,
+        collectFallbackTrees: !isRebuild,
+        centerX: sx * inv,
+        centerZ: sz * inv,
+      });
     }
 
-    // Prune any previously placed park grove trees that fall inside newly loaded buildings
-    if (!isRebuild && this.parkTreeEntries.length > 0) {
-      const affectedKeys = new Set<string>();
-      const remaining: TreeEntry[] = [];
-      for (let i = 0; i < this.parkTreeEntries.length; i++) {
-        const e = this.parkTreeEntries[i];
-        if (this.buildingStore.isInsideAnyBuilding(e.lng, e.lat, 1.6)) {
-          affectedKeys.add(`${Math.floor(e.x / TREE_CHUNK_SIZE)}:${Math.floor(e.z / TREE_CHUNK_SIZE)}`);
-        } else {
-          remaining.push(e);
+    const px = this.lastPlayerLocal.x;
+    const pz = this.lastPlayerLocal.z;
+    this.pendingTileChunks.sort((a, b) => {
+      const da = (a.centerX - px) * (a.centerX - px) + (a.centerZ - pz) * (a.centerZ - pz);
+      const db = (b.centerX - px) * (b.centerX - px) + (b.centerZ - pz) * (b.centerZ - pz);
+      return da - db;
+    });
+
+    // Build the 3 closest chunks immediately so the player's immediate block never flashes empty
+    this.flushPendingTileChunks(3, 4);
+
+    if (Number.isFinite(tileMinX)) {
+      // Prune only park grove trees within this tile's AABB
+      if (!isRebuild && this.parkTreeEntries.length > 0) {
+        const padT = 4;
+        const affectedKeys = new Set<string>();
+        const remaining: TreeEntry[] = [];
+        for (let i = 0; i < this.parkTreeEntries.length; i++) {
+          const e = this.parkTreeEntries[i];
+          if (
+            e.x >= tileMinX - padT &&
+            e.x <= tileMaxX + padT &&
+            e.z >= tileMinZ - padT &&
+            e.z <= tileMaxZ + padT &&
+            this.buildingStore.isInsideAnyBuilding(e.lng, e.lat, 1.6)
+          ) {
+            affectedKeys.add(
+              `${Math.floor(e.x / TREE_CHUNK_SIZE)}:${Math.floor(e.z / TREE_CHUNK_SIZE)}`,
+            );
+          } else {
+            remaining.push(e);
+          }
+        }
+        if (affectedKeys.size > 0) {
+          this.parkTreeEntries = remaining;
+          this.rebuildParkTreeChunks(affectedKeys);
         }
       }
-      if (affectedKeys.size > 0) {
-        this.parkTreeEntries = remaining;
-        this.rebuildParkTreeChunks(affectedKeys);
-      }
-    }
 
-    // Re-nudge venue beacons outside newly loaded footprints & ground on elevation
-    for (const v of VENUES) {
-      const safe = this.buildingStore.findSafeStreetPoint(v.lng, v.lat, 3.2);
-      const pos = lngLatToLocal(safe.lng, safe.lat);
-      const y = this.elevationField?.getPlayerGroundY(safe.lng, safe.lat) ?? 0;
-      const handle = this.venueBeacons.get(v.id);
-      if (handle) {
-        handle.group.position.set(pos.x, y, pos.z);
-        handle.group.updateMatrixWorld(true);
-        this.venuePositions.set(v.id, pos);
+      // Re-nudge only venue beacons within this tile's AABB
+      const padV = 25;
+      for (const v of VENUES) {
+        const prevPos = this.venuePositions.get(v.id) ?? lngLatToLocal(v.lng, v.lat);
+        if (
+          prevPos.x < tileMinX - padV ||
+          prevPos.x > tileMaxX + padV ||
+          prevPos.z < tileMinZ - padV ||
+          prevPos.z > tileMaxZ + padV
+        ) {
+          continue;
+        }
+        const safe = this.buildingStore.findSafeStreetPoint(v.lng, v.lat, 3.2);
+        const pos = lngLatToLocal(safe.lng, safe.lat);
+        const y = this.elevationField?.getPlayerGroundY(safe.lng, safe.lat) ?? 0;
+        const handle = this.venueBeacons.get(v.id);
+        if (handle) {
+          handle.group.position.set(pos.x, y, pos.z);
+          handle.group.updateMatrixWorld(true);
+          this.venuePositions.set(v.id, pos);
+        }
       }
     }
 
@@ -1373,7 +1773,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     group.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
         const geo = obj.geometry;
-        if (geo && geo !== this.sharedTrunk && geo !== this.sharedCanopy) {
+        if (geo && geo !== this.sharedTrunk && geo !== this.sharedCanopy && !geo.userData?.shared) {
           geo.dispose();
         }
       }
@@ -1384,7 +1784,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     if (!this.elevationField || chunk.elevSamples.length === 0) return false;
     for (let i = 0; i < chunk.elevSamples.length; i++) {
       const s = chunk.elevSamples[i];
-      const liveY = this.elevationField.getTerrainY(s.lng, s.lat);
+      const liveY = this.elevationField.getPlayerGroundY(s.lng, s.lat);
       if (Math.abs(liveY - s.buildY) >= 0.25) return true;
     }
     return false;
@@ -1395,10 +1795,31 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     const px = this.lastPlayerLocal.x;
     const pz = this.lastPlayerLocal.z;
 
+    // Re-sort any in-flight build queues closest-first to the player's current position
+    if (this.pendingTileChunks.length > 1) {
+      this.pendingTileChunks.sort((a, b) => {
+        const da = (a.centerX - px) * (a.centerX - px) + (a.centerZ - pz) * (a.centerZ - pz);
+        const db = (b.centerX - px) * (b.centerX - px) + (b.centerZ - pz) * (b.centerZ - pz);
+        return da - db;
+      });
+    }
+    if (this.pendingCensusTreeChunks.length > 1) {
+      this.pendingCensusTreeChunks.sort((a, b) => {
+        const da = (a.centerX - px) * (a.centerX - px) + (a.centerZ - pz) * (a.centerZ - pz);
+        const db = (b.centerX - px) * (b.centerX - px) + (b.centerZ - pz) * (b.centerZ - pz);
+        return da - db;
+      });
+    }
+
+    // 0. Reground bespoke waterfront landmarks if supported
+    (this.waterfront as RegroundableWaterfrontHandle | null)?.reground?.((lng, lat) =>
+      this.elevationField!.getTerrainY(lng, lat),
+    );
+
     // 1. Queue all tree chunks sorted closest-first so syncFrame time-budgets elevation checks
     const allTrees: TreeChunk[] = [];
-    for (const chunk of this.censusTreeChunks.values()) allTrees.push(chunk);
     for (const chunk of this.parkTreeChunks.values()) allTrees.push(chunk);
+    for (const chunk of this.censusTreeChunks.values()) allTrees.push(chunk);
     for (const chunks of this.tileTreeChunks.values()) {
       for (let i = 0; i < chunks.length; i++) allTrees.push(chunks[i]);
     }
@@ -1430,8 +1851,13 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       }
     }
 
-    // 3. Queue building chunk elevation checks sorted closest-first (checked/rebuilt in syncFrame)
-    const allBuildings: BuildingChunk[] = Array.from(this.buildingChunks.values());
+    // 3. Queue building chunks that lack baked groundElev sorted closest-first
+    const allBuildings: BuildingChunk[] = [];
+    for (const chunk of this.buildingChunks.values()) {
+      if (chunk.elevSamples.length > 0) {
+        allBuildings.push(chunk);
+      }
+    }
     allBuildings.sort((a, b) => {
       const da = (a.centerX - px) * (a.centerX - px) + (a.centerZ - pz) * (a.centerZ - pz);
       const db = (b.centerX - px) * (b.centerX - px) + (b.centerZ - pz) * (b.centerZ - pz);
@@ -1448,7 +1874,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     const step = Math.max(1, Math.floor(trees.length / 4));
     for (let i = 0; i < trees.length && out.length < 4; i += step) {
       const t = trees[i];
-      const y = this.elevationField ? this.elevationField.getTerrainY(t.lng, t.lat) : 0;
+      const y = this.elevationField ? this.elevationField.getPlayerGroundY(t.lng, t.lat) : 0;
       out.push({ lng: t.lng, lat: t.lat, buildY: y });
     }
     return out;
@@ -1469,7 +1895,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     for (let i = 0; i < trees.length; i++) {
       const t = trees[i];
       const scale = t.scale;
-      const baseY = this.elevationField ? this.elevationField.getTerrainY(t.lng, t.lat) : 0;
+      const baseY = this.elevationField ? this.elevationField.getPlayerGroundY(t.lng, t.lat) : 0;
       if (baseY < minY) minY = baseY;
       if (baseY > maxY) maxY = baseY;
       const colorIdx = ((t.colorIdx % paletteLen) + paletteLen) % paletteLen;
@@ -1618,22 +2044,57 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
           Number.isFinite(rawColorIdx)
             ? ((Math.floor(rawColorIdx) % paletteLen) + paletteLen) % paletteLen
             : i % paletteLen;
-        const seed = Math.abs((Math.floor(lng * 1e5) ^ Math.imul(Math.floor(lat * 1e5), 2654435761)) >>> 0);
+        const seed = Math.abs(
+          (Math.floor(lng * 1e5) ^ Math.imul(Math.floor(lat * 1e5), 2654435761)) >>> 0,
+        );
         entries.push({ lng, lat, x: pos.x, z: pos.z, seed, scale, colorIdx });
       }
 
       if (entries.length === 0 || !this.map) return;
       this.censusTreeEntries = entries;
       for (const oldChunk of this.censusTreeChunks.values()) {
-        this.treesRoot.remove(oldChunk.group);
+        this.disposeTreeChunk(oldChunk);
       }
       this.censusTreeChunks.clear();
 
-      const chunks = this.buildTreeChunksArray(this.censusTreeEntries, 'census:');
-      for (const chunk of chunks) {
-        this.censusTreeChunks.set(chunk.key, chunk);
-        this.treesRoot.add(chunk.group);
+      // Time-slice 6,000 census trees across frames using a distance-sorted chunk queue
+      const buckets = new Map<string, TreeEntry[]>();
+      for (let i = 0; i < entries.length; i++) {
+        const t = entries[i];
+        const cx = Math.floor(t.x / TREE_CHUNK_SIZE);
+        const cz = Math.floor(t.z / TREE_CHUNK_SIZE);
+        const ck = `census:${cx}:${cz}`;
+        let list = buckets.get(ck);
+        if (!list) {
+          list = [];
+          buckets.set(ck, list);
+        }
+        list.push(t);
       }
+
+      const pending: PendingTreeChunk[] = [];
+      for (const [ck, list] of buckets.entries()) {
+        let sx = 0;
+        let sz = 0;
+        for (let i = 0; i < list.length; i++) {
+          sx += list[i].x;
+          sz += list[i].z;
+        }
+        const inv = list.length > 0 ? 1 / list.length : 1;
+        pending.push({ key: ck, trees: list, centerX: sx * inv, centerZ: sz * inv });
+      }
+
+      const px = this.lastPlayerLocal.x;
+      const pz = this.lastPlayerLocal.z;
+      pending.sort((a, b) => {
+        const da = (a.centerX - px) * (a.centerX - px) + (a.centerZ - pz) * (a.centerZ - pz);
+        const db = (b.centerX - px) * (b.centerX - px) + (b.centerZ - pz) * (b.centerZ - pz);
+        return da - db;
+      });
+      this.pendingCensusTreeChunks = pending;
+
+      // Build closest 4 tree chunks immediately; rest stream across frames in syncFrame()
+      this.flushPendingCensusTreeChunks(4, 3);
       this.map.triggerRepaint();
     } catch {
       // Gracefully ignore missing census asset
@@ -1643,7 +2104,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private rebuildParkTreeChunks(affectedKeys?: Set<string>): void {
     if (!affectedKeys) {
       for (const oldChunk of this.parkTreeChunks.values()) {
-        this.treesRoot.remove(oldChunk.group);
+        this.disposeTreeChunk(oldChunk);
       }
       this.parkTreeChunks.clear();
       if (this.parkTreeEntries.length > 0) {
@@ -1670,7 +2131,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     for (const [ck, list] of buckets.entries()) {
       const oldChunk = this.parkTreeChunks.get(ck);
       if (oldChunk) {
-        this.treesRoot.remove(oldChunk.group);
+        this.disposeTreeChunk(oldChunk);
         this.parkTreeChunks.delete(ck);
       }
       if (list.length > 0) {
@@ -1690,6 +2151,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       maxLng: number;
       count: number;
       scaleBoost: number;
+      requirePier?: boolean;
     }> = [
       {
         name: 'prospect-west',
@@ -1735,6 +2197,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         maxLng: -74.0017,
         count: 28,
         scaleBoost: 1.04,
+        requirePier: true,
       },
       {
         name: 'bbp-main-st-park',
@@ -1804,7 +2267,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     for (const z of zones) {
       let placed = 0;
       let attempts = 0;
-      while (placed < z.count && attempts < z.count * 6) {
+      while (placed < z.count && attempts < z.count * 10) {
         attempts++;
         const lat = z.minLat + nextRand() * (z.maxLat - z.minLat);
         const lng = z.minLng + nextRand() * (z.maxLng - z.minLng);
@@ -1812,6 +2275,9 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         const inPier2 = lat >= 40.6987 && lat <= 40.7003 && lng >= -74.0000 && lng <= -73.9975;
         const inPier5 = lat >= 40.6941 && lat <= 40.6957 && lng >= -74.0030 && lng <= -74.0003;
         if (inPier2 || inPier5) continue;
+        // Reject any candidate that falls in the East River water (or outside pier deck when required)
+        if (z.requirePier && !isOnAllowedWaterfrontPier(lng, lat)) continue;
+        if (isInEastRiverWater(lng, lat)) continue;
         if (this.buildingStore.isInsideAnyBuilding(lng, lat, 1.8)) continue;
 
         const pos = lngLatToLocal(lng, lat);
@@ -1842,6 +2308,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     if (this.localEntity && this.localGearId === gearId) return;
     if (this.localEntity) {
       this.entitiesRoot.remove(this.localEntity.group);
+      this.disposeObject3D(this.localEntity.group);
     }
     this.localGearId = gearId;
     this.localEntity = createPlayerGearGroup(gearId, true);
@@ -1872,10 +2339,29 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.cameraMode = cameraMode;
     }
 
+    // Update local player position first so time-sliced queues prioritize chunks around the player
+    this.ensureLocalEntity(local.gearId);
+    const lp = lngLatToLocal(local.lng, local.lat);
+    const ly = local.groundY ?? (this.elevationField?.getPlayerGroundY(local.lng, local.lat) ?? 0);
+    this.lastPlayerLocal.set(lp.x, ly, lp.z);
+
     let regroundDirty = false;
+
+    // Drain time-sliced building and census tree construction queues
+    if (this.pendingTileChunks.length > 0) {
+      if (this.flushPendingTileChunks(4, 5)) {
+        regroundDirty = true;
+      }
+    }
+    if (this.pendingCensusTreeChunks.length > 0) {
+      if (this.flushPendingCensusTreeChunks(5, 4)) {
+        regroundDirty = true;
+      }
+    }
+
     if (this.pendingTreeRegrounds.length > 0 && this.elevationField) {
-      const deadline = performance.now() + 4;
-      let budget = 8;
+      const deadline = performance.now() + 5;
+      let budget = 14;
       while (budget > 0 && this.pendingTreeRegrounds.length > 0) {
         const chunk = this.pendingTreeRegrounds.shift()!;
         if (chunk.group.parent !== this.treesRoot) continue;
@@ -1885,6 +2371,28 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         }
         budget--;
         if (performance.now() >= deadline) break;
+      }
+    }
+
+    // Periodically check visible park tree chunks (e.g. Prospect Park) that were built at y=0 before DEM loaded
+    this.parkTreeCheckCounter++;
+    if (this.elevationField && this.parkTreeCheckCounter % 30 === 0) {
+      let checked = 0;
+      for (const chunk of this.parkTreeChunks.values()) {
+        if (!chunk.group.visible) continue;
+        let hasZeroSample = false;
+        for (let i = 0; i < chunk.elevSamples.length; i++) {
+          if (chunk.elevSamples[i].buildY < 0.05) {
+            hasZeroSample = true;
+            break;
+          }
+        }
+        if (hasZeroSample && this.treeChunkNeedsReground(chunk)) {
+          this.updateTreeChunkElevations(chunk);
+          regroundDirty = true;
+          checked++;
+          if (checked >= 4) break;
+        }
       }
     }
 
@@ -1932,15 +2440,17 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       }
     }
 
-    if (regroundDirty) {
+    const hasPendingWork =
+      this.pendingTileChunks.length > 0 ||
+      this.pendingCensusTreeChunks.length > 0 ||
+      this.pendingTreeRegrounds.length > 0 ||
+      this.pendingBuildingRegroundChecks.length > 0 ||
+      this.pendingChunkRebuilds.length > 0;
+    if (!this.modalPaused && (regroundDirty || hasPendingWork)) {
       this.map?.triggerRepaint();
     }
 
     // 1. Local parent + stroller/carrier
-    this.ensureLocalEntity(local.gearId);
-    const lp = lngLatToLocal(local.lng, local.lat);
-    const ly = local.groundY ?? (this.elevationField?.getPlayerGroundY(local.lng, local.lat) ?? 0);
-    this.lastPlayerLocal.set(lp.x, ly, lp.z);
     if (this.localEntity) {
       this.localEntity.group.rotation.order = 'YXZ';
       this.localEntity.group.position.set(lp.x, ly, lp.z);
@@ -1950,7 +2460,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.localEntity.animate(dt, local.speed, this.time);
     }
 
-    // Update shader-level line-of-sight cutaway uniforms
+    // Update shader-level line-of-sight cutaway uniforms & tree canopy camera-proximity fade
     const effectiveCutaway = Boolean(cameraEyeLocal) && cutawayOn;
     this.lastCutawayOn = effectiveCutaway;
     if (this.materials) {
@@ -1962,6 +2472,16 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       } else {
         cu.uCutawayOn.value = 0.0;
       }
+    }
+    if (cameraEyeLocal && this.cameraMode !== 'overhead') {
+      this.leafCanopyUniforms.uCanopyCamPos.value.set(
+        cameraEyeLocal.x,
+        cameraEyeLocal.y,
+        cameraEyeLocal.z,
+      );
+      this.leafCanopyUniforms.uCanopyFadeOn.value = 1.0;
+    } else {
+      this.leafCanopyUniforms.uCanopyFadeOn.value = 0.0;
     }
 
     // Cache hot-spot IDs with zero per-frame allocation in render()
@@ -1978,67 +2498,81 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       liveIds.add(rp.id);
       let entry = this.remoteEntities.get(rp.id);
       if (!entry || entry.gearId !== rp.gearId) {
-        if (entry) this.entitiesRoot.remove(entry.entity.group);
+        if (entry) {
+          this.entitiesRoot.remove(entry.entity.group);
+          this.disposeObject3D(entry.entity.group);
+        }
         entry = {
           entity: createPlayerGearGroup(rp.gearId, false),
           gearId: rp.gearId,
         };
+        entry.entity.group.rotation.order = 'YXZ';
         this.entitiesRoot.add(entry.entity.group);
         this.remoteEntities.set(rp.id, entry);
       }
       const p = lngLatToLocal(rp.lng, rp.lat);
       const ry = this.elevationField?.getPlayerGroundY(rp.lng, rp.lat) ?? 0;
+      entry.entity.group.rotation.order = 'YXZ';
       entry.entity.group.position.set(p.x, ry, p.z);
       entry.entity.group.rotation.y = -rp.heading;
       if (entry.entity.group.visible) {
+        const slope = this.elevationField?.getForwardSlope(rp.lng, rp.lat, rp.heading);
+        entry.entity.group.rotation.x = slope ? slope.pitchRad : 0;
         entry.entity.animate(dt, rp.speed, this.time);
       }
     }
     for (const [id, entry] of this.remoteEntities.entries()) {
       if (!liveIds.has(id)) {
         this.entitiesRoot.remove(entry.entity.group);
+        this.disposeObject3D(entry.entity.group);
         this.remoteEntities.delete(id);
       }
     }
 
-    // 3. Ambient 3D NPCs (skip elevation & animation when culled)
+    // 3. Ambient 3D NPCs (hidden in overhead view; skip elevation & animation when culled)
     this.npcFrameCounter++;
-    for (let i = 0; i < npcs.length; i++) {
-      const npc = npcs[i];
-      let ent = this.npcEntities.get(npc.id);
-      let newlyCreated = false;
-      if (!ent) {
-        ent = createNpcMesh(npc.kind, npc.color);
-        this.entitiesRoot.add(ent.group);
-        this.npcEntities.set(npc.id, ent);
-        newlyCreated = true;
-        this.npcNeedsGroundY.add(npc.id);
+    if (this.cameraMode === 'overhead') {
+      for (const ent of this.npcEntities.values()) {
+        ent.group.visible = false;
       }
-      const p = lngLatToLocal(npc.lng, npc.lat);
-      ent.group.position.x = p.x;
-      ent.group.position.z = p.z;
-      ent.group.rotation.y = -npc.heading;
+    } else {
+      for (let i = 0; i < npcs.length; i++) {
+        const npc = npcs[i];
+        let ent = this.npcEntities.get(npc.id);
+        let newlyCreated = false;
+        if (!ent) {
+          ent = createNpcMesh(npc.kind, npc.color);
+          this.entitiesRoot.add(ent.group);
+          this.npcEntities.set(npc.id, ent);
+          newlyCreated = true;
+          this.npcNeedsGroundY.add(npc.id);
+        }
+        const p = lngLatToLocal(npc.lng, npc.lat);
+        ent.group.position.x = p.x;
+        ent.group.position.z = p.z;
+        ent.group.rotation.y = -npc.heading;
 
-      const isVisible = ent.group.visible;
-      const wasVisible = this.npcPrevVisible.get(npc.id) ?? false;
-      if (!isVisible && !newlyCreated) {
-        this.npcNeedsGroundY.add(npc.id);
-        this.npcPrevVisible.set(npc.id, false);
-        continue;
-      }
+        const isVisible = ent.group.visible;
+        const wasVisible = this.npcPrevVisible.get(npc.id) ?? false;
+        if (!isVisible && !newlyCreated) {
+          this.npcNeedsGroundY.add(npc.id);
+          this.npcPrevVisible.set(npc.id, false);
+          continue;
+        }
 
-      if (
-        newlyCreated ||
-        !wasVisible ||
-        this.npcNeedsGroundY.has(npc.id) ||
-        (this.npcFrameCounter + npc.id) % 8 === 0
-      ) {
-        const ny = this.elevationField?.getPlayerGroundY(npc.lng, npc.lat) ?? 0;
-        ent.group.position.y = ny;
-        this.npcNeedsGroundY.delete(npc.id);
+        if (
+          newlyCreated ||
+          !wasVisible ||
+          this.npcNeedsGroundY.has(npc.id) ||
+          (this.npcFrameCounter + npc.id) % 8 === 0
+        ) {
+          const ny = this.elevationField?.getPlayerGroundY(npc.lng, npc.lat) ?? 0;
+          ent.group.position.y = ny;
+          this.npcNeedsGroundY.delete(npc.id);
+        }
+        this.npcPrevVisible.set(npc.id, isVisible);
+        ent.animate(dt, npc.speed, this.time);
       }
-      this.npcPrevVisible.set(npc.id, isVisible);
-      ent.animate(dt, npc.speed, this.time);
     }
 
     // 4. Venue Beacons animation + multi-Hot Spot highlight (skip animation when culled)
@@ -2079,8 +2613,20 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     }
 
     // 6. Triple-Cantilever BQE & Brooklyn Heights Promenade traffic + lamps
-    if (this.bqe && this.bqe.group.visible) {
-      this.bqe.animate(dt, this.time);
+    if (this.bqe) {
+      let bqeVisible = this.bqe.group.visible;
+      if (this.bqeCorridorBounds) {
+        bqeVisible = false;
+        for (let i = 0; i < this.bqeCorridorBounds.length; i++) {
+          if (this.bqeCorridorBounds[i].object.visible) {
+            bqeVisible = true;
+            break;
+          }
+        }
+      }
+      if (bqeVisible) {
+        this.bqe.animate(dt, this.time);
+      }
     }
   }
 
@@ -2107,6 +2653,9 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
       this.tmpProj.copy(this.tmpMvp);
     }
     this.tmpFrustum.setFromProjectionMatrix(this.tmpProj);
+
+    // Cache sign-normalized MVP for fast projectWorldToScreen() (CSS size cached on add/resize)
+    this.lastMvp.copy(this.tmpProj);
 
     const mode = this.cameraMode;
     const bldgMaxDistSq =
@@ -2180,17 +2729,23 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
     }
     this.beaconsVisible = vVis;
 
-    // 4. Cull NPCs
+    // 4. Cull NPCs (completely hidden in overhead view to save ~192 draw calls)
     let nVis = 0;
-    for (const ent of this.npcEntities.values()) {
-      const pos = ent.group.position;
-      const dx = pos.x - px;
-      const dz = pos.z - pz;
-      const visible =
-        dx * dx + dz * dz <= npcMaxDistSq &&
-        this.tmpFrustum.intersectsSphere(this.tmpSphere.set(pos, 3.0));
-      ent.group.visible = visible;
-      if (visible) nVis++;
+    if (mode === 'overhead') {
+      for (const ent of this.npcEntities.values()) {
+        ent.group.visible = false;
+      }
+    } else {
+      for (const ent of this.npcEntities.values()) {
+        const pos = ent.group.position;
+        const dx = pos.x - px;
+        const dz = pos.z - pz;
+        const visible =
+          dx * dx + dz * dz <= npcMaxDistSq &&
+          this.tmpFrustum.intersectsSphere(this.tmpSphere.set(pos, 3.0));
+        ent.group.visible = visible;
+        if (visible) nVis++;
+      }
     }
     this.npcsVisible = nVis;
 
@@ -2220,11 +2775,24 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
         this.tmpFrustum.intersectsBox(entry.bounds);
     }
 
-    // 7. Cull Triple-Cantilever BQE & Promenade
-    if (this.bqe && this.bqeBounds) {
-      this.bqe.group.visible =
-        boxDistSqXZ(px, pz, this.bqeBounds) <= landmarkDistSq &&
-        this.tmpFrustum.intersectsBox(this.bqeBounds);
+    // 7. Cull Triple-Cantilever BQE & Promenade (per-corridor when supported)
+    if (this.bqe) {
+      if (this.bqeCorridorBounds) {
+        let anyVisible = false;
+        for (let i = 0; i < this.bqeCorridorBounds.length; i++) {
+          const entry = this.bqeCorridorBounds[i];
+          const vis =
+            boxDistSqXZ(px, pz, entry.bounds) <= landmarkDistSq &&
+            this.tmpFrustum.intersectsBox(entry.bounds);
+          entry.object.visible = vis;
+          if (vis) anyVisible = true;
+        }
+        this.bqe.group.visible = anyVisible;
+      } else if (this.bqeBounds) {
+        this.bqe.group.visible =
+          boxDistSqXZ(px, pz, this.bqeBounds) <= landmarkDistSq &&
+          this.tmpFrustum.intersectsBox(this.bqeBounds);
+      }
     }
 
     this.renderer.resetState();

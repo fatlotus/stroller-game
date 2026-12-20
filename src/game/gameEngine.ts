@@ -15,6 +15,7 @@ import type {
   HotspotState,
   LeaderboardEntry,
   NeighborhoodId,
+  PlayerStatePayload,
   RemotePlayer,
   Venue,
   VenueAction,
@@ -24,11 +25,11 @@ import type {
 import { SoundEngine } from '../audio/soundEngine';
 import { Brooklyn3DLayer } from '../map/brooklyn3DLayer';
 import { BrooklynMap, type CameraMode, type GroundMode, type LookAngle } from '../map/brooklynMap';
-import { getWaterfrontSubZone } from '../map/brooklynWaterfront';
+import { WATERFRONT_PIER_ZONES, getWaterfrontSubZone } from '../map/brooklynWaterfront';
 import { MultiplayerClient } from '../network/multiplayerClient';
 import { BuildingStore } from './buildingStore';
 import { ElevationField } from './elevationField';
-import { EntityRenderer, type AmbientNpc } from './entityRenderer';
+import { EntityRenderer, type AmbientNpc, type LocalRenderState } from './entityRenderer';
 
 export interface HudSnapshot {
   name: string;
@@ -93,7 +94,73 @@ const ALL_NEIGHBORHOODS: NeighborhoodId[] = ['brooklyn-heights', 'park-slope', '
 const SOCIAL_COOLDOWN_MS = 45_000;
 const CARE_COOLDOWN_MS = 15_000;
 const CARE_MINIGAME_COOLDOWN_MS = 20_000;
+const BURP_FAIL_COOLDOWN_MS = 10_000;
 const NPC_COLORS = ['#c48a5a', '#5d8a66', '#d95d39', '#d6c3a5', '#7b8fa1', '#a66d5e'];
+
+// Piecewise-linear East River western bulkhead boundary [lat, minLng] (sorted ascending by lat).
+// Walkable piers west of this line are explicitly allowed via WATERFRONT_PIER_ZONES.
+const EAST_RIVER_SHORELINE: ReadonlyArray<readonly [number, number]> = [
+  [40.655, -74.007],
+  [40.69, -74.0032],
+  [40.6924, -74.0019],
+  [40.6941, -74.0011],
+  [40.6957, -73.9997],
+  [40.6971, -73.9988],
+  [40.6988, -73.998],
+  [40.7002, -73.9973],
+  [40.702, -73.996],
+  [40.7031, -73.9952],
+  [40.7042, -73.9949],
+  [40.705, -73.9885],
+  [40.7052, -73.988],
+  [40.7068, -73.972],
+  [40.7098, -73.9695],
+  [40.7135, -73.969],
+  [40.716, -73.9682],
+  [40.7195, -73.9648],
+  [40.7225, -73.9628],
+  [40.726, -73.9622],
+  [40.734, -73.962],
+];
+
+function getEastRiverMinLng(lat: number): number {
+  const pts = EAST_RIVER_SHORELINE;
+  if (lat <= pts[0][0]) return pts[0][1];
+  const last = pts.length - 1;
+  if (lat >= pts[last][0]) return pts[last][1];
+  for (let i = 0; i < last; i++) {
+    const lat0 = pts[i][0];
+    const lat1 = pts[i + 1][0];
+    if (lat >= lat0 && lat <= lat1) {
+      const t = (lat - lat0) / (lat1 - lat0 || 1e-9);
+      return pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t;
+    }
+  }
+  return pts[0][1];
+}
+
+function isInsideWaterfrontPier(lng: number, lat: number): boolean {
+  for (let z = 0; z < WATERFRONT_PIER_ZONES.length; z++) {
+    const poly = WATERFRONT_PIER_ZONES[z].polygon;
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i][0];
+      const yi = poly[i][1];
+      const xj = poly[j][0];
+      const yj = poly[j][1];
+      if (yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi) {
+        inside = !inside;
+      }
+    }
+    if (inside) return true;
+  }
+  return false;
+}
+
+function isInEastRiverWater(lng: number, lat: number): boolean {
+  if (isInsideWaterfrontPier(lng, lat)) return false;
+  return lng < getEastRiverMinLng(lat);
+}
 
 function formatMmSs(totalSec: number): string {
   const sec = Math.max(0, Math.ceil(totalSec));
@@ -118,7 +185,15 @@ export class GameEngine {
   private running = false;
   private idleRegroundCount = 0;
   private lastIdleRegroundAt = 0;
-  private pendingTeleportAnchor: { lng: number; lat: number; setAt: number } | null = null;
+  private flyStartedAt = 0;
+  private pendingTeleportAnchor: {
+    lng: number;
+    lat: number;
+    setAt: number;
+    retargetCount: number;
+  } | null = null;
+  private readonly sessionJitterForward = (Math.random() * 2 - 1) * 3.0;
+  private readonly sessionJitterLateral = (Math.random() * 2 - 1) * 1.2;
 
   // Player state
   public playerName = 'Brooklyn_Parent';
@@ -159,8 +234,8 @@ export class GameEngine {
   private feedZoneStart = 0.34;
   private feedZoneWidth = 0.28;
 
-  private static readonly BURP_ZONE_MIN = 0.31;
-  private static readonly BURP_ZONE_MAX = 0.69;
+  private static readonly BURP_ZONE_MIN = 0.33;
+  private static readonly BURP_ZONE_MAX = 0.67;
   private static readonly BURP_MAX_TRIES = 5;
 
   private burpCursor = 0.14;
@@ -204,6 +279,53 @@ export class GameEngine {
   private remoteArr: RemotePlayer[] = [];
   private npcSimFrame = 0;
 
+  // Reusable per-frame scratch payloads & bound projector (avoid hot-path allocations)
+  private readonly fastProjectWorldToScreen = (
+    lng: number,
+    lat: number,
+    yOffset?: number,
+  ): { x: number; y: number } | null =>
+    this.layer3D.projectWorldToScreen(lng, lat, yOffset);
+
+  private readonly playerSyncScratch = {
+    lng: 0,
+    lat: 0,
+    heading: 0,
+    speed: 0,
+    gearId: 'uppababy' as GearId,
+    groundY: 0,
+    pitchRad: 0,
+  };
+
+  private readonly localRenderScratch: LocalRenderState = {
+    lng: 0,
+    lat: 0,
+    heading: 0,
+    speed: 0,
+    gearId: 'uppababy',
+    name: 'Brooklyn_Parent',
+    angryLevel: 0,
+    boosting: false,
+    wakePhase: 'fresh',
+    hotSpotVenueId: null,
+    hotSpotVenueIds: this.hotSpotIdSet,
+    nearestVenueId: null,
+    inVenueId: null,
+  };
+
+  private readonly statePayloadScratch: PlayerStatePayload = {
+    lng: 0,
+    lat: 0,
+    heading: 0,
+    speed: 0,
+    score: 0,
+    angryStars: 0,
+    gearId: 'uppababy',
+    statusText: 'Cruising',
+    inVenueId: null,
+    neighborhood: 'brooklyn-heights',
+  };
+
   // Input state
   private keys = new Set<string>();
   private touchDirs = new Set<string>();
@@ -226,7 +348,7 @@ export class GameEngine {
       const radius = this.getGearRadius();
       if (
         this.pendingTeleportAnchor !== null &&
-        performance.now() - this.pendingTeleportAnchor.setAt < 10_000
+        performance.now() - this.pendingTeleportAnchor.setAt < 2500
       ) {
         if (this.buildingStore.getClearanceMeters(this.lng, this.lat, radius + 1.5) < radius + 1.0) {
           const spawn = this.buildingStore.findOpenStreetSpawn(
@@ -234,21 +356,31 @@ export class GameEngine {
             this.pendingTeleportAnchor.lat,
             radius,
           );
+          const movedMeters = distanceMeters(this.lng, this.lat, spawn.lng, spawn.lat);
           this.lng = spawn.lng;
           this.lat = spawn.lat;
           if (spawn.heading !== null) {
             this.heading = spawn.heading;
           }
-          if (this.map.isFlying()) {
+          if (
+            this.map.isFlying() &&
+            movedMeters > 1.5 &&
+            this.pendingTeleportAnchor.retargetCount < 1
+          ) {
+            this.pendingTeleportAnchor.retargetCount += 1;
+            this.flyStartedAt = performance.now();
             this.map.retargetFly(
               this.neighborhood,
               this.lng,
               this.lat,
               (this.heading * 180) / Math.PI,
             );
+          } else {
+            this.pendingTeleportAnchor = null;
           }
         }
       } else {
+        this.pendingTeleportAnchor = null;
         // Push player gently onto sidewalk if newly loaded footprint overlaps current position
         const safe = this.buildingStore.findSafeStreetPoint(this.lng, this.lat, radius);
         this.lng = safe.lng;
@@ -284,8 +416,12 @@ export class GameEngine {
       },
       onHotspot: (hotspot, venueName, hotspots) => {
         this.mergeHotspots(hotspot, hotspots);
-        this.ui.onToast(`2x HOT SPOT moved to ${venueName}!`, 'gold');
+        const currentHoodHotSpot = this.hotspots[this.neighborhood];
+        const localVenueName =
+          (currentHoodHotSpot && VENUE_BY_ID[currentHoodHotSpot.venueId]?.name) ?? venueName;
+        this.ui.onToast(`2x HOT SPOT moved to ${localVenueName}!`, 'gold');
         this.sound.venueChime();
+        this.pushHud();
       },
       onLeaderboard: (leaderboard) => {
         this.leaderboard = leaderboard;
@@ -439,7 +575,7 @@ export class GameEngine {
     const nearVenue = VENUES.find((v) => v.neighborhood === neighborhood);
     const anchorLng = nearVenue ? nearVenue.lng : hood.lng;
     const anchorLat = nearVenue ? nearVenue.lat : hood.lat;
-    this.teleportToStreetNear(neighborhood, anchorLng, anchorLat);
+    this.teleportToStreetNear(neighborhood, anchorLng, anchorLat, undefined, true);
 
     this.running = true;
     (window as unknown as { __gtsPerf?: () => unknown }).__gtsPerf = () => ({
@@ -456,10 +592,20 @@ export class GameEngine {
   }
 
   public setModalOpen(open: boolean): void {
+    const prevVenueId = this.inVenueId;
     this.modalOpen = open;
+    if (open && this.activeMinigame !== 'none') {
+      this.cancelMinigame();
+    }
+    this.map.setModalPaused(open);
+    this.layer3D.setModalPaused(open);
     if (!open) {
       this.inVenueId = null;
+      if (prevVenueId !== null) {
+        this.mp.sendState(this.buildStatePayload(), true, true);
+      }
     }
+    this.pushHud();
   }
 
   public setTouchDir(dir: string, active: boolean): void {
@@ -478,6 +624,8 @@ export class GameEngine {
     this.sound.tick();
     this.ui.onToast(`Equipped ${gear.name}!`, 'gold');
     this.mp.sendActionEvent('social', `${this.playerName} upgraded to the ${gear.name}`);
+    this.mp.sendState(this.buildStatePayload(), true, true);
+    this.pushHud();
   }
 
   private teleportToStreetNear(
@@ -485,34 +633,63 @@ export class GameEngine {
     anchorLng: number,
     anchorLat: number,
     onArrive?: () => void,
+    applySessionJitter = false,
   ): void {
     this.neighborhood = neighborhood;
     const hood = NEIGHBORHOOD_BY_ID[neighborhood];
-    const spawn = this.buildingStore.findOpenStreetSpawn(
-      anchorLng,
-      anchorLat,
-      this.getGearRadius(),
-    );
-    this.lng = spawn.lng;
-    this.lat = spawn.lat;
+    const radius = this.getGearRadius();
+    const spawn = this.buildingStore.findOpenStreetSpawn(anchorLng, anchorLat, radius);
+    let targetLng = spawn.lng;
+    let targetLat = spawn.lat;
+    const targetHeading = spawn.heading ?? (hood.bearing * Math.PI) / 180;
+
+    if (applySessionJitter) {
+      const jitterEast =
+        Math.sin(targetHeading) * this.sessionJitterForward +
+        Math.cos(targetHeading) * this.sessionJitterLateral;
+      const jitterNorth =
+        Math.cos(targetHeading) * this.sessionJitterForward -
+        Math.sin(targetHeading) * this.sessionJitterLateral;
+      const candLng = targetLng + jitterEast / METERS_PER_DEG_LNG;
+      const candLat = targetLat + jitterNorth / METERS_PER_DEG_LAT;
+      const col = this.buildingStore.resolveCollision(candLng, candLat, radius);
+      if (!isInEastRiverWater(col.lng, col.lat)) {
+        targetLng = col.lng;
+        targetLat = col.lat;
+      }
+    }
+
+    this.lng = targetLng;
+    this.lat = targetLat;
     this.speed = 0;
-    this.heading = spawn.heading ?? (hood.bearing * Math.PI) / 180;
+    this.heading = targetHeading;
+    const now = performance.now();
+    this.flyStartedAt = now;
     this.pendingTeleportAnchor = {
       lng: anchorLng,
       lat: anchorLat,
-      setAt: performance.now(),
+      setAt: now,
+      retargetCount: 0,
     };
     this.buildingStore.loadStaticZone(neighborhood);
     this.buildingStore.ensureLoadedAround(this.lng, this.lat);
     this.idleRegroundCount = 0;
+    this.lastIdleRegroundAt = 0;
     this.spawnNpcsAround(this.lng, this.lat);
     this.map.flyToNeighborhood(
       neighborhood,
       this.lng,
       this.lat,
-      onArrive,
+      () => {
+        this.idleRegroundCount = 0;
+        this.lastIdleRegroundAt = 0;
+        onArrive?.();
+      },
       (this.heading * 180) / Math.PI,
     );
+    if (this.running) {
+      this.mp.sendState(this.buildStatePayload(), true, true);
+    }
   }
 
   public flyToNeighborhood(id: NeighborhoodId): void {
@@ -540,16 +717,24 @@ export class GameEngine {
     const on = this.map.toggle3DBuildings();
     this.sound.tick();
     this.ui.onToast(on ? 'Detailed 3D Brooklyn Buildings ON' : 'Pure Satellite Photography ON', 'neutral');
+    this.pushHud();
     return on;
   }
 
   public toggleLookAngle(): LookAngle {
+    if (this.map.cameraMode !== 'third-person') {
+      this.sound.tick();
+      this.ui.onToast('Look angle applies in 3rd-Person mode (press C)', 'neutral');
+      this.pushHud();
+      return this.map.lookAngle;
+    }
     const angle = this.map.toggleLookAngle();
     this.sound.tick();
     this.ui.onToast(
       angle === 'forward' ? 'Looking Ahead (Street View)' : 'Looking Down (Sidewalk View)',
       'neutral',
     );
+    this.pushHud();
     return angle;
   }
 
@@ -560,6 +745,7 @@ export class GameEngine {
       mode === 'stylized' ? 'Stylized 3D Brooklyn World ON' : 'Esri Satellite Ground ON',
       'neutral',
     );
+    this.pushHud();
     return mode;
   }
 
@@ -605,6 +791,9 @@ export class GameEngine {
 
   public toggleCam(): CameraMode {
     const mode = this.map.cycleCameraMode();
+    if (mode === 'overhead') {
+      this.flyStartedAt = performance.now();
+    }
     this.sound.tick();
     const label =
       mode === 'third-person'
@@ -613,11 +802,14 @@ export class GameEngine {
           ? 'GTA Chase Camera'
           : 'Overhead Map View';
     this.ui.onToast(label, 'neutral');
+    this.pushHud();
     return mode;
   }
 
   public toggleMute(): boolean {
-    return this.sound.toggleMute();
+    const muted = this.sound.toggleMute();
+    this.pushHud();
+    return muted;
   }
 
   public getLeaderboard(): LeaderboardEntry[] {
@@ -634,13 +826,14 @@ export class GameEngine {
   }
 
   public openNearestVenue(): void {
-    if (!this.nearestVenue || this.activeMinigame !== 'none') return;
+    if (!this.nearestVenue || this.modalOpen || this.activeMinigame !== 'none') return;
     this.inVenueId = this.nearestVenue.id;
     this.statusText = `At ${this.nearestVenue.name}`;
     this.speed = 0;
     this.sound.venueChime();
     this.ui.onOpenVenue(this.nearestVenue);
-    this.mp.sendState(this.buildStatePayload(), false);
+    this.mp.sendState(this.buildStatePayload(), true, true);
+    this.pushHud();
   }
 
   public executeVenueAction(venue: Venue, action: VenueAction): { ok: boolean; reason?: string } {
@@ -696,11 +889,12 @@ export class GameEngine {
     );
 
     this.submitScoreSnapshot();
+    this.pushHud();
     return { ok: true };
   }
 
   public startFeedMinigame(): void {
-    if (this.modalOpen || this.activeMinigame === 'feed') return;
+    if (this.modalOpen || this.activeMinigame !== 'none') return;
     const cdSec = this.getFeedCooldownRemainingSec();
     if (cdSec > 0) {
       this.sound.tick();
@@ -717,10 +911,11 @@ export class GameEngine {
     this.speed = 0;
     this.statusText = 'Feeding baby';
     this.sound.tick();
+    this.pushHud();
   }
 
   public startBurpMinigame(): void {
-    if (this.modalOpen || this.activeMinigame === 'burp') return;
+    if (this.modalOpen || this.activeMinigame !== 'none') return;
     const cdSec = this.getBurpCooldownRemainingSec();
     if (cdSec > 0) {
       this.sound.tick();
@@ -756,6 +951,7 @@ export class GameEngine {
     this.feedHolding = false;
     this.burpFinished = false;
     this.statusText = 'Cruising';
+    this.pushHud();
   }
 
   public triggerBurpPat(): void {
@@ -811,6 +1007,7 @@ export class GameEngine {
     this.ui.onToast(`FED! +${pts} pts — Hit [B] to Burp!`, 'gold');
     this.mp.sendActionEvent('care', `${this.playerName} fed baby mid-stroll (+${pts})`);
     this.submitScoreSnapshot();
+    this.pushHud();
   }
 
   private finishBurpMinigame(): void {
@@ -841,10 +1038,14 @@ export class GameEngine {
       }
       this.submitScoreSnapshot();
     } else {
-      this.ui.onToast(`Burp missed (${hits}/3). Try again!`, 'danger');
+      this.fedInWindow = false;
+      this.burpReadyTimer = 0;
+      this.burpCooldownUntil = Date.now() + BURP_FAIL_COOLDOWN_MS;
+      this.ui.onToast(`Burp missed (${hits}/3). Try again soon!`, 'danger');
       this.adjustAngry(0.25);
     }
     this.burpReadyTimer = 0;
+    this.pushHud();
   }
 
   private triggerGoldenNap(): void {
@@ -862,6 +1063,9 @@ export class GameEngine {
   }
 
   private triggerMeltdown(): void {
+    this.cancelMinigame();
+    this.ui.onCloseModals();
+
     this.sound.meltdownBoom();
     this.ui.onBanner('MELTDOWN', 'RESPAWNING AT BROWNSTONE STOOP', 'meltdown');
     this.mp.sendActionEvent('meltdown', `${this.playerName} hit 4★ BABY MELTDOWN!`);
@@ -882,19 +1086,28 @@ export class GameEngine {
     this.lng = spawn.lng;
     this.lat = spawn.lat;
     this.heading = spawn.heading ?? (hood.bearing * Math.PI) / 180;
+    const now = performance.now();
+    this.flyStartedAt = now;
+    this.idleRegroundCount = 0;
+    this.lastIdleRegroundAt = 0;
     this.pendingTeleportAnchor = {
       lng: hood.lng,
       lat: hood.lat,
-      setAt: performance.now(),
+      setAt: now,
+      retargetCount: 0,
     };
     this.map.flyToNeighborhood(
       this.neighborhood,
       this.lng,
       this.lat,
-      undefined,
+      () => {
+        this.idleRegroundCount = 0;
+        this.lastIdleRegroundAt = 0;
+      },
       (this.heading * 180) / Math.PI,
     );
     this.submitScoreSnapshot();
+    this.pushHud();
   }
 
   private addScore(pts: number): void {
@@ -930,19 +1143,19 @@ export class GameEngine {
     });
   }
 
-  private buildStatePayload() {
-    return {
-      lng: this.lng,
-      lat: this.lat,
-      heading: this.heading,
-      speed: this.speed,
-      score: this.score,
-      angryStars: Math.floor(this.angryLevel),
-      gearId: this.gearId,
-      statusText: this.statusText,
-      inVenueId: this.inVenueId,
-      neighborhood: this.neighborhood,
-    };
+  private buildStatePayload(): PlayerStatePayload {
+    const p = this.statePayloadScratch;
+    p.lng = this.lng;
+    p.lat = this.lat;
+    p.heading = this.heading;
+    p.speed = this.speed;
+    p.score = this.score;
+    p.angryStars = Math.floor(this.angryLevel);
+    p.gearId = this.gearId;
+    p.statusText = this.statusText;
+    p.inVenueId = this.inVenueId;
+    p.neighborhood = this.neighborhood;
+    return p;
   }
 
   private bindEvents(): void {
@@ -961,13 +1174,20 @@ export class GameEngine {
     if (!this.running) return;
 
     const code = e.code;
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
+    if (
+      !this.modalOpen &&
+      (code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight' ||
+        code === 'Space')
+    ) {
       e.preventDefault();
     }
 
     this.keys.add(code);
 
-    if (code === 'Space') {
+    if (code === 'Space' && !this.modalOpen) {
       if (this.activeMinigame === 'feed') this.feedHolding = true;
       else if (
         this.activeMinigame === 'burp' &&
@@ -980,19 +1200,29 @@ export class GameEngine {
 
     if (e.repeat) return;
 
-    if (code === 'KeyE' && !this.modalOpen) this.openNearestVenue();
-    else if (code === 'KeyF' && !this.modalOpen) this.startFeedMinigame();
-    else if (code === 'KeyB' && !this.modalOpen) this.startBurpMinigame();
+    if (code === 'Escape') {
+      if (this.activeMinigame !== 'none') this.cancelMinigame();
+      this.ui.onCloseModals();
+      return;
+    }
+
+    if (code === 'KeyM') {
+      this.toggleMute();
+      this.pushHud();
+      return;
+    }
+
+    if (this.modalOpen || this.activeMinigame !== 'none') return;
+
+    if (code === 'KeyE') this.openNearestVenue();
+    else if (code === 'KeyF') this.startFeedMinigame();
+    else if (code === 'KeyB') this.startBurpMinigame();
     else if (code === 'KeyV') this.toggleGroundStyle();
     else if (code === 'KeyQ') this.toggleLookAngle();
     else if (code === 'KeyC') this.toggleCam();
     else if (code === 'Digit1') this.flyToNeighborhood('brooklyn-heights');
     else if (code === 'Digit2') this.flyToNeighborhood('park-slope');
     else if (code === 'Digit3') this.flyToNeighborhood('williamsburg');
-    else if (code === 'Escape') {
-      if (this.activeMinigame !== 'none') this.cancelMinigame();
-      this.ui.onCloseModals();
-    }
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
@@ -1019,65 +1249,77 @@ export class GameEngine {
     this.interpolateRemotes(dt);
     this.findNearestVenue();
 
-    this.map.followPlayer(this.lng, this.lat, this.heading, dt, this.buildingStore);
-    this.buildingStore.ensureLoadedAround(this.lng, this.lat);
+    if (!this.modalOpen) {
+      this.map.followPlayer(this.lng, this.lat, this.heading, dt, this.buildingStore);
+      this.buildingStore.ensureLoadedAround(this.lng, this.lat);
 
-    const boosting =
-      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
-      this.energy > 4 &&
-      Math.abs(this.speed) > 2;
+      const boosting =
+        (this.keys.has('ShiftLeft') ||
+          this.keys.has('ShiftRight') ||
+          this.touchDirs.has('boost')) &&
+        this.energy > 4 &&
+        Math.abs(this.speed) > 2;
 
-    this.currentGroundY = this.elevationField.getPlayerGroundY(this.lng, this.lat);
-    const activeHotSpot = this.getActiveHotSpot();
-    this.hotSpotIdSet.clear();
-    for (let i = 0; i < ALL_NEIGHBORHOODS.length; i++) {
-      this.hotSpotIdSet.add(this.hotspots[ALL_NEIGHBORHOODS[i]].venueId);
+      this.currentGroundY = this.elevationField.getPlayerGroundY(this.lng, this.lat);
+      const activeHotSpot = this.getActiveHotSpot();
+      this.hotSpotIdSet.clear();
+      for (let i = 0; i < ALL_NEIGHBORHOODS.length; i++) {
+        this.hotSpotIdSet.add(this.hotspots[ALL_NEIGHBORHOODS[i]].venueId);
+      }
+
+      this.remoteArr.length = 0;
+      for (const rp of this.remotes.values()) {
+        this.remoteArr.push(rp);
+      }
+
+      const syncPlayer = this.playerSyncScratch;
+      syncPlayer.lng = this.lng;
+      syncPlayer.lat = this.lat;
+      syncPlayer.heading = this.heading;
+      syncPlayer.speed = this.speed;
+      syncPlayer.gearId = this.gearId;
+      syncPlayer.groundY = this.currentGroundY;
+      syncPlayer.pitchRad = this.currentPitchRad;
+
+      const cutawayActive =
+        (this.map.cameraMode === 'third-person' || this.map.cameraMode === 'chase') &&
+        this.map.isCameraOccluded();
+
+      this.layer3D.syncFrame(
+        dt,
+        syncPlayer,
+        this.remoteArr,
+        this.npcs,
+        this.hotSpotIdSet,
+        this.map.getCameraLocalPos(this.currentGroundY),
+        cutawayActive,
+        this.map.cameraMode,
+      );
+
+      const localRender = this.localRenderScratch;
+      localRender.lng = this.lng;
+      localRender.lat = this.lat;
+      localRender.heading = this.heading;
+      localRender.speed = this.speed;
+      localRender.gearId = this.gearId;
+      localRender.name = this.playerName;
+      localRender.angryLevel = this.angryLevel;
+      localRender.boosting = boosting;
+      localRender.wakePhase = this.wakePhase;
+      localRender.hotSpotVenueId = activeHotSpot.venueId;
+      localRender.hotSpotVenueIds = this.hotSpotIdSet;
+      localRender.nearestVenueId = this.nearestVenue?.id ?? null;
+      localRender.inVenueId = this.inVenueId;
+
+      this.renderer.render(
+        dt,
+        this.map,
+        localRender,
+        this.remoteArr,
+        this.buildingStore,
+        this.fastProjectWorldToScreen,
+      );
     }
-
-    this.remoteArr.length = 0;
-    for (const rp of this.remotes.values()) {
-      this.remoteArr.push(rp);
-    }
-    this.layer3D.syncFrame(
-      dt,
-      {
-        lng: this.lng,
-        lat: this.lat,
-        heading: this.heading,
-        speed: this.speed,
-        gearId: this.gearId,
-        groundY: this.currentGroundY,
-        pitchRad: this.currentPitchRad,
-      },
-      this.remoteArr,
-      this.npcs,
-      this.hotSpotIdSet,
-      this.map.getCameraLocalPos(this.currentGroundY),
-      this.map.cameraMode === 'third-person',
-      this.map.cameraMode,
-    );
-
-    this.renderer.render(
-      dt,
-      this.map,
-      {
-        lng: this.lng,
-        lat: this.lat,
-        heading: this.heading,
-        speed: this.speed,
-        gearId: this.gearId,
-        name: this.playerName,
-        angryLevel: this.angryLevel,
-        boosting,
-        wakePhase: this.wakePhase,
-        hotSpotVenueId: activeHotSpot.venueId,
-        hotSpotVenueIds: this.hotSpotIdSet,
-        nearestVenueId: this.nearestVenue?.id ?? null,
-        inVenueId: this.inVenueId,
-      },
-      this.remoteArr,
-      this.buildingStore,
-    );
 
     this.mp.sendState(this.buildStatePayload(), Math.abs(this.speed) > 0.5);
 
@@ -1094,7 +1336,7 @@ export class GameEngine {
     const pitchLerp = Math.min(1, dt * 8);
     this.currentPitchRad += (slope.pitchRad - this.currentPitchRad) * pitchLerp;
 
-    if (this.modalOpen || this.activeMinigame !== 'none' || this.map.isFlying()) {
+    if (this.modalOpen || this.activeMinigame !== 'none') {
       this.speed *= Math.max(0, 1 - dt * 6);
       return;
     }
@@ -1105,8 +1347,23 @@ export class GameEngine {
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchDirs.has('left');
     const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchDirs.has('right');
     const shift = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchDirs.has('boost');
+    const hasDriveInput = up || down || left || right;
 
-    if (up || down || left || right) {
+    if (this.map.isFlying()) {
+      if (hasDriveInput && performance.now() - this.flyStartedAt > 450) {
+        this.pendingTeleportAnchor = null;
+        this.map.map.stop();
+        if (this.map.isFlying()) {
+          this.map.map.jumpTo({ center: [this.lng, this.lat] });
+        }
+      }
+      if (this.map.isFlying()) {
+        this.speed *= Math.max(0, 1 - dt * 6);
+        return;
+      }
+    }
+
+    if (hasDriveInput) {
       this.pendingTeleportAnchor = null;
     }
 
@@ -1156,8 +1413,34 @@ export class GameEngine {
 
       // Solid NYC building wall-sliding collision check
       const col = this.buildingStore.resolveCollision(nextLng, nextLat, this.getGearRadius());
-      this.lng = col.lng;
-      this.lat = col.lat;
+      let resolvedLng = col.lng;
+      let resolvedLat = col.lat;
+
+      // East River western shoreline guard (allows walkable WATERFRONT_PIER_ZONES)
+      if (isInEastRiverWater(resolvedLng, resolvedLat)) {
+        if (!isInEastRiverWater(this.lng, resolvedLat)) {
+          resolvedLng = this.lng;
+        } else if (!isInEastRiverWater(resolvedLng, this.lat)) {
+          resolvedLat = this.lat;
+        } else {
+          const shoreLng = getEastRiverMinLng(resolvedLat);
+          if (resolvedLng < shoreLng && !isInEastRiverWater(shoreLng, resolvedLat)) {
+            resolvedLng = shoreLng;
+          } else {
+            resolvedLng = this.lng;
+            resolvedLat = this.lat;
+          }
+        }
+        this.speed *= 0.55;
+        const now = performance.now();
+        if (now - this.lastWallToastAt > 2400) {
+          this.lastWallToastAt = now;
+          this.ui.onToast('Easy — East River waterfront edge!', 'neutral');
+        }
+      }
+
+      this.lng = resolvedLng;
+      this.lat = resolvedLat;
 
       if (col.collided) {
         const dotIntoWall = vxEast * col.normalX + vzSouth * col.normalZ;
@@ -1181,7 +1464,12 @@ export class GameEngine {
         }
       }
 
-      this.neighborhood = getNearestNeighborhood(this.lng, this.lat);
+      const nextNeighborhood = getNearestNeighborhood(this.lng, this.lat);
+      if (nextNeighborhood !== this.neighborhood) {
+        this.neighborhood = nextNeighborhood;
+        this.idleRegroundCount = 0;
+        this.lastIdleRegroundAt = 0;
+      }
       this.statusText = boosting ? 'Espresso Boost!' : `Rolling ${gear.shortName}`;
     }
   }
@@ -1217,25 +1505,30 @@ export class GameEngine {
       return;
     }
 
-    if (this.activeMinigame === 'none' && !this.modalOpen) {
+    const careOrModalPaused = this.activeMinigame !== 'none' || this.modalOpen;
+    if (!careOrModalPaused) {
       this.wakeElapsed += dt;
     }
 
     if (this.wakeElapsed < 22) {
       this.wakePhase = 'fresh';
       // Smooth strolling slightly calms baby
-      if (Math.abs(this.speed) > 4 && Math.abs(this.speed) < 20) {
+      if (!careOrModalPaused && Math.abs(this.speed) > 4 && Math.abs(this.speed) < 20) {
         this.adjustAngry(-dt * 0.03 * (2 - gear.calmFactor));
       }
     } else if (this.wakeElapsed < 58) {
       this.wakePhase = 'hungry';
-      this.adjustAngry(dt * 0.036 * gear.calmFactor);
+      if (!careOrModalPaused) {
+        this.adjustAngry(dt * 0.036 * gear.calmFactor);
+      }
     } else {
       this.wakePhase = 'witching';
-      this.adjustAngry(dt * 0.088 * gear.calmFactor);
+      if (!careOrModalPaused) {
+        this.adjustAngry(dt * 0.088 * gear.calmFactor);
+      }
     }
 
-    if (this.meltdownCountdown !== null) {
+    if (!careOrModalPaused && this.meltdownCountdown !== null) {
       this.meltdownCountdown -= dt;
       if (this.meltdownCountdown <= 0) {
         this.triggerMeltdown();
@@ -1280,44 +1573,62 @@ export class GameEngine {
     const now = performance.now();
     const gear = GEAR_BY_ID[this.gearId];
     this.npcSimFrame++;
-    const frameMod = this.npcSimFrame & 3;
+    const frameMod4 = this.npcSimFrame & 3;
+    const frameMod2 = this.npcSimFrame & 1;
+    const midDistSq = 75 * 75;
     const farDistSq = 150 * 150;
     const wrapDistSq = 220 * 220;
     const bumpDistSq = 4.5 * 4.5;
+    const invMetersLng = 1 / METERS_PER_DEG_LNG;
+    const invMetersLat = 1 / METERS_PER_DEG_LAT;
+    const playerLng = this.lng;
+    const playerLat = this.lat;
+    const fastStroller = Math.abs(this.speed) > 6.5;
+    const npcs = this.npcs;
+    const turnDelta = Math.PI * 0.52;
 
-    for (let i = 0; i < this.npcs.length; i++) {
-      const npc = this.npcs[i];
-      const dx = (npc.lng - this.lng) * METERS_PER_DEG_LNG;
-      const dy = (npc.lat - this.lat) * METERS_PER_DEG_LAT;
+    for (let i = 0; i < npcs.length; i++) {
+      const npc = npcs[i];
+      const dx = (npc.lng - playerLng) * METERS_PER_DEG_LNG;
+      const dy = (npc.lat - playerLat) * METERS_PER_DEG_LAT;
       const distSq = dx * dx + dy * dy;
 
       let stepDt = dt;
       if (distSq > farDistSq) {
-        if ((npc.id & 3) !== frameMod) continue;
+        if ((npc.id & 3) !== frameMod4) continue;
         stepDt = dt * 4;
+      } else if (distSq > midDistSq) {
+        if ((npc.id & 1) !== frameMod2) continue;
+        stepDt = dt * 2;
       }
 
-      const nextLng = npc.lng + (Math.sin(npc.heading) * npc.speed * stepDt) / METERS_PER_DEG_LNG;
-      const nextLat = npc.lat + (Math.cos(npc.heading) * npc.speed * stepDt) / METERS_PER_DEG_LAT;
-      const col = this.buildingStore.resolveCollision(nextLng, nextLat, 0.9);
-      npc.lng = col.lng;
-      npc.lat = col.lat;
-      if (col.collided) {
-        npc.heading += (npc.id % 2 === 0 ? 1 : -1) * (Math.PI * 0.52);
-      } else if (Math.random() < stepDt * 0.16) {
-        npc.heading += (Math.random() - 0.5) * 0.55;
+      const stepDist = npc.speed * stepDt;
+      const nextLng = npc.lng + Math.sin(npc.heading) * stepDist * invMetersLng;
+      const nextLat = npc.lat + Math.cos(npc.heading) * stepDist * invMetersLat;
+
+      if (
+        this.buildingStore.isInsideAnyBuilding(nextLng, nextLat, 0.9) ||
+        isInEastRiverWater(nextLng, nextLat)
+      ) {
+        npc.heading += (npc.id & 1) === 0 ? turnDelta : -turnDelta;
+      } else {
+        npc.lng = nextLng;
+        npc.lat = nextLat;
+        if (Math.random() < stepDt * 0.16) {
+          npc.heading += (Math.random() - 0.5) * 0.55;
+        }
       }
 
       // Wrap far NPCs back around player
-      const ndx = (npc.lng - this.lng) * METERS_PER_DEG_LNG;
-      const ndy = (npc.lat - this.lat) * METERS_PER_DEG_LAT;
+      const ndx = (npc.lng - playerLng) * METERS_PER_DEG_LNG;
+      const ndy = (npc.lat - playerLat) * METERS_PER_DEG_LAT;
       const nextDistSq = ndx * ndx + ndy * ndy;
       if (nextDistSq > wrapDistSq) {
         const angle = Math.random() * Math.PI * 2;
         const wrapDist = 140 + Math.random() * 25;
         const safe = this.buildingStore.findSafeStreetPoint(
-          this.lng + (Math.cos(angle) * wrapDist) / METERS_PER_DEG_LNG,
-          this.lat + (Math.sin(angle) * wrapDist) / METERS_PER_DEG_LAT,
+          playerLng + Math.cos(angle) * wrapDist * invMetersLng,
+          playerLat + Math.sin(angle) * wrapDist * invMetersLat,
           1.2,
         );
         npc.lng = safe.lng;
@@ -1326,7 +1637,7 @@ export class GameEngine {
       }
 
       // Slight jostle if local stroller bumps fast into an NPC
-      if (nextDistSq < bumpDistSq && Math.abs(this.speed) > 6.5 && now - this.lastBumpAt > 1800) {
+      if (nextDistSq < bumpDistSq && fastStroller && now - this.lastBumpAt > 1800) {
         this.lastBumpAt = now;
         const bumpAngry = (1.15 - gear.suspension) * 0.4;
         this.adjustAngry(Math.max(0.06, bumpAngry));

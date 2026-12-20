@@ -4,12 +4,14 @@ import { lngLatToLocal } from '../game/buildingStore';
 export interface BqePromenadeHandle {
   group: THREE.Group;
   animate: (dt: number, time: number) => void;
+  corridorBounds?: Array<{ object: THREE.Object3D; bounds: THREE.Box3 }>;
 }
 
 interface GeomAccum {
   pos: number[];
   norm: number[];
   col: number[];
+  idx: number[];
 }
 
 interface Pt2 {
@@ -45,18 +47,21 @@ interface CorridorPath {
   };
 }
 
-const PROMENADE_COORDS: ReadonlyArray<readonly [number, number]> = [
-  [-73.9983, 40.6912],
-  [-73.9975, 40.6928],
-  [-73.9968, 40.6946],
-  [-73.9963, 40.6964],
-  [-73.9958, 40.6980],
-  [-73.9952, 40.6995],
-  [-73.9942, 40.7007],
+export const PROMENADE_COORDS: ReadonlyArray<readonly [number, number]> = [
+  [-73.99945, 40.6914],
+  [-73.99928, 40.6930],
+  [-73.99898, 40.6943],
+  [-73.99858, 40.6952],
+  [-73.99808, 40.6960],
+  [-73.99752, 40.6972],
+  [-73.99702, 40.6984],
+  [-73.99655, 40.6995],
+  [-73.99588, 40.70005],
+  [-73.99535, 40.7007],
 ];
 
 const DUMBO_VIADUCT_COORDS: ReadonlyArray<readonly [number, number]> = [
-  [-73.9942, 40.7007],
+  [-73.99535, 40.7007],
   [-73.9918, 40.7016],
   [-73.9882, 40.7013],
   [-73.9840, 40.7002],
@@ -74,7 +79,7 @@ const WILLIAMSBURG_VIADUCT_COORDS: ReadonlyArray<readonly [number, number]> = [
 const _tmpColor = new THREE.Color();
 
 function makeAccum(): GeomAccum {
-  return { pos: [], norm: [], col: [] };
+  return { pos: [], norm: [], col: [], idx: [] };
 }
 
 function hexRgb(hex: string, shade = 1.0): [number, number, number] {
@@ -85,9 +90,15 @@ function hexRgb(hex: string, shade = 1.0): [number, number, number] {
 function accumToGeometry(acc: GeomAccum): THREE.BufferGeometry | null {
   if (acc.pos.length === 0) return null;
   const geo = new THREE.BufferGeometry();
+  const vertCount = acc.pos.length / 3;
   geo.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(acc.norm, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
+  geo.setIndex(
+    vertCount > 65535
+      ? new THREE.Uint32BufferAttribute(acc.idx, 1)
+      : new THREE.Uint16BufferAttribute(acc.idx, 1),
+  );
   geo.computeBoundingSphere();
   return geo;
 }
@@ -121,9 +132,11 @@ function pushTri(
   g: number,
   b: number,
 ): void {
+  const base = acc.pos.length / 3;
   acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
   acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
   acc.col.push(r, g, b, r, g, b, r, g, b);
+  acc.idx.push(base, base + 1, base + 2);
 }
 
 function pushQuad(
@@ -147,8 +160,11 @@ function pushQuad(
   g: number,
   b: number,
 ): void {
-  pushTri(acc, ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, r, g, b);
-  pushTri(acc, ax, ay, az, cx, cy, cz, dx, dy, dz, nx, ny, nz, r, g, b);
+  const base = acc.pos.length / 3;
+  acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
+  acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  acc.col.push(r, g, b, r, g, b, r, g, b, r, g, b);
+  acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
 }
 
 function pushBox(
@@ -782,7 +798,7 @@ function buildTripleCantileverPromenade(
       pushAlignedBox(matteAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, bp.nz, -3.72, -3.58, -1.35, 1.35, 25.02, 25.56, '#7d5838');
       // Bench cast-iron legs & armrests
       for (const lv of [-1.2, 0, 1.2]) {
-        pushAlignedBox(steelAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, p.nz, -3.65, -2.95, lv - 0.06, lv + 0.06, 24.5, 24.94, '#243a30');
+        pushAlignedBox(steelAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, bp.nz, -3.65, -2.95, lv - 0.06, lv + 0.06, 24.5, 24.94, '#243a30');
       }
       pushAlignedBox(steelAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, bp.nz, -3.65, -2.95, -1.32, -1.24, 25.02, 25.24, '#243a30');
       pushAlignedBox(steelAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, bp.nz, -3.65, -2.95, 1.24, 1.32, 25.02, 25.24, '#243a30');
@@ -957,17 +973,9 @@ export function createBqePromenade(): BqePromenadeHandle {
   const group = new THREE.Group();
   group.name = 'bqe-promenade-system';
 
-  const matteAcc = makeAccum();
-  const steelAcc = makeAccum();
-  const lampAcc = makeAccum();
-
   const promPath = buildCorridorPath(PROMENADE_COORDS);
   const dumboPath = buildCorridorPath(DUMBO_VIADUCT_COORDS);
   const williamsburgPath = buildCorridorPath(WILLIAMSBURG_VIADUCT_COORDS);
-
-  buildTripleCantileverPromenade(matteAcc, steelAcc, lampAcc, promPath);
-  buildElevatedViaduct(matteAcc, steelAcc, lampAcc, dumboPath, 13.5, 20.0, 32, '#4c5b55', 0.48);
-  buildElevatedViaduct(matteAcc, steelAcc, lampAcc, williamsburgPath, 12.5, 21.0, 30, '#44534c', 0.52);
 
   const matteMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
@@ -981,12 +989,42 @@ export function createBqePromenade(): BqePromenadeHandle {
     vertexColors: true,
   });
 
-  const matteMesh = makeMesh(matteAcc, matteMat, 'bqe-concrete-matte');
-  const steelMesh = makeMesh(steelAcc, steelMat, 'bqe-steel-iron');
-  const lampMesh = makeMesh(lampAcc, lampMat, 'bqe-lamps');
-  if (matteMesh) group.add(matteMesh);
-  if (steelMesh) group.add(steelMesh);
-  if (lampMesh) group.add(lampMesh);
+  const buildCorridorGroup = (
+    name: string,
+    buildFn: (matteAcc: GeomAccum, steelAcc: GeomAccum, lampAcc: GeomAccum) => void,
+  ): { object: THREE.Group; bounds: THREE.Box3 } => {
+    const mAcc = makeAccum();
+    const sAcc = makeAccum();
+    const lAcc = makeAccum();
+    buildFn(mAcc, sAcc, lAcc);
+
+    const corridorGroup = new THREE.Group();
+    corridorGroup.name = name;
+    const matteMesh = makeMesh(mAcc, matteMat, `${name}-matte`);
+    const steelMesh = makeMesh(sAcc, steelMat, `${name}-steel`);
+    const lampMesh = makeMesh(lAcc, lampMat, `${name}-lamps`);
+    if (matteMesh) corridorGroup.add(matteMesh);
+    if (steelMesh) corridorGroup.add(steelMesh);
+    if (lampMesh) corridorGroup.add(lampMesh);
+    corridorGroup.updateMatrixWorld(true);
+    corridorGroup.matrixAutoUpdate = false;
+    group.add(corridorGroup);
+
+    const bounds = new THREE.Box3().setFromObject(corridorGroup);
+    return { object: corridorGroup, bounds };
+  };
+
+  const corridorBounds: Array<{ object: THREE.Object3D; bounds: THREE.Box3 }> = [
+    buildCorridorGroup('bqe-corridor-promenade', (m, s, l) => {
+      buildTripleCantileverPromenade(m, s, l, promPath);
+    }),
+    buildCorridorGroup('bqe-corridor-dumbo', (m, s, l) => {
+      buildElevatedViaduct(m, s, l, dumboPath, 13.5, 20.0, 32, '#4c5b55', 0.48);
+    }),
+    buildCorridorGroup('bqe-corridor-williamsburg', (m, s, l) => {
+      buildElevatedViaduct(m, s, l, williamsburgPath, 12.5, 21.0, 30, '#44534c', 0.52);
+    }),
+  ];
 
   // --- Animated BQE Traffic (32 vehicles across all 4 decks) ---
   const vehicles: TrafficVehicle[] = [];
@@ -1144,6 +1182,7 @@ export function createBqePromenade(): BqePromenadeHandle {
 
   return {
     group,
+    corridorBounds,
     animate: (dt: number, _time: number) => {
       updateTraffic(dt);
     },

@@ -4,6 +4,7 @@ import { lngLatToLocal } from '../game/buildingStore';
 export interface BrooklynWaterfrontHandle {
   group: THREE.Group;
   animate: (dt: number, time: number) => void;
+  reground?: (getTerrainY: (lng: number, lat: number) => number) => void;
 }
 
 export interface WaterfrontPierZone {
@@ -205,6 +206,7 @@ interface GeomAccum {
   pos: number[];
   norm: number[];
   col: number[];
+  idx: number[];
 }
 
 interface Vec3 {
@@ -226,7 +228,7 @@ interface LocalFrame {
 const _tmpColor = new THREE.Color();
 
 function makeAccum(): GeomAccum {
-  return { pos: [], norm: [], col: [] };
+  return { pos: [], norm: [], col: [], idx: [] };
 }
 
 function hexRgb(hex: string, shade = 1.0): [number, number, number] {
@@ -237,9 +239,15 @@ function hexRgb(hex: string, shade = 1.0): [number, number, number] {
 function accumToGeometry(acc: GeomAccum): THREE.BufferGeometry | null {
   if (acc.pos.length === 0) return null;
   const geo = new THREE.BufferGeometry();
+  const vertCount = acc.pos.length / 3;
   geo.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(acc.norm, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
+  geo.setIndex(
+    vertCount > 65535
+      ? new THREE.Uint32BufferAttribute(acc.idx, 1)
+      : new THREE.Uint16BufferAttribute(acc.idx, 1),
+  );
   geo.computeBoundingSphere();
   return geo;
 }
@@ -267,13 +275,15 @@ function pushTri(
   const crossX = uy * vz - uz * vy;
   const crossY = uz * vx - ux * vz;
   const crossZ = ux * vy - uy * vx;
-  if (crossX * nx + crossY * ny + crossZ * nz < 0) {
-    acc.pos.push(ax, ay, az, cx, cy, cz, bx, by, bz);
-  } else {
-    acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-  }
+  const base = acc.pos.length / 3;
+  acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
   acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
   acc.col.push(r, g, b, r, g, b, r, g, b);
+  if (crossX * nx + crossY * ny + crossZ * nz < 0) {
+    acc.idx.push(base, base + 2, base + 1);
+  } else {
+    acc.idx.push(base, base + 1, base + 2);
+  }
 }
 
 function pushQuad(
@@ -285,8 +295,20 @@ function pushQuad(
   nx: number, ny: number, nz: number,
   r: number, g: number, b: number,
 ): void {
-  pushTri(acc, ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, r, g, b);
-  pushTri(acc, ax, ay, az, cx, cy, cz, dx, dy, dz, nx, ny, nz, r, g, b);
+  const ux = bx - ax, uy = by - ay, uz = bz - az;
+  const vx = cx - ax, vy = cy - ay, vz = cz - az;
+  const crossX = uy * vz - uz * vy;
+  const crossY = uz * vx - ux * vz;
+  const crossZ = ux * vy - uy * vx;
+  const base = acc.pos.length / 3;
+  acc.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
+  acc.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  acc.col.push(r, g, b, r, g, b, r, g, b, r, g, b);
+  if (crossX * nx + crossY * ny + crossZ * nz < 0) {
+    acc.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+  } else {
+    acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
 }
 
 function pushHex(
@@ -766,15 +788,21 @@ function finalizeSection(name: string, sec: SectionAccum, mats: WaterfrontMateri
 // ============================================================================
 
 function buildJanesCarousel(sec: SectionAccum, mats: WaterfrontMaterials, parent: THREE.Group): THREE.Group {
+  const jcZone = WATERFRONT_PIER_ZONES[1];
+  const deckY = jcZone.deckY;
+  pushPierSlab(sec.matte, sec.piling, jcZone.polygon, -8.5, deckY, '#c9c3b8', '#8f887d', 10);
+  pushPerimeterRailings(sec.steel, jcZone.polygon, deckY, 1.15, '#2d373d', 6, new Set([0, 1, 2]));
+  // Waterfront promenade lamp on Jane's Carousel pier east walkway
+  pushParkLamp(sec.steel, sec.lamp, -73.99215, 40.70452, deckY);
+
   const f = makeFrame(-73.99238, 40.70444, -0.1);
-  const deckY = 1.75;
   const hw = 10.8;
   const hd = 10.95;
   const roofBot = deckY + 8.3;
   const roofTop = deckY + 9.4;
 
   // Plinth & waterfront step deck around pavilion
-  pushOrientedBox(sec.matte, f, -hw - 2.4, hw + 2.4, -2.5, deckY, -hd - 2.4, hd + 2.4, '#c7c1b6', 0.98);
+  pushOrientedBox(sec.matte, f, -hw - 2.4, hw + 2.4, -8.5, deckY, -hd - 2.4, hd + 2.4, '#c7c1b6', 0.98);
   pushOrientedBox(sec.matte, f, -hw - 0.3, hw + 0.3, deckY, deckY + 0.14, -hd - 0.3, hd + 0.3, '#dcd7cd', 1.0);
 
   // Translucent Jean Nouvel acrylic enclosure (custom MeshLambertMaterial with opacity 0.30)
@@ -873,7 +901,7 @@ function buildEmpireStores(sec: SectionAccum): void {
   const f = makeFrame(-73.99167, 40.70362, -2.7);
   const hu = 70.1; // 140.3m total length E-W
   const hv = 31.2; // 62.5m total depth N-S
-  const baseY = -2.0;
+  const baseY = -8.0;
   const brickTop = 17.6;
 
   // Main 19th-century weathered red-brown brick coffee warehouse mass
@@ -949,7 +977,7 @@ function buildStAnnsWarehouse(sec: SectionAccum): void {
   // Note: deg=-91.1° => u points roughly South (along 59.1m), v points roughly West (Old Dock St / Brooklyn Bridge), -v points East (New Dock St / Empire Stores)
   const hu = 29.5;
   const hv = 28.0;
-  const baseY = -2.0;
+  const baseY = -8.0;
   const brickTop = 9.2;
   const glassTop = 13.4;
 
@@ -997,10 +1025,10 @@ function buildStAnnsWarehouse(sec: SectionAccum): void {
 
 function buildClocktowerBuilding(sec: SectionAccum): void {
   const f = makeFrame(-73.99021, 40.70356, 88.1);
-  // deg=88.1° => u points roughly North (along 62.4m), v points roughly West (along 45.4m)
+  // deg=88.1° => u points roughly North (along 62.4m), v points roughly East (along 45.4m)
   const hu = 31.2;
   const hv = 22.7;
-  const baseY = -2.0;
+  const baseY = -8.0;
   const mainTop = 49.5;
 
   // 12-story pale creamy ivory-grey reinforced concrete Gair loft block
@@ -1029,9 +1057,7 @@ function buildClocktowerBuilding(sec: SectionAccum): void {
   const tw = 8.4;
   const twBase = mainTop;
   const twTop = 68.5;
-  const vOff = 4.2; // shifted slightly toward waterfront (-v is East, +v is West — check: deg=88.1 -> u=N, v=(−uz, ux)=(-(-1), 0)=(+1,0)=East!)
-  // Wait: ux = cos(88.1°)≈0.03, uz = -sin(88.1°)≈-1. So vx = -uz = +1 (East), vz = ux = +0.03.
-  // Thus waterfront West is -v! Shift tower slightly to -vOff.
+  const vOff = 4.2;
   const tv0 = -vOff - tw;
   const tv1 = -vOff + tw;
   pushOrientedBox(sec.matte, f, -tw, tw, twBase, twTop, tv0, tv1, '#dfd9cc', 1.02);
@@ -1077,7 +1103,7 @@ function buildClocktowerBuilding(sec: SectionAccum): void {
 
 function buildFultonFerryAndRiverCafe(sec: SectionAccum): void {
   const ffZone = WATERFRONT_PIER_ZONES[0];
-  pushPierSlab(sec.matte, sec.piling, ffZone.polygon, -2.5, ffZone.deckY, '#9a8062', '#6e5c48', 8);
+  pushPierSlab(sec.matte, sec.piling, ffZone.polygon, -8.5, ffZone.deckY, '#9a8062', '#6e5c48', 8);
   pushPerimeterRailings(sec.steel, ffZone.polygon, ffZone.deckY, 1.15, '#2b383e', 6, new Set([0, 1, 2, 3]));
 
   // NYC Ferry white curved barrel-vault canopy on Fulton Ferry pier
@@ -1090,7 +1116,7 @@ function buildFultonFerryAndRiverCafe(sec: SectionAccum): void {
 
   // Historic Fireboat House / Brooklyn Ice Cream Factory (BIN 3335858)
   const fb = makeFrame(-73.99413, 40.70349, 87.9);
-  pushOrientedBox(sec.matte, fb, -4.75, 4.75, -1.5, 4.6, -3.8, 3.8, '#f0ece1', 1.02);
+  pushOrientedBox(sec.matte, fb, -4.75, 4.75, -8.5, 4.6, -3.8, 3.8, '#f0ece1', 1.02);
   pushOrientedBox(sec.lamp, fb, -4.85, 4.85, 2.0, 3.2, -3.9, 3.9, '#ffdca0', 0.96);
   // Pitched terracotta-red hipped roof
   pushHex(
@@ -1116,8 +1142,8 @@ function buildFultonFerryAndRiverCafe(sec: SectionAccum): void {
 
   // The River Café floating barge & dining pavilion (BIN 3335852 & 3335854)
   const rc = makeFrame(-73.99476, 40.70383, -117.6);
-  // Dark steel floating barge hull
-  pushOrientedBox(sec.steel, rc, -19.0, 19.0, -2.0, 2.0, -11.5, 11.5, '#2d3338', 0.92);
+  // Dark steel floating barge hull extending deep below waterline
+  pushOrientedBox(sec.steel, rc, -19.0, 19.0, -8.5, 2.0, -11.5, 11.5, '#2d3338', 0.92);
   // Cream-white & mahogany glass dining room pavilion
   pushOrientedBox(sec.matte, rc, -16.5, 16.5, 2.0, 5.8, -9.2, 9.2, '#ebe4d6', 1.0);
   pushOrientedBox(sec.lamp, rc, -15.8, 15.8, 2.4, 5.0, -9.4, 9.4, '#ffe1a6', 0.96);
@@ -1141,7 +1167,7 @@ function buildFultonFerryAndRiverCafe(sec: SectionAccum): void {
   );
   // Lush garden terrace boxes beside annex
   const annex = makeFrame(-73.99441, 40.70377, -46.9);
-  pushOrientedBox(sec.matte, annex, -8.5, 8.5, 1.75, 4.9, -7.2, 7.2, '#5a3a28', 0.96);
+  pushOrientedBox(sec.matte, annex, -8.5, 8.5, -8.5, 4.9, -7.2, 7.2, '#5a3a28', 0.96);
   pushOrientedBox(sec.matte, annex, -8.0, 8.0, 4.9, 5.45, -6.7, 6.7, '#588248', 1.04);
 
   // Emily Warren Roebling Plaza (granite paved plaza beneath Brooklyn Bridge tower)
@@ -1151,16 +1177,13 @@ function buildFultonFerryAndRiverCafe(sec: SectionAccum): void {
     [-73.99325, 40.70438],
     [-73.99425, 40.70435],
   ];
-  pushPierSlab(sec.matte, sec.piling, plaza, -2.5, 1.72, '#cfc8bc', '#9c9488', 14);
+  pushPierSlab(sec.matte, sec.piling, plaza, -8.5, 1.72, '#cfc8bc', '#9c9488', 14);
 }
 
 function buildPebbleBeachAndMainStPark(sec: SectionAccum): void {
-  const jcZone = WATERFRONT_PIER_ZONES[1];
-  pushPierSlab(sec.matte, sec.piling, jcZone.polygon, -2.5, jcZone.deckY, '#c9c3b8', '#8f887d', 10);
-  pushPerimeterRailings(sec.steel, jcZone.polygon, jcZone.deckY, 1.15, '#2d373d', 6, new Set([0, 1, 2]));
-
   const pbZone = WATERFRONT_PIER_ZONES[2];
-  pushPierSlab(sec.matte, sec.piling, pbZone.polygon, -2.5, pbZone.deckY, '#c9c1b2', '#8a8275', 10);
+  const deckY = pbZone.deckY;
+  pushPierSlab(sec.matte, sec.piling, pbZone.polygon, -8.5, deckY, '#c9c1b2', '#8a8275', 10);
 
   // Main Street Park green lawn
   const msLawn: ReadonlyArray<readonly [number, number]> = [
@@ -1169,45 +1192,51 @@ function buildPebbleBeachAndMainStPark(sec: SectionAccum): void {
     [-73.98872, 40.70446],
     [-73.99025, 40.70472],
   ];
-  pushPolyOverlay(sec.matte, msLawn, 1.72, '#5c8c49', 1.03);
+  pushPolyOverlay(sec.matte, msLawn, deckY + 0.07, '#5c8c49', 1.03);
 
-  // Tiered weathered-wood Pebble Beach seating steps overlooking Manhattan Bridge
-  const pb = makeFrame(-73.99095, 40.70435, -18);
+  // Tiered weathered-wood Pebble Beach seating steps inside pebble-beach polygon overlooking Manhattan Bridge
+  const pb = makeFrame(-73.99105, 40.70412, 11.0);
   for (let i = 0; i < 4; i++) {
     pushOrientedBox(
       sec.matte,
       pb,
       -12.5,
       12.5,
-      0.2 + i * 0.42,
-      0.62 + i * 0.42,
+      deckY - 0.1 + i * 0.42,
+      deckY + 0.32 + i * 0.42,
       -3.6 + i * 1.15,
       -2.4 + i * 1.15,
       i % 2 === 0 ? '#a1876a' : '#937b61',
       1.0,
     );
   }
-  // Curved rocky riprap boulders along Pebble Beach shoreline
+  // Curved rocky riprap boulders hugging the actual Pebble Beach cove shoreline
   for (let i = 0; i < 16; i++) {
     const t = i / 15;
-    const lng = -73.99205 + t * 0.00145;
-    const lat = 40.70445 - Math.sin(t * Math.PI) * 0.00038;
+    const lng = -73.99178 + t * 0.00095;
+    const lat = 40.70414 + t * 0.00015 - Math.sin(t * Math.PI) * 0.00008;
     const p = lngLatToLocal(lng, lat);
-    pushWorldBox(sec.matte, p.x, 0.85, p.z, 2.2, 1.6, 1.8, i % 2 === 0 ? '#78736c' : '#66625c', 0.96);
+    pushWorldBox(sec.matte, p.x, deckY - 0.35, p.z, 2.1, 1.5, 1.7, i % 2 === 0 ? '#78736c' : '#66625c', 0.96);
   }
 
   // Colorful Main Street Pirate Ship Playground (matches aerial photo!)
   const pg = makeFrame(-73.99005, 40.70435, 12);
-  pushOrientedBox(sec.matte, pg, -11.5, 11.5, 1.72, 1.86, -6.5, 6.5, '#4b8fbd', 1.04); // blue safety surfacing
-  pushOrientedBox(sec.matte, pg, -6.2, 6.2, 1.86, 3.6, -2.4, 2.4, '#a66b3c', 1.02); // timber ship hull
-  pushOrientedBox(sec.matte, pg, -1.8, 1.8, 3.6, 4.9, -1.8, 1.8, '#c78c52', 1.04); // deck cabin
-  pushCylinder(sec.steel, pg.cx, 3.6, pg.cz, 0.16, 0.12, 8.8, 6, '#875732', 1.0, true); // ship mast
-  pushOrientedBox(sec.matte, pg, -3.2, 3.2, 6.0, 8.2, -0.15, 0.15, '#f2ede2', 1.05); // canvas sail
+  pushOrientedBox(sec.matte, pg, -11.5, 11.5, deckY + 0.07, deckY + 0.21, -6.5, 6.5, '#4b8fbd', 1.04); // blue safety surfacing
+  pushOrientedBox(sec.matte, pg, -6.2, 6.2, deckY + 0.21, deckY + 1.95, -2.4, 2.4, '#a66b3c', 1.02); // timber ship hull
+  pushOrientedBox(sec.matte, pg, -1.8, 1.8, deckY + 1.95, deckY + 3.25, -1.8, 1.8, '#c78c52', 1.04); // deck cabin
+  pushCylinder(sec.steel, pg.cx, deckY + 1.95, pg.cz, 0.16, 0.12, deckY + 7.15, 6, '#875732', 1.0, true); // ship mast
+  pushOrientedBox(sec.matte, pg, -3.2, 3.2, deckY + 4.35, deckY + 6.55, -0.15, 0.15, '#f2ede2', 1.05); // canvas sail
 
-  // Waterfront promenade lamps
-  for (let i = 0; i < 6; i++) {
-    const t = i / 5;
-    pushParkLamp(sec.steel, sec.lamp, -73.9922 + t * 0.0034, 40.70458, 1.72);
+  // Waterfront promenade lamps placed strictly inside the Pebble Beach & Main St Park pier polygon
+  const pebbleLampCoords: ReadonlyArray<readonly [number, number]> = [
+    [-73.99155, 40.70414],
+    [-73.99092, 40.70418],
+    [-73.99020, 40.70468],
+    [-73.98948, 40.70468],
+    [-73.98878, 40.70446],
+  ];
+  for (const [lng, lat] of pebbleLampCoords) {
+    pushParkLamp(sec.steel, sec.lamp, lng, lat, deckY + 0.05);
   }
 }
 
@@ -1215,10 +1244,11 @@ function buildPebbleBeachAndMainStPark(sec: SectionAccum): void {
 // SECTION 2: Piers 1, 2, 3 + 1 Hotel / Pierhouse + Squibb Park Bridge
 // ============================================================================
 
-function buildPier1AndHotel(sec: SectionAccum): void {
+function buildPier1(sec: SectionAccum): void {
   const p1 = WATERFRONT_PIER_ZONES[3];
-  pushPierSlab(sec.matte, sec.piling, p1.polygon, -2.5, p1.deckY, '#cec7ba', '#9c9487', 12);
-  pushPerimeterRailings(sec.steel, p1.polygon, p1.deckY, 1.15, '#2b393e', 6.5, new Set([3, 4, 5]));
+  const deckY = p1.deckY;
+  pushPierSlab(sec.matte, sec.piling, p1.polygon, -8.5, deckY, '#cec7ba', '#9c9487', 12);
+  pushPerimeterRailings(sec.steel, p1.polygon, deckY, 1.15, '#2b393e', 6.5, new Set([3, 4, 5]));
 
   // Harbor View Lawn (sculpted lush emerald meadow amphitheater)
   const hvl: ReadonlyArray<readonly [number, number]> = [
@@ -1227,7 +1257,7 @@ function buildPier1AndHotel(sec: SectionAccum): void {
     [-73.99672, 40.70262],
     [-73.99605, 40.70215],
   ];
-  pushPolyOverlay(sec.matte, hvl, 1.74, '#568a44', 1.04);
+  pushPolyOverlay(sec.matte, hvl, deckY + 0.09, '#568a44', 1.04);
 
   // Bridge View Lawn (north corner of Pier 1)
   const bvl: ReadonlyArray<readonly [number, number]> = [
@@ -1236,7 +1266,7 @@ function buildPier1AndHotel(sec: SectionAccum): void {
     [-73.99616, 40.70322],
     [-73.99562, 40.70296],
   ];
-  pushPolyOverlay(sec.matte, bvl, 1.74, '#60964c', 1.04);
+  pushPolyOverlay(sec.matte, bvl, deckY + 0.09, '#60964c', 1.04);
 
   // Granite Prospect: iconic stepped warm-grey granite amphitheater tiers facing Lower Manhattan
   const gp = makeFrame(-73.99768, 40.70122, -46);
@@ -1246,8 +1276,8 @@ function buildPier1AndHotel(sec: SectionAccum): void {
       gp,
       -20.0,
       20.0,
-      1.65 + i * 0.45,
-      2.1 + i * 0.45,
+      deckY + i * 0.45,
+      deckY + 0.45 + i * 0.45,
       9.6 - i * 2.1,
       12.0 - i * 2.1,
       i % 2 === 0 ? '#a9a297' : '#b7b0a5',
@@ -1264,21 +1294,23 @@ function buildPier1AndHotel(sec: SectionAccum): void {
 
   // Pier 1 Entrance Pavilion (2025, BIN 3429561): 3 warm stone volumes under solar-panel roof w/ oculus
   const pav = makeFrame(-73.99541, 40.70274, -154.0);
-  pushOrientedBox(sec.matte, pav, -14.2, -5.8, 1.65, 5.1, -6.2, 6.2, '#d5cec0', 1.02);
-  pushOrientedBox(sec.matte, pav, -2.5, 4.5, 1.65, 5.1, -6.8, 6.8, '#d5cec0', 1.02);
-  pushOrientedBox(sec.matte, pav, 7.2, 14.2, 1.65, 5.1, -5.8, 5.8, '#d5cec0', 1.02);
-  pushOrientedBox(sec.steel, pav, -15.4, 15.4, 5.05, 5.6, -9.8, 9.8, '#262d34', 0.96);
+  pushOrientedBox(sec.matte, pav, -14.2, -5.8, deckY, deckY + 3.45, -6.2, 6.2, '#d5cec0', 1.02);
+  pushOrientedBox(sec.matte, pav, -2.5, 4.5, deckY, deckY + 3.45, -6.8, 6.8, '#d5cec0', 1.02);
+  pushOrientedBox(sec.matte, pav, 7.2, 14.2, deckY, deckY + 3.45, -5.8, 5.8, '#d5cec0', 1.02);
+  pushOrientedBox(sec.steel, pav, -15.4, 15.4, deckY + 3.4, deckY + 3.95, -9.8, 9.8, '#262d34', 0.96);
   // Central solar roof oculus opening tint
-  pushCylinder(sec.glass, pav.cx, 5.58, pav.cz, 3.2, 3.2, 5.66, 12, '#78a8c0', 1.04, true);
+  pushCylinder(sec.glass, pav.cx, deckY + 3.93, pav.cz, 3.2, 3.2, deckY + 4.01, 12, '#78a8c0', 1.04, true);
+}
 
+function buildOneHotelPierhouseNorth(sec: SectionAccum): void {
   // --- 1 Hotel Brooklyn Bridge & Pierhouse North (BIN 3398446, 123.3m × 37.8m, -110.1°) ---
   const h1 = makeFrame(-73.99586, 40.70160, -110.1);
   // Split length: Northern half (u = -61.5..-4) = 1 Hotel (36m dark glass + fins), Southern half (u = -4..+61.5) = Pierhouse North (26m limestone terraced)
   // 1 Hotel Brooklyn Bridge (10 stories, h=36m)
-  pushOrientedBox(sec.steel, h1, -61.0, -4.0, -2.0, 35.2, -18.5, 18.5, '#262c32', 0.96);
+  pushOrientedBox(sec.steel, h1, -61.0, -4.0, -8.0, 35.2, -18.5, 18.5, '#262c32', 0.96);
   pushOrientedBox(sec.glass, h1, -61.18, -3.82, 4.5, 34.4, -18.68, 18.68, '#48687a', 1.02);
   // Warm timber-lined lobby base
-  pushOrientedBox(sec.matte, h1, -60.5, -4.5, -1.0, 4.6, -18.85, 18.85, '#9d6c43', 1.0);
+  pushOrientedBox(sec.matte, h1, -60.5, -4.5, -8.0, 4.6, -18.85, 18.85, '#9d6c43', 1.0);
   // Crisp horizontal projecting dark-bronze sunshade fins on every floor
   for (let fy = 7.4; fy <= 34.0; fy += 3.1) {
     pushOrientedBox(sec.steel, h1, -61.6, -3.4, fy - 0.16, fy + 0.16, -19.25, 19.25, '#2f2926', 0.96);
@@ -1293,35 +1325,40 @@ function buildPier1AndHotel(sec: SectionAccum): void {
   pushOrientedBox(sec.lamp, h1, -46.0, -24.0, 35.58, 35.72, -5.0, 5.0, '#62b8d9', 1.0);
 
   // Pierhouse North (stepped pale warm-limestone & glass terraced blocks)
-  pushOrientedBox(sec.matte, h1, -4.0, 61.0, -2.0, 26.2, -18.4, 18.4, '#d4cbb9', 1.02);
+  pushOrientedBox(sec.matte, h1, -4.0, 61.0, -8.0, 26.2, -18.4, 18.4, '#d4cbb9', 1.02);
   pushOrientedBox(sec.glass, h1, -3.5, 60.5, 2.8, 25.4, -18.6, 18.6, '#466173', 0.96);
   // Park-facing stepped terrace wings (stepped down to 18.5m and 11.5m) with green roofs (+v faces WNW / Pier 1)
-  pushOrientedBox(sec.matte, h1, -2.0, 59.0, 0.0, 18.5, 18.0, 22.2, '#dad2c2', 1.02);
+  pushOrientedBox(sec.matte, h1, -2.0, 59.0, -8.0, 18.5, 18.0, 22.2, '#dad2c2', 1.02);
   pushOrientedBox(sec.matte, h1, -1.0, 58.0, 18.5, 19.0, 18.2, 21.5, '#5a8849', 1.05);
   pushOrientedBox(sec.matte, h1, 4.0, 54.0, 26.2, 26.75, -17.0, 17.0, '#5a8849', 1.05);
   for (let u = 0; u <= 58; u += 7.2) {
-    pushOrientedBox(sec.matte, h1, u - 0.65, u + 0.65, 0.0, 26.4, -18.9, 18.9, '#d8d0c0', 1.04);
+    pushOrientedBox(sec.matte, h1, u - 0.65, u + 0.65, -4.0, 26.4, -18.9, 18.9, '#d8d0c0', 1.04);
   }
+}
 
+function buildPierhouseSouth(sec: SectionAccum): void {
   // --- Pierhouse South (BIN 3398447, 90.8m × 43.9m, -106.6°) ---
   const ps = makeFrame(-73.99638, 40.70047, -106.6);
-  pushOrientedBox(sec.matte, ps, -45.0, 45.0, -2.0, 18.3, -21.0, 21.0, '#d6cebd', 1.02);
+  pushOrientedBox(sec.matte, ps, -45.0, 45.0, -8.0, 18.3, -21.0, 21.0, '#d6cebd', 1.02);
   pushOrientedBox(sec.glass, ps, -44.6, 44.6, 2.4, 17.6, -21.2, 21.2, '#4a6475', 0.96);
   // Stepped park-facing terrace block (+v faces WNW / Pier 1)
-  pushOrientedBox(sec.matte, ps, -42.0, 42.0, -1.0, 11.4, 20.6, 24.8, '#ddd6c6', 1.02);
+  pushOrientedBox(sec.matte, ps, -42.0, 42.0, -8.0, 11.4, 20.6, 24.8, '#ddd6c6', 1.02);
   pushOrientedBox(sec.matte, ps, -41.0, 41.0, 11.4, 11.9, 20.8, 24.2, '#5c8a4b', 1.05);
   pushOrientedBox(sec.matte, ps, -43.0, 43.0, 18.3, 18.85, -19.5, 19.5, '#5a8749', 1.05);
   for (let u = -40; u <= 40; u += 8.0) {
-    pushOrientedBox(sec.matte, ps, u - 0.7, u + 0.7, 0.0, 18.5, -21.5, 21.5, '#dad2c2', 1.04);
+    pushOrientedBox(sec.matte, ps, u - 0.7, u + 0.7, -4.0, 18.5, -21.5, 21.5, '#dad2c2', 1.04);
   }
+}
 
-  // --- Squibb Park Bridge: zigzagging 4-span pedestrian bridge descending from Squibb Park to Pier 1 ---
+function buildSquibbParkBridge(sec: SectionAccum): void {
+  // --- Squibb Park Bridge: zigzagging 4-span pedestrian bridge descending cleanly from Squibb Park
+  // through the open gap between Pierhouse North (BIN 3398446) and Pierhouse South (BIN 3398447) to Pier 1 ---
   const sqPts: Array<{ lng: number; lat: number; y: number }> = [
-    { lng: -73.99490, lat: 40.70055, y: 18.5 },
-    { lng: -73.99535, lat: 40.70082, y: 13.8 },
-    { lng: -73.99575, lat: 40.70074, y: 9.2 },
-    { lng: -73.99608, lat: 40.70116, y: 5.0 },
-    { lng: -73.99640, lat: 40.70155, y: 2.0 },
+    { lng: -73.99512, lat: 40.70068, y: 18.5 },
+    { lng: -73.99552, lat: 40.70084, y: 13.8 },
+    { lng: -73.99592, lat: 40.70089, y: 9.2 },
+    { lng: -73.99628, lat: 40.70100, y: 5.0 },
+    { lng: -73.99672, lat: 40.70116, y: 2.0 },
   ];
   for (let i = 0; i < sqPts.length - 1; i++) {
     const a = lngLatToLocal(sqPts[i].lng, sqPts[i].lat);
@@ -1331,10 +1368,10 @@ function buildPier1AndHotel(sec: SectionAccum): void {
     // Warm timber plank deck + steel stringer + safety cable railings
     pushBeam(sec.matte, va, vb, 3.0, 0.45, '#9d764e', 1.02);
     pushBeam(sec.steel, { x: va.x, y: va.y + 1.15, z: va.z }, { x: vb.x, y: vb.y + 1.15, z: vb.z }, 0.16, 0.14, '#c5ccd1');
-    // Slender steel V-piers anchoring each bend down to ground
+    // Slender steel V-piers anchoring each bend down below grade
     if (i > 0) {
-      pushBeam(sec.steel, { x: va.x - 1.2, y: -0.5, z: va.z }, va, 0.34, 0.34, '#6d777e');
-      pushBeam(sec.steel, { x: va.x + 1.2, y: -0.5, z: va.z }, va, 0.34, 0.34, '#6d777e');
+      pushBeam(sec.steel, { x: va.x - 1.2, y: -4.0, z: va.z }, va, 0.34, 0.34, '#6d777e');
+      pushBeam(sec.steel, { x: va.x + 1.2, y: -4.0, z: va.z }, va, 0.34, 0.34, '#6d777e');
     }
   }
 }
@@ -1383,7 +1420,7 @@ function pushBlockLetter(
 
 function buildPier2(sec: SectionAccum): void {
   const p2 = WATERFRONT_PIER_ZONES[4];
-  pushPierSlab(sec.matte, sec.piling, p2.polygon, -2.5, p2.deckY, '#c9c3b8', '#989186', 12);
+  pushPierSlab(sec.matte, sec.piling, p2.polygon, -8.5, p2.deckY, '#c9c3b8', '#989186', 12);
   pushPerimeterRailings(sec.steel, p2.polygon, p2.deckY, 1.15, '#4aa9cf', 6.5, new Set([3]));
 
   // Iconic open-air sky-blue corrugated steel shed canopy (BIN 3423335, 160.6m × 88.2m, -24.3°)
@@ -1502,7 +1539,7 @@ function buildPier2(sec: SectionAccum): void {
 
 function buildPier3(sec: SectionAccum): void {
   const p3 = WATERFRONT_PIER_ZONES[5];
-  pushPierSlab(sec.matte, sec.piling, p3.polygon, -2.5, p3.deckY, '#cbc5b9', '#979084', 12);
+  pushPierSlab(sec.matte, sec.piling, p3.polygon, -8.5, p3.deckY, '#cbc5b9', '#979084', 12);
   pushPerimeterRailings(sec.steel, p3.polygon, p3.deckY, 1.15, '#d5dade', 6.5, new Set([3]));
 
   // Raised Central Lawn meadow framed by angled granite curbs
@@ -1531,14 +1568,14 @@ function buildPier3(sec: SectionAccum): void {
 function buildPier4AndBirdIsland(sec: SectionAccum): void {
   const p4 = WATERFRONT_PIER_ZONES[6];
   // Curved golden sand beach
-  pushPierSlab(sec.matte, sec.piling, p4.polygon, -2.5, 1.15, '#d6c59f', '#8c816f', 16);
+  pushPierSlab(sec.matte, sec.piling, p4.polygon, -8.5, 1.15, '#d6c59f', '#8c816f', 16);
   // Timber kayak launch dock
   const kd = makeFrame(-73.99950, 40.69665, -22);
-  pushOrientedBox(sec.matte, kd, -12, 12, -1.2, 0.85, -3.5, 3.5, '#8f6d4a', 1.0);
+  pushOrientedBox(sec.matte, kd, -12, 12, -8.5, 0.85, -3.5, 3.5, '#8f6d4a', 1.0);
 
   // Offshore Bird Island sanctuary mound with riprap boulders & osprey nesting platform
   const bi = lngLatToLocal(-74.00010, 40.69695);
-  pushCylinder(sec.matte, bi.x, -2.5, bi.z, 26, 20, 1.2, 14, '#736d64', 0.94, true);
+  pushCylinder(sec.matte, bi.x, -8.5, bi.z, 26, 20, 1.2, 14, '#736d64', 0.94, true);
   pushCylinder(sec.matte, bi.x, 1.1, bi.z, 19, 13, 2.7, 12, '#5e884a', 1.02, true);
   // Low native coastal shrub mounds
   pushCylinder(sec.matte, bi.x - 5, 2.5, bi.z + 3, 4.5, 2.2, 4.4, 7, '#4c733d', 1.0, true);
@@ -1550,7 +1587,7 @@ function buildPier4AndBirdIsland(sec: SectionAccum): void {
 
 function buildPier5AndMarina(sec: SectionAccum, boatAcc: GeomAccum): void {
   const p5 = WATERFRONT_PIER_ZONES[7];
-  pushPierSlab(sec.matte, sec.piling, p5.polygon, -2.5, p5.deckY, '#c9c3b8', '#968f84', 12);
+  pushPierSlab(sec.matte, sec.piling, p5.polygon, -8.5, p5.deckY, '#c9c3b8', '#968f84', 12);
   pushPerimeterRailings(sec.steel, p5.polygon, p5.deckY, 1.15, '#d5dade', 6.5, new Set([3]));
 
   const f = makeFrame(-74.00166, 40.69487, -19.5);
@@ -1591,7 +1628,7 @@ function buildPier5AndMarina(sec: SectionAccum, boatAcc: GeomAccum): void {
 
   // Pier 5 Boathouse (BIN 3423338, 57m × 23.3m, h=5.2m, -110.1°)
   const bh = makeFrame(-73.99904, 40.69480, -110.1);
-  pushOrientedBox(sec.steel, bh, -28.0, 28.0, -1.5, 5.1, -11.0, 11.0, '#2e3338', 0.96);
+  pushOrientedBox(sec.steel, bh, -28.0, 28.0, -8.5, 5.1, -11.0, 11.0, '#2e3338', 0.96);
   pushOrientedBox(sec.glass, bh, -27.2, 27.2, 0.8, 4.1, -11.2, 11.2, '#54788c', 0.98);
   // Overhanging warm timber soffit
   pushOrientedBox(sec.matte, bh, -29.2, 29.2, 4.3, 4.75, -12.2, 12.2, '#a37245', 1.02);
@@ -1623,9 +1660,9 @@ function buildPier5AndMarina(sec: SectionAccum, boatAcc: GeomAccum): void {
   }
 }
 
-function buildPier6AndTowers(sec: SectionAccum, boatAcc: GeomAccum): void {
+function buildPier6(sec: SectionAccum, boatAcc: GeomAccum): void {
   const p6 = WATERFRONT_PIER_ZONES[8];
-  pushPierSlab(sec.matte, sec.piling, p6.polygon, -2.5, p6.deckY, '#cec7ba', '#989185', 12);
+  pushPierSlab(sec.matte, sec.piling, p6.polygon, -8.5, p6.deckY, '#cec7ba', '#989185', 12);
 
   // Signature sky-blue perimeter steel trellis/railing frames along Pier 6 edges!
   pushPerimeterRailings(sec.steel, p6.polygon, p6.deckY, 3.2, '#5dbce0', 9.0, new Set([3]));
@@ -1669,13 +1706,13 @@ function buildPier6AndTowers(sec: SectionAccum, boatAcc: GeomAccum): void {
 
   // NYC Ferry Pier 6 / Atlantic Ave Landing on south edge (+v extends SSW into water)
   const fy = makeFrame(-74.00220, 40.69257, -19.8);
-  pushOrientedBox(sec.matte, fy, -12, 12, -2.0, 1.5, 8, 18, '#b8b2a8', 0.96);
+  pushOrientedBox(sec.matte, fy, -12, 12, -8.5, 1.5, 8, 18, '#b8b2a8', 0.96);
   pushOrientedBox(sec.steel, fy, -9, 9, 1.5, 5.2, 10, 16, '#eef2f5', 1.06);
   pushOrientedBox(sec.glass, fy, -8.5, 8.5, 1.8, 4.4, 9.9, 16.1, '#6290a8', 0.96);
   pushBeam(sec.steel, fy.pt(0, 1.7, -1), fy.pt(0, 1.5, 9), 2.5, 0.3, '#88939a');
   for (const du of [-13.5, 13.5]) {
     const dp = fy.pt(du, 0, 14);
-    pushCylinder(sec.piling, dp.x, -2.5, dp.z, 0.55, 0.45, 4.5, 7, '#2d2824', 0.95, true);
+    pushCylinder(sec.piling, dp.x, -8.5, dp.z, 0.55, 0.45, 4.5, 7, '#2d2824', 0.95, true);
   }
 
   // Pilot Oyster Bar 2-masted historic sailing schooner moored along NW edge of Pier 6
@@ -1684,41 +1721,49 @@ function buildPier6AndTowers(sec: SectionAccum, boatAcc: GeomAccum): void {
   pushOrientedBox(boatAcc, sc, -14, 13, 2.1, 2.8, -3.6, 3.6, '#b88b5a', 1.02);
   pushCylinder(boatAcc, sc.pt(-6, 2.1, 0).x, 2.1, sc.pt(-6, 2.1, 0).z, 0.24, 0.14, 21.0, 6, '#7a5837', 1.0, false);
   pushCylinder(boatAcc, sc.pt(7, 2.1, 0).x, 2.1, sc.pt(7, 2.1, 0).z, 0.24, 0.14, 19.5, 6, '#7a5837', 1.0, false);
+}
 
+function buildOneBrooklynBridgePark(sec: SectionAccum): void {
   // --- One Brooklyn Bridge Park (BIN 3393008, 113.4m × 104.2m, h=58.2m, 69.9°) ---
   const ob = makeFrame(-74.00015, 40.69351, 69.9);
-  pushOrientedBox(sec.matte, ob, -56.5, 56.5, -2.0, 56.0, -51.5, 51.5, '#dad5cb', 0.98);
+  pushOrientedBox(sec.matte, ob, -56.5, 56.5, -8.0, 56.0, -51.5, 51.5, '#dad5cb', 0.98);
   // Harbor-facing dark recessed window grid bands (14 industrial stories)
   for (let fy2 = 5.5; fy2 < 54.0; fy2 += 3.9) {
     pushOrientedBox(sec.glass, ob, -56.68, 56.68, fy2 - 1.25, fy2 + 1.25, -51.68, 51.68, '#3f525e', 0.95);
   }
   // Pronounced vertical concrete pilasters on main facades
   for (let u = -50; u <= 50; u += 10) {
-    pushOrientedBox(sec.matte, ob, u - 0.95, u + 0.95, -2.0, 56.4, -52.1, 52.1, '#e1dcd2', 1.02);
+    pushOrientedBox(sec.matte, ob, u - 0.95, u + 0.95, -8.0, 56.4, -52.1, 52.1, '#e1dcd2', 1.02);
   }
   // Rooftop mechanical penthouse & parapet
   pushOrientedBox(sec.matte, ob, -57.2, 57.2, 55.6, 57.2, -52.2, 52.2, '#c8c2b7', 1.0);
   pushOrientedBox(sec.matte, ob, -28, 28, 56.0, 62.5, -18, 18, '#cbc6bc', 0.98);
+}
 
+function buildQuayTower(sec: SectionAccum): void {
   // --- Quay Tower (BIN 3426346, 39.6m × 23.2m, h=96.0m, -19.1°) ---
   const qt = makeFrame(-74.00068, 40.69284, -19.1);
-  // Soaring 28-story warm burnished copper-bronze metallic facade grid
-  pushOrientedBox(sec.glass, qt, -19.6, 19.6, -2.0, 95.0, -11.4, 11.4, '#364d5e', 0.98);
-  // Horizontal copper-bronze spandrel bands on every 2nd floor
+  // Opaque dark-charcoal interior core slightly inset inside translucent glass curtain wall
+  pushOrientedBox(sec.matte, qt, -19.0, 19.0, -8.0, 94.6, -10.8, 10.8, '#1f262c', 0.95);
+  // Soaring 28-story warm burnished copper-bronze metallic facade grid over tinted glass
+  pushOrientedBox(sec.glass, qt, -19.6, 19.6, -8.0, 95.0, -11.4, 11.4, '#364d5e', 0.98);
+  // Horizontal copper-bronze spandrel bands on every floor
   for (let y = 4.0; y <= 94.0; y += 3.4) {
     pushOrientedBox(sec.steel, qt, -20.0, 20.0, y - 0.48, y + 0.48, -11.85, 11.85, '#a8643c', 1.04);
   }
   // Vertical copper-bronze framing fins
   for (let u = -19.6; u <= 19.6; u += 4.9) {
-    pushOrientedBox(sec.steel, qt, u - 0.42, u + 0.42, -2.0, 95.4, -12.0, 12.0, '#8f5130', 1.02);
+    pushOrientedBox(sec.steel, qt, u - 0.42, u + 0.42, -8.0, 95.4, -12.0, 12.0, '#8f5130', 1.02);
   }
   // Copper-clad penthouse crown & planted roof terrace
   pushOrientedBox(sec.steel, qt, -17.5, 17.5, 95.0, 100.8, -10.2, 10.2, '#a36038', 1.04);
   pushOrientedBox(sec.matte, qt, -16.5, 16.5, 95.0, 95.6, -9.2, 9.2, '#5a8849', 1.04);
+}
 
+function buildTheLanding(sec: SectionAccum): void {
   // --- The Landing (BIN 3424597, 39.7m × 23.1m, h=47.2m, -110.2°) ---
   const tl = makeFrame(-74.00016, 40.69241, -110.2);
-  pushOrientedBox(sec.matte, tl, -19.6, 19.6, -2.0, 45.8, -11.4, 11.4, '#6b493c', 0.98);
+  pushOrientedBox(sec.matte, tl, -19.6, 19.6, -8.0, 45.8, -11.4, 11.4, '#6b493c', 0.98);
   pushOrientedBox(sec.glass, tl, -19.75, 19.75, 3.0, 44.8, -11.55, 11.55, '#3b4d5a', 0.96);
   // Crisp pale limestone grid mullions
   for (let y = 3.2; y <= 45.0; y += 3.6) {
@@ -1735,48 +1780,204 @@ function buildPier6AndTowers(sec: SectionAccum, boatAcc: GeomAccum): void {
 // Factory Entry Point
 // ============================================================================
 
+interface PierZoneRuntime {
+  zone: WaterfrontPierZone;
+  baseDeckY: number;
+  group: THREE.Group;
+  samplePts: Array<readonly [number, number]>;
+}
+
+interface BuildingRuntime {
+  group: THREE.Group;
+  samplePts: Array<readonly [number, number]>;
+  maxLift: number;
+}
+
+function makePolygonSamplePoints(
+  poly: ReadonlyArray<readonly [number, number]>,
+): Array<readonly [number, number]> {
+  const pts: Array<readonly [number, number]> = [];
+  let sumLng = 0;
+  let sumLat = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    pts.push(a);
+    pts.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
+    sumLng += a[0];
+    sumLat += a[1];
+  }
+  if (poly.length > 0) {
+    pts.push([sumLng / poly.length, sumLat / poly.length]);
+  }
+  return pts;
+}
+
+function makeBuildingSamplePoints(
+  lng: number,
+  lat: number,
+  dLng: number,
+  dLat: number,
+): Array<readonly [number, number]> {
+  return [
+    [lng, lat],
+    [lng - dLng, lat - dLat],
+    [lng + dLng, lat - dLat],
+    [lng + dLng, lat + dLat],
+    [lng - dLng, lat + dLat],
+  ];
+}
+
+const BASE_PIER_DECK_Y: readonly number[] = WATERFRONT_PIER_ZONES.map((z) => z.deckY);
+
 export function createBrooklynWaterfront(): BrooklynWaterfrontHandle {
   const root = new THREE.Group();
   root.name = 'brooklyn-waterfront';
   const mats = createMaterials();
 
+  const pierRuntimes: PierZoneRuntime[] = [];
+  const buildingRuntimes: BuildingRuntime[] = [];
+  const bobbingMeshes: THREE.Mesh[] = [];
+
+  const buildPierZoneGroup = (
+    zoneIdx: number,
+    builder: (sec: SectionAccum, zoneGroup: THREE.Group) => void,
+  ): THREE.Group => {
+    const zone = WATERFRONT_PIER_ZONES[zoneIdx];
+    const baseDeckY = BASE_PIER_DECK_Y[zoneIdx];
+    zone.deckY = baseDeckY;
+    const sec = makeSectionAccum();
+    const extras = new THREE.Group();
+    extras.name = `${zone.id}-extras`;
+    builder(sec, extras);
+    const zoneGroup = finalizeSection(`waterfront-zone-${zone.id}`, sec, mats);
+    if (extras.children.length > 0) {
+      zoneGroup.add(extras);
+    }
+    pierRuntimes.push({
+      zone,
+      baseDeckY,
+      group: zoneGroup,
+      samplePts: makePolygonSamplePoints(zone.polygon),
+    });
+    return zoneGroup;
+  };
+
+  const buildLandBuildingGroup = (
+    name: string,
+    builder: (sec: SectionAccum) => void,
+    samplePts: Array<readonly [number, number]>,
+    maxLift = 8.0,
+  ): THREE.Group => {
+    const sec = makeSectionAccum();
+    builder(sec);
+    const bGroup = finalizeSection(`waterfront-bldg-${name}`, sec, mats);
+    buildingRuntimes.push({ group: bGroup, samplePts, maxLift });
+    return bGroup;
+  };
+
   // Section 1: DUMBO + Empire-Fulton Ferry + Fulton Ferry Landing
-  const s1 = makeSectionAccum();
-  const dumboExtras = new THREE.Group();
-  const carouselSpinner = buildJanesCarousel(s1, mats, dumboExtras);
-  buildEmpireStores(s1);
-  buildStAnnsWarehouse(s1);
-  buildClocktowerBuilding(s1);
-  buildFultonFerryAndRiverCafe(s1);
-  buildPebbleBeachAndMainStPark(s1);
-  const g1 = finalizeSection('waterfront-dumbo-fulton', s1, mats);
-  g1.add(dumboExtras);
+  const g1 = new THREE.Group();
+  g1.name = 'waterfront-dumbo-fulton';
+  let carouselSpinner!: THREE.Group;
+
+  g1.add(
+    buildPierZoneGroup(0, (sec) => buildFultonFerryAndRiverCafe(sec)),
+    buildPierZoneGroup(1, (sec, extras) => {
+      carouselSpinner = buildJanesCarousel(sec, mats, extras);
+    }),
+    buildPierZoneGroup(2, (sec) => buildPebbleBeachAndMainStPark(sec)),
+    buildLandBuildingGroup('empire-stores', buildEmpireStores, makeBuildingSamplePoints(-73.99167, 40.70362, 0.00045, 0.00018), 7.0),
+    buildLandBuildingGroup('st-anns', buildStAnnsWarehouse, makeBuildingSamplePoints(-73.99297, 40.70366, 0.00018, 0.00018), 7.0),
+    buildLandBuildingGroup('clocktower', buildClocktowerBuilding, makeBuildingSamplePoints(-73.99021, 40.70356, 0.00018, 0.00020), 7.0),
+  );
 
   // Section 2: Piers 1, 2, 3 + 1 Hotel / Pierhouse + Squibb Park Bridge
-  const s2 = makeSectionAccum();
-  buildPier1AndHotel(s2);
-  buildPier2(s2);
-  buildPier3(s2);
-  const g2 = finalizeSection('waterfront-piers-1-3', s2, mats);
+  const g2 = new THREE.Group();
+  g2.name = 'waterfront-piers-1-3';
+  const squibbSec = makeSectionAccum();
+  buildSquibbParkBridge(squibbSec);
+  const squibbGroup = finalizeSection('waterfront-squibb-bridge', squibbSec, mats);
+
+  g2.add(
+    buildPierZoneGroup(3, (sec) => buildPier1(sec)),
+    buildPierZoneGroup(4, (sec) => buildPier2(sec)),
+    buildPierZoneGroup(5, (sec) => buildPier3(sec)),
+    buildLandBuildingGroup('1hotel-pierhouse-north', buildOneHotelPierhouseNorth, makeBuildingSamplePoints(-73.99586, 40.70160, 0.00015, 0.00032), 7.0),
+    buildLandBuildingGroup('pierhouse-south', buildPierhouseSouth, makeBuildingSamplePoints(-73.99638, 40.70047, 0.00015, 0.00024), 7.0),
+    squibbGroup,
+  );
 
   // Section 3: Pier 4 Beach & Bird Island, Pier 5 & Marina, Pier 6 + Towers
-  const s3 = makeSectionAccum();
-  const boatsAcc = makeAccum();
-  buildPier4AndBirdIsland(s3);
-  buildPier5AndMarina(s3, boatsAcc);
-  buildPier6AndTowers(s3, boatsAcc);
-  const g3 = finalizeSection('waterfront-piers-4-6', s3, mats);
-  const boatsMesh = makeMesh(boatsAcc, mats.steel, 'waterfront-boats');
-  if (boatsMesh) g3.add(boatsMesh);
+  const g3 = new THREE.Group();
+  g3.name = 'waterfront-piers-4-6';
+
+  g3.add(
+    buildPierZoneGroup(6, (sec) => buildPier4AndBirdIsland(sec)),
+    buildPierZoneGroup(7, (sec, extras) => {
+      const p5BoatsAcc = makeAccum();
+      buildPier5AndMarina(sec, p5BoatsAcc);
+      const p5Boats = makeMesh(p5BoatsAcc, mats.steel, 'waterfront-pier5-boats');
+      if (p5Boats) {
+        extras.add(p5Boats);
+        bobbingMeshes.push(p5Boats);
+      }
+    }),
+    buildPierZoneGroup(8, (sec, extras) => {
+      const p6BoatsAcc = makeAccum();
+      buildPier6(sec, p6BoatsAcc);
+      const p6Boats = makeMesh(p6BoatsAcc, mats.steel, 'waterfront-pier6-boats');
+      if (p6Boats) {
+        extras.add(p6Boats);
+        bobbingMeshes.push(p6Boats);
+      }
+    }),
+    buildLandBuildingGroup('one-bbp', buildOneBrooklynBridgePark, makeBuildingSamplePoints(-74.00015, 40.69351, 0.00038, 0.00032), 8.5),
+    buildLandBuildingGroup('quay-tower', buildQuayTower, makeBuildingSamplePoints(-74.00068, 40.69284, 0.00015, 0.00010), 8.5),
+    buildLandBuildingGroup('the-landing', buildTheLanding, makeBuildingSamplePoints(-74.00016, 40.69241, 0.00012, 0.00012), 8.5),
+  );
 
   root.add(g1, g2, g3);
 
+  const reground = (getTerrainY: (lng: number, lat: number) => number): void => {
+    for (let i = 0; i < pierRuntimes.length; i++) {
+      const rt = pierRuntimes[i];
+      let maxTerrainY = 0;
+      for (let j = 0; j < rt.samplePts.length; j++) {
+        const [lng, lat] = rt.samplePts[j];
+        const y = getTerrainY(lng, lat);
+        if (Number.isFinite(y) && y > maxTerrainY) {
+          maxTerrainY = y;
+        }
+      }
+      const targetY = Math.min(8.5, Math.max(rt.baseDeckY, maxTerrainY + 0.35));
+      rt.group.position.y = targetY - rt.baseDeckY;
+      rt.zone.deckY = targetY;
+    }
+
+    for (let i = 0; i < buildingRuntimes.length; i++) {
+      const b = buildingRuntimes[i];
+      let maxTerrainY = 0;
+      for (let j = 0; j < b.samplePts.length; j++) {
+        const [lng, lat] = b.samplePts[j];
+        const y = getTerrainY(lng, lat);
+        if (Number.isFinite(y) && y > maxTerrainY) {
+          maxTerrainY = y;
+        }
+      }
+      b.group.position.y = Math.min(b.maxLift, Math.max(0, maxTerrainY));
+    }
+
+    root.updateMatrixWorld(true);
+  };
+
   const animate = (dt: number, time: number): void => {
     carouselSpinner.rotation.y += dt * 0.38;
-    if (boatsMesh) {
-      boatsMesh.position.y = Math.sin(time * 1.15) * 0.14;
+    const bob = Math.sin(time * 1.15) * 0.14;
+    for (let i = 0; i < bobbingMeshes.length; i++) {
+      bobbingMeshes[i].position.y = bob;
     }
   };
 
-  return { group: root, animate };
+  return { group: root, animate, reground };
 }

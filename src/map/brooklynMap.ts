@@ -20,7 +20,6 @@ const STYLIZED_GROUND_LAYER_IDS = [
   'park-outline',
   'landcover-grass',
   'landcover-wood',
-  'terrain-hillshade',
   'water',
   'waterway',
   'path-casing',
@@ -74,7 +73,9 @@ function createBrooklynStyle(): StyleSpecification {
         type: 'raster-dem',
         tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
         tileSize: 256,
-        maxzoom: 15,
+        // Match openmaptiles maxzoom (14) so overscaled vector tiles never trigger
+        // MapLibre's "elevation maxzoom > source.maxzoom" warning.
+        maxzoom: 14,
         encoding: 'terrarium',
         attribution: 'Terrain &copy; AWS Open Data',
       },
@@ -162,18 +163,6 @@ function createBrooklynStyle(): StyleSpecification {
         },
       },
       {
-        id: 'terrain-hillshade',
-        type: 'hillshade',
-        source: 'brooklyn-dem',
-        maxzoom: 17,
-        paint: {
-          'hillshade-exaggeration': 0.28,
-          'hillshade-highlight-color': '#fff4dc',
-          'hillshade-shadow-color': '#6e665c',
-          'hillshade-accent-color': '#5c5449',
-        },
-      },
-      {
         id: 'water',
         type: 'fill',
         source: 'openmaptiles',
@@ -206,11 +195,9 @@ function createBrooklynStyle(): StyleSpecification {
         source: 'openmaptiles',
         'source-layer': 'transportation',
         filter: [
-          'match',
-          ['get', 'class'],
-          ['path', 'footway', 'pedestrian'],
-          true,
-          false,
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          ['match', ['get', 'class'], ['path', 'footway', 'pedestrian'], true, false],
         ],
         layout: {
           'line-cap': 'butt',
@@ -223,9 +210,9 @@ function createBrooklynStyle(): StyleSpecification {
             ['exponential', 2],
             ['zoom'],
             14,
-            1.1,
+            0.9,
             22,
-            210,
+            155,
           ],
         },
       },
@@ -235,11 +222,9 @@ function createBrooklynStyle(): StyleSpecification {
         source: 'openmaptiles',
         'source-layer': 'transportation',
         filter: [
-          'match',
-          ['get', 'class'],
-          ['path', 'footway', 'pedestrian'],
-          true,
-          false,
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          ['match', ['get', 'class'], ['path', 'footway', 'pedestrian'], true, false],
         ],
         layout: {
           'line-cap': 'butt',
@@ -252,9 +237,9 @@ function createBrooklynStyle(): StyleSpecification {
             ['exponential', 2],
             ['zoom'],
             14,
-            0.8,
+            0.65,
             22,
-            165,
+            120,
           ],
         },
       },
@@ -264,11 +249,15 @@ function createBrooklynStyle(): StyleSpecification {
         source: 'openmaptiles',
         'source-layer': 'transportation',
         filter: [
-          'match',
-          ['get', 'class'],
-          ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'],
-          true,
-          false,
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          [
+            'match',
+            ['get', 'class'],
+            ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'],
+            true,
+            false,
+          ],
         ],
         layout: {
           'line-cap': 'butt',
@@ -285,24 +274,24 @@ function createBrooklynStyle(): StyleSpecification {
               'match',
               ['get', 'class'],
               ['motorway', 'trunk'],
-              5.1,
+              4.55,
               ['primary', 'secondary', 'tertiary'],
-              3.7,
+              3.0,
               'service',
-              1.7,
-              2.6,
+              1.2,
+              1.68,
             ],
             22,
             [
               'match',
               ['get', 'class'],
               ['motorway', 'trunk'],
-              1210,
+              1090,
               ['primary', 'secondary', 'tertiary'],
-              820,
+              688,
               'service',
-              395,
-              565,
+              276,
+              374,
             ],
           ],
         },
@@ -313,11 +302,15 @@ function createBrooklynStyle(): StyleSpecification {
         source: 'openmaptiles',
         'source-layer': 'transportation',
         filter: [
-          'match',
-          ['get', 'class'],
-          ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'],
-          true,
-          false,
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          [
+            'match',
+            ['get', 'class'],
+            ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'],
+            true,
+            false,
+          ],
         ],
         layout: {
           'line-cap': 'butt',
@@ -334,24 +327,24 @@ function createBrooklynStyle(): StyleSpecification {
               'match',
               ['get', 'class'],
               ['motorway', 'trunk'],
-              4.85,
+              4.35,
               ['primary', 'secondary', 'tertiary'],
-              3.4,
+              2.8,
               'service',
+              1.05,
               1.5,
-              2.35,
             ],
             22,
             [
               'match',
               ['get', 'class'],
               ['motorway', 'trunk'],
-              1170,
+              1058,
               ['primary', 'secondary', 'tertiary'],
-              785,
+              658,
               'service',
-              365,
-              530,
+              252,
+              348,
             ],
           ],
         },
@@ -362,11 +355,9 @@ function createBrooklynStyle(): StyleSpecification {
         source: 'openmaptiles',
         'source-layer': 'transportation',
         filter: [
-          'match',
-          ['get', 'class'],
-          ['minor', 'service'],
-          true,
-          false,
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          ['match', ['get', 'class'], ['minor', 'service'], true, false],
         ],
         layout: {
           'line-cap': 'butt',
@@ -379,9 +370,9 @@ function createBrooklynStyle(): StyleSpecification {
             ['exponential', 2],
             ['zoom'],
             14,
-            ['match', ['get', 'class'], 'service', 1.25, 1.9],
+            ['match', ['get', 'class'], 'service', 0.88, 1.25],
             22,
-            ['match', ['get', 'class'], 'service', 318, 480],
+            ['match', ['get', 'class'], 'service', 220, 310],
           ],
         },
       },
@@ -391,11 +382,9 @@ function createBrooklynStyle(): StyleSpecification {
         source: 'openmaptiles',
         'source-layer': 'transportation',
         filter: [
-          'match',
-          ['get', 'class'],
-          ['primary', 'secondary', 'tertiary'],
-          true,
-          false,
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          ['match', ['get', 'class'], ['primary', 'secondary', 'tertiary'], true, false],
         ],
         layout: {
           'line-cap': 'round',
@@ -408,9 +397,9 @@ function createBrooklynStyle(): StyleSpecification {
             ['exponential', 2],
             ['zoom'],
             14,
-            2.9,
+            2.45,
             22,
-            740,
+            620,
           ],
         },
       },
@@ -420,11 +409,9 @@ function createBrooklynStyle(): StyleSpecification {
         source: 'openmaptiles',
         'source-layer': 'transportation',
         filter: [
-          'match',
-          ['get', 'class'],
-          ['motorway', 'trunk'],
-          true,
-          false,
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          ['match', ['get', 'class'], ['motorway', 'trunk'], true, false],
         ],
         layout: {
           'line-cap': 'round',
@@ -437,9 +424,9 @@ function createBrooklynStyle(): StyleSpecification {
             ['exponential', 2],
             ['zoom'],
             14,
-            4.4,
+            4.0,
             22,
-            1130,
+            1020,
           ],
         },
       },
@@ -450,11 +437,9 @@ function createBrooklynStyle(): StyleSpecification {
         'source-layer': 'transportation',
         minzoom: 15,
         filter: [
-          'match',
-          ['get', 'class'],
-          ['primary', 'secondary', 'tertiary'],
-          true,
-          false,
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          ['match', ['get', 'class'], ['primary', 'secondary', 'tertiary'], true, false],
         ],
         paint: {
           'line-color': '#d6a13e',
@@ -463,9 +448,9 @@ function createBrooklynStyle(): StyleSpecification {
             ['exponential', 2],
             ['zoom'],
             15,
-            0.55,
+            0.5,
             22,
-            17,
+            14,
           ],
           'line-opacity': 0.88,
         },
@@ -476,7 +461,11 @@ function createBrooklynStyle(): StyleSpecification {
         source: 'openmaptiles',
         'source-layer': 'transportation',
         minzoom: 15,
-        filter: ['==', ['get', 'class'], 'minor'],
+        filter: [
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          ['==', ['get', 'class'], 'minor'],
+        ],
         paint: {
           'line-color': '#c9c4ba',
           'line-dasharray': [2, 3],
@@ -485,9 +474,9 @@ function createBrooklynStyle(): StyleSpecification {
             ['exponential', 2],
             ['zoom'],
             15,
-            0.5,
+            0.4,
             22,
-            15,
+            11,
           ],
           'line-opacity': 0.72,
         },
@@ -501,11 +490,15 @@ function createBrooklynStyle(): StyleSpecification {
           visibility: 'none',
         },
         filter: [
-          'match',
-          ['get', 'class'],
-          ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor'],
-          true,
-          false,
+          'all',
+          ['!=', ['get', 'brunnel'], 'bridge'],
+          [
+            'match',
+            ['get', 'class'],
+            ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor'],
+            true,
+            false,
+          ],
         ],
         paint: {
           'line-color': 'rgba(28, 25, 22, 0.28)',
@@ -534,7 +527,8 @@ function createBrooklynStyle(): StyleSpecification {
           'text-padding': 16,
           'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']],
           'text-font': ['Noto Sans Regular'],
-          'text-rotation-alignment': 'viewport',
+          'text-rotation-alignment': 'map',
+          'text-pitch-alignment': 'viewport',
           'text-size': [
             'interpolate',
             ['linear'],
@@ -578,6 +572,10 @@ export class BrooklynMap {
   private currentZoom = LOOK_ANGLE_TARGETS.forward.zoom;
   private currentLookAheadM = LOOK_ANGLE_TARGETS.forward.lookAheadM;
   private cameraPullback = 0;
+  private cameraOccluded = false;
+  private modalPaused = false;
+  private cachedCanvasH = 0;
+  private pendingSatelliteCancel: (() => void) | null = null;
   private layer3D: Brooklyn3DLayer | null = null;
   private lastJumpLng = NaN;
   private lastJumpLat = NaN;
@@ -585,7 +583,7 @@ export class BrooklynMap {
   private lastJumpPitch = NaN;
   private lastJumpZoom = NaN;
   private lastRayKey = '';
-  private lastRayHitDist = 22;
+  private lastRayHitDist = 24;
 
   constructor(
     container: HTMLElement,
@@ -599,6 +597,7 @@ export class BrooklynMap {
     this.currentZoom = target.zoom;
     this.currentLookAheadM = target.lookAheadM;
     this.layer3D = layer3D;
+    this.cachedCanvasH = container.clientHeight || window.innerHeight || 720;
 
     this.map = new maplibregl.Map({
       container,
@@ -619,10 +618,15 @@ export class BrooklynMap {
       keyboard: false,
     });
 
+    this.map.on('resize', () => {
+      this.cachedCanvasH = this.map.getCanvas().clientHeight || window.innerHeight || 720;
+    });
+
     this.map.on('style.load', () => {
       this.applyGroundModeVisibility();
       if (this.layer3D && !this.map.getLayer(this.layer3D.id)) {
-        this.map.addLayer(this.layer3D);
+        const beforeId = this.map.getLayer('road-labels') ? 'road-labels' : undefined;
+        this.map.addLayer(this.layer3D, beforeId);
       }
     });
   }
@@ -639,6 +643,17 @@ export class BrooklynMap {
     return this.flying;
   }
 
+  public isCameraOccluded(): boolean {
+    return this.cameraOccluded;
+  }
+
+  public setModalPaused(paused: boolean): void {
+    this.modalPaused = paused;
+    if (!paused) {
+      this.map.triggerRepaint();
+    }
+  }
+
   public project(lng: number, lat: number): { x: number; y: number } {
     const pt = this.map.project([lng, lat]);
     return { x: pt.x, y: pt.y };
@@ -648,20 +663,34 @@ export class BrooklynMap {
     return this.map.getBearing();
   }
 
+  private getCameraDistanceM(lat: number, zoom: number): number {
+    const canvasH = this.cachedCanvasH || window.innerHeight || 720;
+    const fovDeg =
+      typeof this.map.getVerticalFieldOfView === 'function'
+        ? this.map.getVerticalFieldOfView()
+        : 36.86989764584402;
+    const halfFovRad = ((Number.isFinite(fovDeg) && fovDeg > 1 ? fovDeg : 36.86989764584402) * Math.PI) / 360;
+    const cameraToCenterPx = (0.5 / Math.tan(halfFovRad)) * canvasH;
+    const metersPerPx =
+      (40075016.686 * Math.cos((lat * Math.PI) / 180)) / (512 * Math.pow(2, zoom));
+    return cameraToCenterPx * metersPerPx;
+  }
+
   public getCameraLocalPos(groundY = 0): { x: number; y: number; z: number } {
     const center = this.map.getCenter();
     const cLocal = lngLatToLocal(center.lng, center.lat);
     const zoom = this.map.getZoom();
     const pitchRad = (this.map.getPitch() * Math.PI) / 180;
     const bearingRad = (this.map.getBearing() * Math.PI) / 180;
-    const canvasH = this.map.getCanvas().clientHeight || window.innerHeight;
-    const metersPerPx =
-      (40075016.686 * Math.cos((center.lat * Math.PI) / 180)) / (512 * Math.pow(2, zoom));
-    const distM = 1.5 * canvasH * metersPerPx;
+    const distM = this.getCameraDistanceM(center.lat, zoom);
+    const rawCenterElev =
+      typeof this.map.getCenterElevation === 'function' ? this.map.getCenterElevation() : 0;
+    const baseElev = Number.isFinite(rawCenterElev) && rawCenterElev > 0 ? rawCenterElev : groundY;
+    const horizDistM = Math.sin(pitchRad) * distM;
     return {
-      x: cLocal.x - Math.sin(bearingRad) * Math.sin(pitchRad) * distM,
-      y: groundY + Math.max(1.5, Math.cos(pitchRad) * distM),
-      z: cLocal.z + Math.cos(bearingRad) * Math.sin(pitchRad) * distM,
+      x: cLocal.x - Math.sin(bearingRad) * horizDistM,
+      y: baseElev + Math.max(1.5, Math.cos(pitchRad) * distM),
+      z: cLocal.z + Math.cos(bearingRad) * horizDistM,
     };
   }
 
@@ -684,17 +713,18 @@ export class BrooklynMap {
       }
 
       // Spring-arm raycast behind the camera bearing so buildings don't block the player view
+      const rayMax = 24;
       let targetPullback = 0;
-      let hitDist = 22;
+      let hitDist = rayMax;
       if (buildingStore) {
-        const rayKey = `${Math.round(lng * 1e5)}:${Math.round(lat * 1e5)}:${Math.round(this.currentBearing * 4)}:${buildingStore.revision}`;
+        const rayKey = `3p:${Math.round(lng * 1e5)}:${Math.round(lat * 1e5)}:${Math.round(this.currentBearing * 4)}:${buildingStore.revision}`;
         if (rayKey === this.lastRayKey) {
           hitDist = this.lastRayHitDist;
         } else {
           const bearingRad = (this.currentBearing * Math.PI) / 180;
           const dirX = -Math.sin(bearingRad);
           const dirZ = Math.cos(bearingRad);
-          hitDist = buildingStore.raycastBack(lng, lat, dirX, dirZ, 22);
+          hitDist = buildingStore.raycastBack(lng, lat, dirX, dirZ, rayMax);
           this.lastRayKey = rayKey;
           this.lastRayHitDist = hitDist;
         }
@@ -730,6 +760,18 @@ export class BrooklynMap {
           ? targetLookAhead
           : this.currentLookAheadM + (targetLookAhead - this.currentLookAheadM) * camSmooth;
 
+      if (buildingStore) {
+        const pitchRad = (this.currentPitch * Math.PI) / 180;
+        const camBackDist = Math.max(
+          4,
+          this.getCameraDistanceM(lat, this.currentZoom) * Math.sin(pitchRad) -
+            this.currentLookAheadM,
+        );
+        this.cameraOccluded = hitDist < Math.min(rayMax - 0.5, camBackDist + 3);
+      } else {
+        this.cameraOccluded = false;
+      }
+
       const camLng = lng + (Math.sin(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LNG;
       const camLat = lat + (Math.cos(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LAT;
 
@@ -753,7 +795,7 @@ export class BrooklynMap {
           pitch: this.currentPitch,
           zoom: this.currentZoom,
         });
-      } else {
+      } else if (!this.modalPaused) {
         this.map.triggerRepaint();
       }
     } else if (this.cameraMode === 'chase') {
@@ -761,19 +803,70 @@ export class BrooklynMap {
       const diff = ((targetBearing - this.currentBearing + 540) % 360) - 180;
       this.currentBearing =
         Math.abs(diff) < 0.01 ? targetBearing : this.currentBearing + diff * Math.min(1, dt * 2.8);
+
+      // Spring-arm raycast behind the chase camera so tall buildings don't block the player
+      const rayMax = 36;
+      let targetPullback = 0;
+      let hitDist = rayMax;
+      if (buildingStore) {
+        const rayKey = `ch:${Math.round(lng * 1e5)}:${Math.round(lat * 1e5)}:${Math.round(this.currentBearing * 4)}:${buildingStore.revision}`;
+        if (rayKey === this.lastRayKey) {
+          hitDist = this.lastRayHitDist;
+        } else {
+          const bearingRad = (this.currentBearing * Math.PI) / 180;
+          const dirX = -Math.sin(bearingRad);
+          const dirZ = Math.cos(bearingRad);
+          hitDist = buildingStore.raycastBack(lng, lat, dirX, dirZ, rayMax);
+          this.lastRayKey = rayKey;
+          this.lastRayHitDist = hitDist;
+        }
+        if (hitDist < 28) {
+          targetPullback = Math.max(0, Math.min(1, (28 - hitDist) / 22));
+        }
+      }
+      const pullbackRate = targetPullback > this.cameraPullback ? 7.5 : 3.2;
+      if (Math.abs(targetPullback - this.cameraPullback) < 1e-4) {
+        this.cameraPullback = targetPullback;
+      } else {
+        this.cameraPullback += (targetPullback - this.cameraPullback) * Math.min(1, dt * pullbackRate);
+      }
+
+      const targetPitch = 58 + this.cameraPullback * (38 - 58);
+      const targetZoom = 18.0 + this.cameraPullback * (19.2 - 18.0);
+      const targetLookAhead = 7 * (1 - this.cameraPullback * 0.4);
+
       const smooth = Math.min(1, dt * 4);
       this.currentPitch =
-        Math.abs(58 - this.currentPitch) < 0.01
-          ? 58
-          : this.currentPitch + (58 - this.currentPitch) * smooth;
+        Math.abs(targetPitch - this.currentPitch) < 0.01
+          ? targetPitch
+          : this.currentPitch + (targetPitch - this.currentPitch) * smooth;
       this.currentZoom =
-        Math.abs(18.0 - this.currentZoom) < 1e-4
-          ? 18.0
-          : this.currentZoom + (18.0 - this.currentZoom) * smooth;
+        Math.abs(targetZoom - this.currentZoom) < 1e-4
+          ? targetZoom
+          : this.currentZoom + (targetZoom - this.currentZoom) * smooth;
+      this.currentLookAheadM =
+        Math.abs(targetLookAhead - this.currentLookAheadM) < 0.01
+          ? targetLookAhead
+          : this.currentLookAheadM + (targetLookAhead - this.currentLookAheadM) * smooth;
 
-      const lookAheadM = 7;
-      const camLng = lng + (Math.sin(headingRad) * lookAheadM) / METERS_PER_DEG_LNG;
-      const camLat = lat + (Math.cos(headingRad) * lookAheadM) / METERS_PER_DEG_LAT;
+      if (buildingStore) {
+        const pitchRad = (this.currentPitch * Math.PI) / 180;
+        const camBackDist = Math.max(
+          4,
+          this.getCameraDistanceM(lat, this.currentZoom) * Math.sin(pitchRad) -
+            this.currentLookAheadM,
+        );
+        const occludeRange = Math.min(
+          rayMax - 0.5,
+          Math.min(camBackDist, 26 * Math.tan(pitchRad)) + 3,
+        );
+        this.cameraOccluded = hitDist < occludeRange;
+      } else {
+        this.cameraOccluded = false;
+      }
+
+      const camLng = lng + (Math.sin(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LNG;
+      const camLat = lat + (Math.cos(headingRad) * this.currentLookAheadM) / METERS_PER_DEG_LAT;
 
       const changed =
         Number.isNaN(this.lastJumpLng) ||
@@ -795,10 +888,11 @@ export class BrooklynMap {
           pitch: this.currentPitch,
           zoom: this.currentZoom,
         });
-      } else {
+      } else if (!this.modalPaused) {
         this.map.triggerRepaint();
       }
     } else {
+      this.cameraOccluded = false;
       const bearing = this.map.getBearing();
       const pitch = this.map.getPitch();
       const zoom = this.map.getZoom();
@@ -820,7 +914,7 @@ export class BrooklynMap {
         this.map.jumpTo({
           center: [lng, lat],
         });
-      } else {
+      } else if (!this.modalPaused) {
         this.map.triggerRepaint();
       }
     }
@@ -847,12 +941,13 @@ export class BrooklynMap {
     this.resetJumpCache();
     this.currentBearing = bearing;
     this.cameraPullback = 0;
+    this.cameraOccluded = false;
 
     const targetZoom =
       this.cameraMode === 'third-person'
         ? angleTarget.zoom
         : this.cameraMode === 'chase'
-          ? 18.2
+          ? 18.0
           : 16.9;
     const targetPitch =
       this.cameraMode === 'third-person'
@@ -860,12 +955,24 @@ export class BrooklynMap {
         : this.cameraMode === 'chase'
           ? 58
           : 0;
+    const targetLookAheadM =
+      this.cameraMode === 'third-person'
+        ? angleTarget.lookAheadM
+        : this.cameraMode === 'chase'
+          ? 7
+          : 0;
 
     this.currentPitch = targetPitch;
     this.currentZoom = targetZoom;
-    if (this.cameraMode === 'third-person') {
-      this.currentLookAheadM = angleTarget.lookAheadM;
-    }
+    this.currentLookAheadM = targetLookAheadM;
+
+    const baseLng = targetLng ?? hood.lng;
+    const baseLat = targetLat ?? hood.lat;
+    const headingRad = (bearing * Math.PI) / 180;
+    const flyCenterLng =
+      baseLng + (Math.sin(headingRad) * targetLookAheadM) / METERS_PER_DEG_LNG;
+    const flyCenterLat =
+      baseLat + (Math.cos(headingRad) * targetLookAheadM) / METERS_PER_DEG_LAT;
 
     this.pendingOnArrive = onArrive ?? null;
     const handleEnd = () => {
@@ -882,7 +989,7 @@ export class BrooklynMap {
     this.map.on('moveend', handleEnd);
 
     this.map.flyTo({
-      center: [targetLng ?? hood.lng, targetLat ?? hood.lat],
+      center: [flyCenterLng, flyCenterLat],
       zoom: targetZoom,
       pitch: targetPitch,
       bearing,
@@ -904,22 +1011,85 @@ export class BrooklynMap {
     this.flyToNeighborhood(id, targetLng, targetLat, savedArrive, bearingDeg);
   }
 
-  private applyGroundModeVisibility(): void {
-    const isSatellite = this.groundMode === 'satellite';
-    if (this.map.getLayer('background')) {
-      this.map.setPaintProperty('background', 'background-color', isSatellite ? '#231f1b' : '#cbc3b6');
+  private cancelPendingSatelliteTransition(): void {
+    if (this.pendingSatelliteCancel) {
+      this.pendingSatelliteCancel();
+      this.pendingSatelliteCancel = null;
     }
-    if (this.map.getLayer('satellite-base')) {
-      this.map.setLayoutProperty('satellite-base', 'visibility', isSatellite ? 'visible' : 'none');
+  }
+
+  private setStylizedLayersVisible(visible: boolean): void {
+    if (this.map.getLayer('background')) {
+      this.map.setPaintProperty(
+        'background',
+        'background-color',
+        visible ? '#cbc3b6' : '#231f1b',
+      );
     }
     for (const id of STYLIZED_GROUND_LAYER_IDS) {
       if (this.map.getLayer(id)) {
-        this.map.setLayoutProperty(id, 'visibility', isSatellite ? 'none' : 'visible');
+        this.map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
       }
     }
     if (this.map.getLayer('road-subtle-casing')) {
-      this.map.setLayoutProperty('road-subtle-casing', 'visibility', isSatellite ? 'visible' : 'none');
+      this.map.setLayoutProperty(
+        'road-subtle-casing',
+        'visibility',
+        visible ? 'none' : 'visible',
+      );
     }
+  }
+
+  private applyGroundModeVisibility(): void {
+    this.cancelPendingSatelliteTransition();
+    const isSatellite = this.groundMode === 'satellite';
+    if (!isSatellite) {
+      if (this.map.getLayer('satellite-base')) {
+        this.map.setLayoutProperty('satellite-base', 'visibility', 'none');
+      }
+      this.setStylizedLayersVisible(true);
+      return;
+    }
+
+    // Make satellite tiles visible immediately so Esri imagery starts loading,
+    // while keeping stylized ground visible until tiles are ready (no blank flash).
+    if (this.map.getLayer('satellite-base')) {
+      this.map.setLayoutProperty('satellite-base', 'visibility', 'visible');
+    }
+
+    if (this.map.getSource('esri-satellite') && this.map.isSourceLoaded('esri-satellite')) {
+      this.setStylizedLayersVisible(false);
+      return;
+    }
+
+    const finishSatelliteSwap = () => {
+      this.cancelPendingSatelliteTransition();
+      if (this.groundMode !== 'satellite') return;
+      this.setStylizedLayersVisible(false);
+      this.map.triggerRepaint();
+    };
+
+    const onSourceData = (e: maplibregl.MapSourceDataEvent) => {
+      if (e.sourceId !== 'esri-satellite') return;
+      if (this.map.isSourceLoaded('esri-satellite')) {
+        finishSatelliteSwap();
+      }
+    };
+
+    const onIdle = () => {
+      if (this.map.isSourceLoaded('esri-satellite')) {
+        finishSatelliteSwap();
+      }
+    };
+
+    const fallbackTimer = window.setTimeout(finishSatelliteSwap, 1500);
+    this.map.on('sourcedata', onSourceData);
+    this.map.on('idle', onIdle);
+    this.pendingSatelliteCancel = () => {
+      window.clearTimeout(fallbackTimer);
+      this.map.off('sourcedata', onSourceData);
+      this.map.off('idle', onIdle);
+    };
   }
 
   public toggleGroundStyle(): GroundMode {
@@ -948,11 +1118,22 @@ export class BrooklynMap {
       this.map.off('moveend', this.activeFlyEndHandler);
       this.activeFlyEndHandler = null;
     }
+    this.pendingOnArrive = null;
+    this.map.stop();
+
+    // Sync tracked camera state from live MapLibre transform so mode changes never jolt
+    this.currentPitch = this.map.getPitch();
+    this.currentZoom = this.map.getZoom();
+    this.currentBearing = this.map.getBearing();
+    this.cameraPullback = 0;
+
     if (this.cameraMode === 'third-person') {
       this.cameraMode = 'chase';
       this.flying = false;
     } else if (this.cameraMode === 'chase') {
       this.cameraMode = 'overhead';
+      this.cameraOccluded = false;
+      this.currentLookAheadM = 0;
       this.flying = true;
       const handleEnd = () => {
         if (this.activeFlyEndHandler !== handleEnd) return;
@@ -966,7 +1147,8 @@ export class BrooklynMap {
       this.map.easeTo({ pitch: 0, zoom: 16.9, bearing: 0, duration: 480 });
     } else {
       this.cameraMode = 'third-person';
-      this.cameraPullback = 0;
+      this.cameraOccluded = false;
+      this.currentLookAheadM = 0;
       this.flying = false;
     }
     return this.cameraMode;
@@ -974,5 +1156,6 @@ export class BrooklynMap {
 
   public resize(): void {
     this.map.resize();
+    this.cachedCanvasH = this.map.getCanvas().clientHeight || window.innerHeight || 720;
   }
 }

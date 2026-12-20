@@ -379,6 +379,16 @@ export class BuildingStore {
     }
   }
 
+  private findContainingHole(px: number, pz: number, b: StoredBuilding): Point2D[] | null {
+    for (let h = 0; h < b.holesMeters.length; h++) {
+      const hole = b.holesMeters[h];
+      if (pointInPolygon(px, pz, hole)) {
+        return hole;
+      }
+    }
+    return null;
+  }
+
   /**
    * Solid circle-vs-polygon collision resolution with wall sliding normals.
    */
@@ -407,6 +417,45 @@ export class BuildingStore {
           }
 
           const poly = b.outerMeters;
+          const insideOuter = pointInPolygon(px, pz, poly);
+
+          if (insideOuter) {
+            const containingHole = this.findContainingHole(px, pz, b);
+            if (containingHole) {
+              // Inside an open courtyard hole: collide only against the hole's inner walls
+              let holeMinDistSq = Infinity;
+              let hClosestX = px;
+              let hClosestZ = pz;
+              for (let i = 0; i < containingHole.length; i++) {
+                const a = containingHole[i];
+                const c = containingHole[(i + 1) % containingHole.length];
+                const cp = closestPointOnSegment(px, pz, a.x, a.z, c.x, c.z);
+                if (cp.distSq < holeMinDistSq) {
+                  holeMinDistSq = cp.distSq;
+                  hClosestX = cp.x;
+                  hClosestZ = cp.z;
+                }
+              }
+              if (holeMinDistSq < radiusMeters * radiusMeters) {
+                const dist = Math.sqrt(holeMinDistSq);
+                let nx = 0;
+                let nz = -1;
+                if (dist > 1e-5) {
+                  nx = (px - hClosestX) / dist;
+                  nz = (pz - hClosestZ) / dist;
+                }
+                const push = radiusMeters - dist + 0.03;
+                px += nx * push;
+                pz += nz * push;
+                outNx = nx;
+                outNz = nz;
+                collided = true;
+                moved = true;
+              }
+              return;
+            }
+          }
+
           let minDistSq = Infinity;
           let closestX = px;
           let closestZ = pz;
@@ -422,8 +471,7 @@ export class BuildingStore {
             }
           }
 
-          const inside = pointInPolygon(px, pz, poly);
-          if (inside) {
+          if (insideOuter) {
             // Push outward past the nearest edge
             let dx = closestX - px;
             let dz = closestZ - pz;
@@ -499,7 +547,7 @@ export class BuildingStore {
         ) {
           return;
         }
-        if (pointInPolygon(px, pz, b.outerMeters)) {
+        if (pointInPolygon(px, pz, b.outerMeters) && !this.findContainingHole(px, pz, b)) {
           inside = true;
           return true;
         }
@@ -533,8 +581,18 @@ export class BuildingStore {
           pz <= b.maxZ &&
           pointInPolygon(px, pz, b.outerMeters)
         ) {
-          inside = true;
-          return true;
+          const containingHole = this.findContainingHole(px, pz, b);
+          if (!containingHole) {
+            inside = true;
+            return true;
+          }
+          for (let i = 0; i < containingHole.length; i++) {
+            const a = containingHole[i];
+            const c = containingHole[(i + 1) % containingHole.length];
+            const cp = closestPointOnSegment(px, pz, a.x, a.z, c.x, c.z);
+            if (cp.distSq < bestSq) bestSq = cp.distSq;
+          }
+          return;
         }
         const dxB = px < b.minX ? b.minX - px : px > b.maxX ? px - b.maxX : 0;
         const dzB = pz < b.minZ ? b.minZ - pz : pz > b.maxZ ? pz - b.maxZ : 0;
@@ -551,6 +609,55 @@ export class BuildingStore {
     );
 
     return inside ? -1 : Math.sqrt(bestSq);
+  }
+
+  private raycastLocal(
+    px: number,
+    pz: number,
+    dx: number,
+    dz: number,
+    maxDistMeters: number,
+  ): number {
+    const dirLen = Math.hypot(dx, dz);
+    if (dirLen < 1e-8 || maxDistMeters <= 0) return maxDistMeters;
+    const ndx = dx / dirLen;
+    const ndz = dz / dirLen;
+
+    const endX = px + ndx * maxDistMeters;
+    const endZ = pz + ndz * maxDistMeters;
+    const minX = Math.min(px, endX) - 4;
+    const maxX = Math.max(px, endX) + 4;
+    const minZ = Math.min(pz, endZ) - 4;
+    const maxZ = Math.max(pz, endZ) + 4;
+    let nearest = maxDistMeters;
+
+    this.forEachBuildingInBounds(minX, maxX, minZ, maxZ, (b) => {
+      if (b.maxX < minX || b.minX > maxX || b.maxZ < minZ || b.minZ > maxZ) {
+        return;
+      }
+
+      const poly = b.outerMeters;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const c = poly[(i + 1) % poly.length];
+        const sx = c.x - a.x;
+        const sz = c.z - a.z;
+        const denom = ndx * sz - ndz * sx;
+        if (Math.abs(denom) < 1e-8) continue;
+
+        const rx = a.x - px;
+        const rz = a.z - pz;
+        const t = (rx * sz - rz * sx) / denom;
+        if (t < 0 || t >= nearest) continue;
+
+        const u = (rx * ndz - rz * ndx) / denom;
+        if (u >= 0 && u <= 1) {
+          nearest = t;
+        }
+      }
+    });
+
+    return nearest;
   }
 
   private hasBuildingsNearLocal(px: number, pz: number, radiusMeters: number): boolean {
@@ -724,11 +831,41 @@ export class BuildingStore {
         if (clr < minClr) continue;
 
         const corr = this.measureSweptCorridor(cx, cz, radiusMeters);
-        const isStreet =
+        // Perpendicular corridor width and enclosure checks to reject brownstone rear backyards
+        const perpDx = -corr.bestAxisDz;
+        const perpDz = corr.bestAxisDx;
+        const perpPos = this.raycastLocal(cx, cz, perpDx, perpDz, 30);
+        const perpNeg = this.raycastLocal(cx, cz, -perpDx, -perpDz, 30);
+        const corridorWidth = perpPos + perpNeg;
+        const perpEnclosed = perpPos < 25 && perpNeg < 25;
+
+        const perpMinClr = Math.max(radiusMeters, 1.8);
+        const perpSweptMax = Math.max(
+          this.sweptReachLocal(cx, cz, perpDx, perpDz, perpMinClr, 36, 4),
+          this.sweptReachLocal(cx, cz, -perpDx, -perpDz, perpMinClr, 36, 4),
+        );
+        const axisPos = this.raycastLocal(cx, cz, corr.bestAxisDx, corr.bestAxisDz, 140);
+        const axisNeg = this.raycastLocal(cx, cz, -corr.bestAxisDx, -corr.bestAxisDz, 140);
+        const axisExitsBlock = axisPos >= 130 || axisNeg >= 130;
+
+        // Real street / intersection: open in 2 roughly perpendicular directions,
+        // OR wide street corridor (>= 9m) that is not walled-in on all sides like a backyard.
+        const openTwoDirections =
+          (corr.bestSingle >= 36 || corr.bestSpan >= 64) &&
+          (perpSweptMax >= 20 || !perpEnclosed);
+        const openWideStreet =
           (corr.bestSingle >= 52 || corr.bestSpan >= 84) &&
+          corridorWidth >= 9.0 &&
+          (!perpEnclosed || axisExitsBlock);
+
+        const isStreet =
+          (openTwoDirections || openWideStreet) &&
           clr >= Math.min(desiredClr, radiusMeters + 2.0);
         const score =
           (isStreet ? 2000 : 0) +
+          (openTwoDirections ? 700 : 0) +
+          (axisExitsBlock ? 500 : 0) +
+          Math.min(corridorWidth, 26) * 14.0 +
           Math.min(corr.bestSingle, 64) * 5.0 +
           Math.min(corr.bestSpan, 128) * 2.0 +
           Math.min(clr, desiredClr) * 20.0 -
@@ -748,7 +885,7 @@ export class BuildingStore {
           best = { px: cx, pz: cz, dist: ringR, score, heading, isStreet };
         }
       }
-      if (best && best.isStreet && ringR >= Math.max(14, best.dist + 4)) break;
+      if (best && best.isStreet && ringR >= Math.max(18, best.dist + 6)) break;
     }
 
     if (best) {
@@ -854,52 +991,7 @@ export class BuildingStore {
     dirZSouth: number,
     maxDistMeters: number,
   ): number {
-    const dirLen = Math.hypot(dirXEast, dirZSouth);
-    if (dirLen < 1e-8 || maxDistMeters <= 0) return maxDistMeters;
-    const dx = dirXEast / dirLen;
-    const dz = dirZSouth / dirLen;
-
     const { x: px, z: pz } = lngLatToLocal(lng, lat);
-    const pad = maxDistMeters + 4;
-    let nearest = maxDistMeters;
-
-    this.forEachBuildingInBounds(
-      px - pad,
-      px + pad,
-      pz - pad,
-      pz + pad,
-      (b) => {
-        if (
-          b.maxX < px - pad ||
-          b.minX > px + pad ||
-          b.maxZ < pz - pad ||
-          b.minZ > pz + pad
-        ) {
-          return;
-        }
-
-        const poly = b.outerMeters;
-        for (let i = 0; i < poly.length; i++) {
-          const a = poly[i];
-          const c = poly[(i + 1) % poly.length];
-          const sx = c.x - a.x;
-          const sz = c.z - a.z;
-          const denom = dx * sz - dz * sx;
-          if (Math.abs(denom) < 1e-8) continue;
-
-          const rx = a.x - px;
-          const rz = a.z - pz;
-          const t = (rx * sz - rz * sx) / denom;
-          if (t < 0 || t >= nearest) continue;
-
-          const u = (rx * dz - rz * dx) / denom;
-          if (u >= 0 && u <= 1) {
-            nearest = t;
-          }
-        }
-      },
-    );
-
-    return nearest;
+    return this.raycastLocal(px, pz, dirXEast, dirZSouth, maxDistMeters);
   }
 }

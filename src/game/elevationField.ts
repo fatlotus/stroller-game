@@ -1,13 +1,14 @@
 import type maplibregl from 'maplibre-gl';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from '../../shared/brooklynData';
+import { PROMENADE_COORDS } from '../map/bqePromenade';
 import { WATERFRONT_PIER_ZONES } from '../map/brooklynWaterfront';
 
-export const TERRAIN_EXAGGERATION = 1.4;
+export const TERRAIN_EXAGGERATION = 1.0;
 
 export const PROMENADE_DECK_Y = 24.5;
 const PROMENADE_FULL_RADIUS_M = 7.0;
 const PROMENADE_OUTER_RADIUS_M = 13.0;
-const PROMENADE_MIN_TERRAIN_Y = 12.0;
+const PROMENADE_MIN_TERRAIN_Y = 10.0;
 const SLOPE_HALF_SPAN_M = 3.5;
 const SLOPE_SPAN_M = SLOPE_HALF_SPAN_M * 2.0;
 const MAX_PITCH_RAD = 0.28;
@@ -30,17 +31,8 @@ function pointInLngLatPolygon(
   return inside;
 }
 
-// Brooklyn Heights Promenade centerline (WGS84 [lng, lat])
-const PROMENADE_CENTERLINE: ReadonlyArray<readonly [number, number]> = [
-  [-73.9971, 40.6929],
-  [-73.9967, 40.6946],
-  [-73.9962, 40.6964],
-  [-73.9958, 40.6980],
-  [-73.9954, 40.6994],
-];
-
-const REF_LNG = PROMENADE_CENTERLINE[0][0];
-const REF_LAT = PROMENADE_CENTERLINE[0][1];
+const REF_LNG = PROMENADE_COORDS[0][0];
+const REF_LAT = PROMENADE_COORDS[0][1];
 
 const PROMENADE_LOCAL_SEGMENTS: ReadonlyArray<{
   ax: number;
@@ -49,7 +41,7 @@ const PROMENADE_LOCAL_SEGMENTS: ReadonlyArray<{
   by: number;
   lenSq: number;
 }> = (() => {
-  const pts = PROMENADE_CENTERLINE.map(([lng, lat]) => ({
+  const pts = PROMENADE_COORDS.map(([lng, lat]) => ({
     x: (lng - REF_LNG) * METERS_PER_DEG_LNG,
     y: (lat - REF_LAT) * METERS_PER_DEG_LAT,
   }));
@@ -110,9 +102,10 @@ export class ElevationField {
   }
 
   public getTerrainY(lng: number, lat: number): number {
-    const klng = Math.round(lng * 60000);
-    const klat = Math.round(lat * 60000);
-    const key = (klng + 10800000) * 16777216 + (klat + 5400000);
+    // Quantize to ~7-9m cells to minimize expensive MapLibre queryTerrainElevation() calls
+    const klng = Math.round(lng * 12000);
+    const klat = Math.round(lat * 12000);
+    const key = (klng + 2160000) * 4194304 + (klat + 1080000);
 
     const cached = this.elevCache.get(key);
     if (cached !== undefined) {
@@ -185,15 +178,16 @@ export class ElevationField {
     if (dist >= PROMENADE_OUTER_RADIUS_M) {
       return baseSurfaceY;
     }
+    const deckY = Math.max(PROMENADE_DECK_Y, terrainY + 0.5);
     if (dist <= PROMENADE_FULL_RADIUS_M) {
-      return PROMENADE_DECK_Y;
+      return deckY;
     }
 
     const u =
       (PROMENADE_OUTER_RADIUS_M - dist) /
       (PROMENADE_OUTER_RADIUS_M - PROMENADE_FULL_RADIUS_M);
     const weight = u * u * (3 - 2 * u);
-    return baseSurfaceY + (PROMENADE_DECK_Y - baseSurfaceY) * weight;
+    return baseSurfaceY + (deckY - baseSurfaceY) * weight;
   }
 
   public getForwardSlope(
