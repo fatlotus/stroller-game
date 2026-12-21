@@ -2,7 +2,7 @@
 
 A real-time multiplayer, 3D GTA-style web game set across **Brooklyn Heights**, **Park Slope**, and **Williamsburg**. Roll luxury strollers, carriers, and wagons down real surveyed NYC streets while balancing wake windows, feeding & burping mini-games, social outings, and a 4-star **Angry Baby** system—powered by **Cloudflare Workers + Durable Objects**.
 
-**Live Production:** https://grand-theft-stroller-brooklyn.khakimaroon.workers.dev
+**Live Production:** https://grandtheftstroller.com
 
 ## Features
 
@@ -53,7 +53,7 @@ node scripts/bake-buildings.mjs
 GitHub Actions workflows automate validation and production deploys to Cloudflare Workers:
 
 - **CI (`.github/workflows/ci.yml`)**: Runs on every `push` (all branches) and `pull_request`. Installs dependencies with `npm ci`, runs `npm run typecheck`, builds `dist/` with `npm run build`, and verifies bundling via `npx wrangler deploy --dry-run --outdir /tmp/wrangler-dry-run`.
-- **Deploy (`.github/workflows/deploy.yml`)**: Runs on pushes to `main` and manual `workflow_dispatch`. Runs `npm ci`, `npm run typecheck`, `npm run build`, guards that `CLOUDFLARE_API_TOKEN` is configured, and deploys via `cloudflare/wrangler-action@v3` to https://grand-theft-stroller-brooklyn.khakimaroon.workers.dev.
+- **Deploy (`.github/workflows/deploy.yml`)**: Runs on pushes to `main` and manual `workflow_dispatch`. Runs `npm ci`, `npm run typecheck`, `npm run build`, guards that `CLOUDFLARE_API_TOKEN` is configured, and deploys via `cloudflare/wrangler-action@v3` to https://grandtheftstroller.com.
 
 ### Required Repository Secrets
 
