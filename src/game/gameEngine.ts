@@ -32,6 +32,7 @@ import { BrooklynMap, type CameraMode, type GroundMode, type LookAngle } from '.
 import { WATERFRONT_PIER_ZONES, getWaterfrontSubZone } from '../map/brooklynWaterfront';
 import { MultiplayerClient } from '../network/multiplayerClient';
 import { BuildingStore } from './buildingStore';
+import { resolveCustomAssetCollision } from './customColliders';
 import { ElevationField } from './elevationField';
 import {
   EntityRenderer,
@@ -1865,6 +1866,18 @@ export class GameEngine {
         resolvedLat = bqeCol.lat;
       }
 
+      // Solid custom 3D asset hit tests (Promenade planters/benches/cart/flagpole, Grand Army, Domino, Waterfront, Bridges)
+      const customCol = resolveCustomAssetCollision(
+        resolvedLng,
+        resolvedLat,
+        radius,
+        this.currentGroundY,
+      );
+      if (customCol.collided) {
+        resolvedLng = customCol.lng;
+        resolvedLat = customCol.lat;
+      }
+
       // East River western shoreline guard (allows walkable WATERFRONT_PIER_ZONES)
       if (isInEastRiverWater(resolvedLng, resolvedLat)) {
         if (!isInEastRiverWater(this.lng, resolvedLat)) {
@@ -1891,9 +1904,17 @@ export class GameEngine {
       this.lng = resolvedLng;
       this.lat = resolvedLat;
 
-      const hitWall = col.collided || bqeCol.collided;
-      const wallNx = bqeCol.collided ? bqeCol.normalX : col.normalX;
-      const wallNz = bqeCol.collided ? bqeCol.normalZ : col.normalZ;
+      const hitWall = col.collided || bqeCol.collided || customCol.collided;
+      const wallNx = customCol.collided
+        ? customCol.normalX
+        : bqeCol.collided
+          ? bqeCol.normalX
+          : col.normalX;
+      const wallNz = customCol.collided
+        ? customCol.normalZ
+        : bqeCol.collided
+          ? bqeCol.normalZ
+          : col.normalZ;
 
       if (hitWall) {
         const dotIntoWall = vxEast * wallNx + vzSouth * wallNz;
@@ -1916,6 +1937,9 @@ export class GameEngine {
             } else {
               this.ui.onToast('Watch the BQE viaduct column!', 'neutral');
             }
+          } else if (customCol.collided && impactSpeed > 5.0 && now - this.lastWallToastAt > 2400) {
+            this.lastWallToastAt = now;
+            this.ui.onToast(`Watch the ${customCol.label}!`, 'neutral');
           } else if (impactSpeed > 7.5 && now - this.lastWallToastAt > 2400) {
             this.lastWallToastAt = now;
             this.sound.bump();
@@ -2072,7 +2096,8 @@ export class GameEngine {
       if (
         this.buildingStore.isInsideAnyBuilding(nextLng, nextLat, 0.9) ||
         isInEastRiverWater(nextLng, nextLat) ||
-        resolveBqeCollision(nextLng, nextLat, 0.9, npcGroundY, npc.lng, npc.lat).collided
+        resolveBqeCollision(nextLng, nextLat, 0.9, npcGroundY, npc.lng, npc.lat).collided ||
+        resolveCustomAssetCollision(nextLng, nextLat, 0.9, npcGroundY).collided
       ) {
         npc.heading += (npc.id & 1) === 0 ? turnDelta : -turnDelta;
       } else {

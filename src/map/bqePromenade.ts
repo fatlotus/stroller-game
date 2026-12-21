@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { lngLatToLocal, localToLngLat } from '../game/buildingStore';
+import { customColliders } from '../game/customColliders';
 
 export interface BqePromenadeHandle {
   group: THREE.Group;
@@ -1192,6 +1193,10 @@ function buildTripleCantileverPromenade(
   }
 
   // --- Street Entrance Plazas (Remsen, Montague, Pierrepont Pl, Pierrepont St, Clark, Pineapple, Orange, Cranberry) ---
+  const regColliders = customColliders.beginSource('bqe-promenade');
+  const promMinY = deckY - 1.5;
+  const promMaxY = deckY + 4.5;
+
   for (const ent of PROMENADE_ENTRANCES) {
     const midS = (ent.sMin + ent.sMax) * 0.5;
     const halfLen = (ent.sMax - ent.sMin) * 0.5;
@@ -1207,6 +1212,9 @@ function buildTripleCantileverPromenade(
       const sp = path.sample(sideS, 0);
       pushAlignedBox(matteAcc, sp.x, sp.z, sp.tx, sp.tz, sp.nx, sp.nz, -5.0, -4.3, -0.42, 0.42, deckY, deckY + 1.25, '#bdb6aa');
       pushAlignedBox(matteAcc, sp.x, sp.z, sp.tx, sp.tz, sp.nx, sp.nz, -5.08, -4.22, -0.48, 0.48, deckY + 1.25, deckY + 1.38, '#cfc8bc');
+      if (regColliders) {
+        customColliders.addAlignedBox('bqe-promenade', sp.x, sp.z, sp.tx, sp.tz, sp.nx, sp.nz, -5.08, -4.22, -0.48, 0.48, 'Promenade entrance pier', promMinY, promMaxY);
+      }
     }
     for (const bv of [-2.4, 2.4]) {
       const bp = path.sample(midS + bv, -4.55);
@@ -1230,6 +1238,11 @@ function buildTripleCantileverPromenade(
     pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.54, -4.42, -0.06, 0.06, deckY + 0.22, deckY + 1.08, railHex);
     for (let pv = -2.4; pv <= 2.4; pv += 0.8) {
       pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.50, -4.46, pv - 0.02, pv + 0.02, deckY + 0.26, deckY + 1.02, railHex);
+    }
+
+    if (regColliders) {
+      // Solid hit test for the east-side Promenade garden beds, planters & iron fence
+      customColliders.addAlignedBox('bqe-promenade', p.x, p.z, p.tx, p.tz, p.nx, p.nz, -7.8, -4.35, -3.05, 3.05, 'Promenade garden bed', promMinY, promMaxY);
     }
 
     // Layered lush shrubs & seasonal flower beds inside the garden strip
@@ -1271,6 +1284,10 @@ function buildTripleCantileverPromenade(
     const p2 = path.sample(s + 1.5, 0);
     pushWorldsFairBench(matteAcc, steelAcc, p1.x, p1.z, p1.tx, p1.tz, p1.nx, p1.nz, -3.72, deckY, 2.45);
     pushWorldsFairBench(matteAcc, steelAcc, p2.x, p2.z, p2.tx, p2.tz, p2.nx, p2.nz, -3.72, deckY, 2.45);
+    if (regColliders) {
+      const pm = path.sample(s, 0);
+      customColliders.addAlignedBox('bqe-promenade', pm.x, pm.z, pm.tx, pm.tz, pm.nx, pm.nz, -4.2, -3.4, -2.75, 2.75, 'Promenade bench', promMinY, promMaxY);
+    }
 
     // Classic viewing-side bench bay every other block (just like promenade_1.jpg!), facing West
     if (Math.round(s / 16) % 2 === 0 && !isInsidePromenadeEntrance(s + 8, 4.0)) {
@@ -1278,6 +1295,10 @@ function buildTripleCantileverPromenade(
       const wp2 = path.sample(s + 9.2, 0);
       pushWorldsFairBench(matteAcc, steelAcc, wp1.x, wp1.z, wp1.tx, wp1.tz, wp1.nx, wp1.nz, 1.58, deckY, 2.45);
       pushWorldsFairBench(matteAcc, steelAcc, wp2.x, wp2.z, wp2.tx, wp2.tz, wp2.nx, wp2.nz, 1.58, deckY, 2.45);
+      if (regColliders) {
+        const wpm = path.sample(s + 7.7, 0);
+        customColliders.addAlignedBox('bqe-promenade', wpm.x, wpm.z, wpm.tx, wpm.tz, wpm.nx, wpm.nz, 1.12, 1.90, -2.75, 2.75, 'Promenade bench', promMinY, promMaxY);
+      }
     }
 
     // Slatted NYC Parks trash basket beside every second bench bay
@@ -1297,6 +1318,18 @@ function buildTripleCantileverPromenade(
   // --- Montague Street Landmark Plaza: Flagpole, Four Chimneys Marker & Coffee/Croissant Cart ---
   pushMontagueFlagpoleAndPlaque(matteAcc, steelAcc, path, deckY);
   pushPromenadeCoffeeCart(matteAcc, steelAcc, lampAcc, path, deckY);
+  if (regColliders) {
+    const fp = path.sample(MONTAGUE_FLAGPOLE_S, -1.15);
+    customColliders.addCircle('bqe-promenade', fp.x, fp.z, 1.15, 'Montague St Flagpole', promMinY, promMaxY);
+    const mp = path.sample(MONTAGUE_FLAGPOLE_S - 9, -4.1);
+    customColliders.addAlignedBox('bqe-promenade', mp.x, mp.z, mp.tx, mp.tz, mp.nx, mp.nz, -0.55, 0.55, -0.75, 0.75, 'Four Chimneys marker', promMinY, promMaxY);
+    const cp = path.sample(MONTAGUE_COFFEE_CART_S, 0);
+    customColliders.addAlignedBox('bqe-promenade', cp.x, cp.z, cp.tx, cp.tz, cp.nx, cp.nz, -5.58, -4.08, -1.55, 1.55, 'Promenade Coffee Cart', promMinY, promMaxY);
+    for (const tv of [-3.3, 3.1]) {
+      const tp = path.sample(MONTAGUE_COFFEE_CART_S + tv, -3.15);
+      customColliders.addCircle('bqe-promenade', tp.x, tp.z, 0.55, 'Promenade bistro table', promMinY, promMaxY);
+    }
+  }
 }
 
 function buildElevatedViaduct(

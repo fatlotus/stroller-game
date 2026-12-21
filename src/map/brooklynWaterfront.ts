@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { lngLatToLocal } from '../game/buildingStore';
+import { customColliders } from '../game/customColliders';
 
 export interface BrooklynWaterfrontHandle {
   group: THREE.Group;
@@ -1838,6 +1839,26 @@ export function createBrooklynWaterfront(): BrooklynWaterfrontHandle {
   const pierRuntimes: PierZoneRuntime[] = [];
   const buildingRuntimes: BuildingRuntime[] = [];
   const bobbingMeshes: THREE.Mesh[] = [];
+
+  if (customColliders.beginSource('brooklyn-waterfront')) {
+    const addFrameBox = (
+      lng: number,
+      lat: number,
+      degCCW: number,
+      halfU: number,
+      halfV: number,
+      label: string,
+    ) => {
+      const f = makeFrame(lng, lat, degCCW);
+      customColliders.addObb('brooklyn-waterfront', f.cx, f.cz, halfU, halfV, f.ux, f.uz, f.vx, f.vz, label);
+    };
+    // Jane's Carousel glass pavilion (DUMBO waterfront)
+    addFrameBox(-73.99238, 40.70444, -0.1, 10.8, 10.95, "Jane's Carousel pavilion");
+    // Fulton Ferry NYC Ferry canopy, Fireboat House & River Cafe floating barge
+    addFrameBox(-73.99502, 40.70372, -118, 5.5, 2.4, 'Fulton Ferry terminal');
+    addFrameBox(-73.99413, 40.70349, 87.9, 4.75, 3.8, 'Fireboat House');
+    addFrameBox(-73.99476, 40.70383, -117.6, 19.0, 11.5, 'The River Café');
+  }
 
   const buildPierZoneGroup = (
     zoneIdx: number,

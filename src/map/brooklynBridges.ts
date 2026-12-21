@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { lngLatToLocal } from '../game/buildingStore';
+import { customColliders } from '../game/customColliders';
 
 export interface EastRiverBridgesHandle {
   group: THREE.Group;
@@ -800,6 +801,19 @@ function buildBrooklynBridge(
     const ad = deckY(ancS);
     const ancTop = ad + 2.6;
     pushBox(masonryAcc, 0, (ancTop - 4.0) * 0.5, ancS, 34.0, ancTop + 4.0, 30.0, GRANITE_LIGHT);
+    if (ancS === sBkAnc && customColliders.beginSource('brooklyn-bridge-anchorage')) {
+      const sinR = Math.sin(axis.rotY);
+      const cosR = Math.cos(axis.rotY);
+      customColliders.addBox(
+        'brooklyn-bridge-anchorage',
+        axis.midX + sinR * ancS,
+        axis.midZ + cosR * ancS,
+        34.0,
+        30.0,
+        axis.rotY,
+        'Brooklyn Bridge anchorage',
+      );
+    }
     pushBox(masonryAcc, 0, ancTop + 0.4, ancS, 36.0, 1.6, 32.0, VOUSSOIR);
     pushBox(masonryAcc, 0, 5.0, ancS, 35.6, 2.2, 31.6, GRANITE_DARK);
 
@@ -1086,6 +1100,19 @@ function buildManhattanBridge(
     const ad = deckY(ancS);
     const ancTop = ad + 4.0;
     pushBox(masonryAcc, 0, (ancTop - 4.0) * 0.5, ancS, 42.0, ancTop + 4.0, 32.0, GRANITE);
+    if (ancS === sBkAnc && customColliders.beginSource('manhattan-bridge-anchorage')) {
+      const sinR = Math.sin(axis.rotY);
+      const cosR = Math.cos(axis.rotY);
+      customColliders.addBox(
+        'manhattan-bridge-anchorage',
+        axis.midX + sinR * ancS,
+        axis.midZ + cosR * ancS,
+        42.0,
+        32.0,
+        axis.rotY,
+        'Manhattan Bridge anchorage',
+      );
+    }
     pushBox(masonryAcc, 0, ancTop + 0.8, ancS, 44.2, 2.0, 34.2, '#cec6b9');
     pushBox(masonryAcc, 0, 4.5, ancS, 43.8, 2.6, 33.8, GRANITE_DARK);
 

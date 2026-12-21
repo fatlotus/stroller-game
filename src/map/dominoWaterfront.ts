@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { lngLatToLocal, localToLngLat } from '../game/buildingStore';
+import { customColliders } from '../game/customColliders';
 import type { FacadeMaterialSet } from './facadeTextures';
 
 export const DOMINO_CUSTOM_LANDMARK_BINS: ReadonlySet<string> = new Set([
@@ -932,6 +933,37 @@ export function createDominoWaterfront(
 
   buildGantryCrane(322, 18.0);
   buildGantryCrane(348, 18.0);
+
+  if (customColliders.beginSource('domino-waterfront')) {
+    const addBoxSU = (s0: number, s1: number, u0: number, u1: number, label: string) => {
+      const c = pt((s0 + s1) * 0.5, (u0 + u1) * 0.5);
+      customColliders.addObb(
+        'domino-waterfront',
+        c.x,
+        c.z,
+        Math.abs(u1 - u0) * 0.5,
+        Math.abs(s1 - s0) * 0.5,
+        ix,
+        iz,
+        tx,
+        tz,
+        label,
+      );
+    };
+    // Salvaged Syrup Tanks & Corten planter bed
+    addBoxSU(110, 134, 8.5, 23.0, 'Domino syrup tanks');
+    // Water Square north & south Corten planters + fountain basin
+    addBoxSU(138, 143, 8.2, 29.0, 'Domino Park planter');
+    addBoxSU(190, 195, 8.2, 29.0, 'Domino Park planter');
+    addBoxSU(154, 178, 12.0, 19.0, 'Domino Water Square fountain');
+    // Sweetwater Sugar-Refinery Playground structure
+    addBoxSU(226, 260, 10.0, 19.5, 'Domino Playground');
+    // Turquoise Gantry Crane rail plinths (leaving the central riverfront esplanade clear!)
+    for (const cs of [322, 348]) {
+      addBoxSU(cs - 3.2, cs + 3.2, 13.8, 15.2, 'Domino gantry crane');
+      addBoxSU(cs - 3.2, cs + 3.2, 20.8, 22.2, 'Domino gantry crane');
+    }
+  }
 
   // North Japanese Pine garden lawn
   pushBoxSU(matteAcc, 356, 382, parkY + 0.20, parkY + 0.36, 8.0, 29.0, '#5e8747');

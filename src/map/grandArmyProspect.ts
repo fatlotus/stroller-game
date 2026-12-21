@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { lngLatToLocal } from '../game/buildingStore';
+import { customColliders } from '../game/customColliders';
 
 /**
  * NYC DoITT BINs replaced by bespoke architectural models in Grand Army Plaza:
@@ -1694,6 +1695,66 @@ export function createGrandArmyProspect(
   const { fountainCenter } = buildBaileyFountainAndColonnade(plazaStone, plazaMetal, plazaWater, getTerrainY);
   buildCentralLibrary(plazaStone, plazaMetal, plazaGlass, plazaGlow, getTerrainY);
   buildGreenmarket(plazaStone, plazaMetal, getTerrainY);
+
+  if (customColliders.beginSource('grand-army-prospect')) {
+    // 1. Soldiers' & Sailors' Arch flanking granite piers (central 10.2m vault remains open!)
+    const ac = lngLatToLocal(ARCH_CENTER[0], ARCH_CENTER[1]);
+    for (const side of [-1, 1] as const) {
+      const pu = side * 8.35;
+      customColliders.addObb(
+        'grand-army-prospect',
+        ac.x + ARCH_UX * pu,
+        ac.z + ARCH_UZ * pu,
+        3.65,
+        4.15,
+        ARCH_UX,
+        ARCH_UZ,
+        ARCH_VX,
+        ARCH_VZ,
+        "Soldiers' & Sailors' Arch pier",
+      );
+    }
+    // 2. Bailey Fountain circular granite basin, Doric eagle columns & entrance pavilions
+    const fc = lngLatToLocal(BAILEY_FOUNTAIN_CENTER[0], BAILEY_FOUNTAIN_CENTER[1]);
+    customColliders.addCircle('grand-army-prospect', fc.x, fc.z, 12.6, 'Bailey Fountain');
+    for (const [clng, clat] of [
+      [-73.97015, 40.67252],
+      [-73.96935, 40.67242],
+    ] as const) {
+      customColliders.addLngLatCircle('grand-army-prospect', clng, clat, 1.9, 'Grand Army column');
+    }
+    for (const [plng, plat] of [
+      [-73.97055, 40.67238],
+      [-73.96898, 40.67222],
+    ] as const) {
+      const pp = lngLatToLocal(plng, plat);
+      customColliders.addObb('grand-army-prospect', pp.x, pp.z, 4.2, 1.4, ARCH_UX, ARCH_UZ, ARCH_VX, ARCH_VZ, 'Grand Army pavilion');
+    }
+    // 3. Greenmarket tent tables
+    for (const t of [
+      { lng: -73.97082, lat: 40.67212, angle: 0.35 },
+      { lng: -73.97065, lat: 40.67188, angle: 0.38 },
+      { lng: -73.97048, lat: 40.67164, angle: 0.42 },
+      { lng: -73.97092, lat: 40.67142, angle: 0.45 },
+      { lng: -73.97074, lat: 40.67118, angle: 0.48 },
+      { lng: -73.97056, lat: 40.67096, angle: 0.50 },
+    ]) {
+      const tp = lngLatToLocal(t.lng, t.lat);
+      const ux = Math.cos(t.angle);
+      const uz = Math.sin(t.angle);
+      const vx = -uz;
+      const vz = ux;
+      customColliders.addObb('grand-army-prospect', tp.x + vx * 0.55, tp.z + vz * 0.55, 1.45, 0.55, ux, uz, vx, vz, 'Greenmarket stand');
+    }
+    // 4. Endale Arch flanking sandstone abutments (5m central passage remains open!)
+    const ea = lngLatToLocal(-73.97082, 40.67038);
+    for (const side of [-1, 1] as const) {
+      customColliders.addObb('grand-army-prospect', ea.x + 0.82 * side * 4.4, ea.z + 0.57 * side * 4.4, 1.9, 3.2, 0.82, 0.57, -0.57, 0.82, 'Endale Arch');
+    }
+    // 5. Prospect Park Picnic House main brick pavilion
+    const ph = lngLatToLocal(-73.97125, 40.66565);
+    customColliders.addObb('grand-army-prospect', ph.x, ph.z, 8.8, 4.8, 0.72, -0.69, 0.69, 0.72, 'Prospect Park Picnic House');
+  }
 
   const addMerged = (parent: THREE.Group, acc: GeomAccum, mat: THREE.Material, name: string) => {
     const m = accumToMesh(acc, mat, name);
