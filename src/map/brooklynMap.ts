@@ -758,6 +758,8 @@ export class BrooklynMap {
   private lastJumpBearing = NaN;
   private lastJumpPitch = NaN;
   private lastJumpZoom = NaN;
+  private lastJumpElev = NaN;
+  private currentCamElev = NaN;
   private lastRayKey = '';
   private lastRayHitDist = 24;
 
@@ -818,6 +820,7 @@ export class BrooklynMap {
     this.lastJumpBearing = NaN;
     this.lastJumpPitch = NaN;
     this.lastJumpZoom = NaN;
+    this.lastJumpElev = NaN;
   }
 
   public isFlying(): boolean {
@@ -866,7 +869,11 @@ export class BrooklynMap {
     const distM = this.getCameraDistanceM(center.lat, zoom);
     const rawCenterElev =
       typeof this.map.getCenterElevation === 'function' ? this.map.getCenterElevation() : 0;
-    const baseElev = Number.isFinite(rawCenterElev) && rawCenterElev > 0 ? rawCenterElev : groundY;
+    const baseElev = Number.isFinite(this.currentCamElev)
+      ? this.currentCamElev
+      : Number.isFinite(rawCenterElev) && rawCenterElev > 0
+        ? rawCenterElev
+        : groundY;
     const horizDistM = Math.sin(pitchRad) * distM;
     return {
       x: cLocal.x - Math.sin(bearingRad) * horizDistM,
@@ -881,8 +888,22 @@ export class BrooklynMap {
     headingRad: number,
     dt: number,
     buildingStore?: BuildingStore,
+    groundY?: number,
   ): void {
     if (this.flying) return;
+
+    if (groundY !== undefined && Number.isFinite(groundY)) {
+      if (Number.isNaN(this.currentCamElev)) {
+        this.currentCamElev = groundY;
+      } else {
+        const elevDiff = groundY - this.currentCamElev;
+        this.currentCamElev =
+          Math.abs(elevDiff) < 0.02
+            ? groundY
+            : this.currentCamElev + elevDiff * Math.min(1, dt * 6.5);
+      }
+    }
+    const camElev = Number.isFinite(this.currentCamElev) ? this.currentCamElev : undefined;
 
     if (this.cameraMode === 'third-person') {
       const targetBearing = (headingRad * 180) / Math.PI;
@@ -962,7 +983,8 @@ export class BrooklynMap {
         Math.abs(camLat - this.lastJumpLat) > 1e-7 ||
         Math.abs(this.currentBearing - this.lastJumpBearing) > 0.02 ||
         Math.abs(this.currentPitch - this.lastJumpPitch) > 0.02 ||
-        Math.abs(this.currentZoom - this.lastJumpZoom) > 0.0005;
+        Math.abs(this.currentZoom - this.lastJumpZoom) > 0.0005 ||
+        (camElev !== undefined && (Number.isNaN(this.lastJumpElev) || Math.abs(camElev - this.lastJumpElev) > 0.04));
 
       if (changed) {
         this.lastJumpLng = camLng;
@@ -970,8 +992,10 @@ export class BrooklynMap {
         this.lastJumpBearing = this.currentBearing;
         this.lastJumpPitch = this.currentPitch;
         this.lastJumpZoom = this.currentZoom;
+        if (camElev !== undefined) this.lastJumpElev = camElev;
         this.map.jumpTo({
           center: [camLng, camLat],
+          elevation: camElev,
           bearing: this.currentBearing,
           pitch: this.currentPitch,
           zoom: this.currentZoom,
@@ -1055,7 +1079,8 @@ export class BrooklynMap {
         Math.abs(camLat - this.lastJumpLat) > 1e-7 ||
         Math.abs(this.currentBearing - this.lastJumpBearing) > 0.02 ||
         Math.abs(this.currentPitch - this.lastJumpPitch) > 0.02 ||
-        Math.abs(this.currentZoom - this.lastJumpZoom) > 0.0005;
+        Math.abs(this.currentZoom - this.lastJumpZoom) > 0.0005 ||
+        (camElev !== undefined && (Number.isNaN(this.lastJumpElev) || Math.abs(camElev - this.lastJumpElev) > 0.04));
 
       if (changed) {
         this.lastJumpLng = camLng;
@@ -1063,8 +1088,10 @@ export class BrooklynMap {
         this.lastJumpBearing = this.currentBearing;
         this.lastJumpPitch = this.currentPitch;
         this.lastJumpZoom = this.currentZoom;
+        if (camElev !== undefined) this.lastJumpElev = camElev;
         this.map.jumpTo({
           center: [camLng, camLat],
+          elevation: camElev,
           bearing: this.currentBearing,
           pitch: this.currentPitch,
           zoom: this.currentZoom,
@@ -1084,7 +1111,8 @@ export class BrooklynMap {
         Math.abs(lat - this.lastJumpLat) > 1e-7 ||
         Math.abs(bearing - this.lastJumpBearing) > 0.02 ||
         Math.abs(pitch - this.lastJumpPitch) > 0.02 ||
-        Math.abs(zoom - this.lastJumpZoom) > 0.0005;
+        Math.abs(zoom - this.lastJumpZoom) > 0.0005 ||
+        (camElev !== undefined && (Number.isNaN(this.lastJumpElev) || Math.abs(camElev - this.lastJumpElev) > 0.04));
 
       if (changed) {
         this.lastJumpLng = lng;
@@ -1092,8 +1120,10 @@ export class BrooklynMap {
         this.lastJumpBearing = bearing;
         this.lastJumpPitch = pitch;
         this.lastJumpZoom = zoom;
+        if (camElev !== undefined) this.lastJumpElev = camElev;
         this.map.jumpTo({
           center: [lng, lat],
+          elevation: camElev,
         });
       } else if (!this.modalPaused) {
         this.map.triggerRepaint();

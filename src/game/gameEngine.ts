@@ -1556,7 +1556,15 @@ export class GameEngine {
     this.findNearestVenue();
 
     if (!this.modalOpen) {
-      this.map.followPlayer(this.lng, this.lat, this.heading, dt, this.buildingStore);
+      this.currentGroundY = this.elevationField.getPlayerGroundY(this.lng, this.lat);
+      this.map.followPlayer(
+        this.lng,
+        this.lat,
+        this.heading,
+        dt,
+        this.buildingStore,
+        this.currentGroundY,
+      );
       this.buildingStore.ensureLoadedAround(this.lng, this.lat);
 
       const boosting =
@@ -1565,8 +1573,6 @@ export class GameEngine {
           this.touchDirs.has('boost')) &&
         this.energy > 4 &&
         Math.abs(this.speed) > 2;
-
-      this.currentGroundY = this.elevationField.getPlayerGroundY(this.lng, this.lat);
       const activeHotSpot = this.getActiveHotSpot();
       this.hotSpotIdSet.clear();
       for (let i = 0; i < ALL_NEIGHBORHOODS.length; i++) {

@@ -36,6 +36,10 @@ import {
   type DominoWaterfrontHandle,
 } from './dominoWaterfront';
 import {
+  createManhattanSkyline,
+  type ManhattanSkylineHandle,
+} from './manhattanSkyline';
+import {
   GRAND_ARMY_CUSTOM_BINS,
   createGrandArmyProspect,
   isProspectParkClearZone,
@@ -813,6 +817,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   ];
   private bridges: EastRiverBridgesHandle | null = null;
   private bridgeBounds: Array<{ obj: THREE.Object3D; bounds: THREE.Box3 }> = [];
+  private skyline: ManhattanSkylineHandle | null = null;
   private waterfront: BrooklynWaterfrontHandle | null = null;
   private waterfrontBounds: Array<{ obj: THREE.Object3D; bounds: THREE.Box3 }> = [];
   private bqe: BqePromenadeHandle | null = null;
@@ -994,6 +999,12 @@ if (uCanopyFadeOn > 0.5) {
         obj,
         bounds: new THREE.Box3().setFromObject(obj),
       }));
+    }
+
+    // Add simplified Lower Manhattan skyline & Statue of Liberty across the East River / NY Harbor
+    if (!this.skyline) {
+      this.skyline = createManhattanSkyline();
+      this.scene.add(this.skyline.group);
     }
 
     // Add Triple-Cantilever BQE & Brooklyn Heights Promenade
