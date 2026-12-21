@@ -1,10 +1,31 @@
 import * as THREE from 'three';
-import { lngLatToLocal } from '../game/buildingStore';
+import { lngLatToLocal, localToLngLat } from '../game/buildingStore';
 
 export interface BqePromenadeHandle {
   group: THREE.Group;
   animate: (dt: number, time: number) => void;
   corridorBounds?: Array<{ object: THREE.Object3D; bounds: THREE.Box3 }>;
+}
+
+export interface BqeCollisionResult {
+  lng: number;
+  lat: number;
+  collided: boolean;
+  normalX: number;
+  normalZ: number;
+  kind: 'none' | 'railing' | 'bqe-wall' | 'viaduct-pier';
+}
+
+export interface PromenadeProjection {
+  s: number;
+  /** Signed lateral offset in meters: positive = West (toward river/Manhattan), negative = East (toward Heights bluff) */
+  u: number;
+  dist: number;
+  nx: number;
+  nz: number;
+  tx: number;
+  tz: number;
+  inSpan: boolean;
 }
 
 interface GeomAccum {
@@ -75,6 +96,19 @@ const WILLIAMSBURG_VIADUCT_COORDS: ReadonlyArray<readonly [number, number]> = [
   [-73.9502, 40.7155],
   [-73.9465, 40.7186],
 ];
+
+// Authentic Brooklyn Heights street entrances along the Promenade (arc-length meters from south end)
+const PROMENADE_ENTRANCES: ReadonlyArray<{ name: string; sMin: number; sMax: number }> = [
+  { name: 'Remsen St', sMin: 346, sMax: 364 },
+  { name: 'Montague St', sMin: 468, sMax: 508 }, // Main plaza: flagpole + coffee & croissant cart
+  { name: 'Pierrepont St', sMin: 606, sMax: 624 },
+  { name: 'Clark St', sMin: 736, sMax: 754 },
+  { name: 'Pineapple St', sMin: 846, sMax: 864 },
+  { name: 'Orange St', sMin: 936, sMax: 954 },
+];
+
+const MONTAGUE_FLAGPOLE_S = 482;
+const MONTAGUE_COFFEE_CART_S = 496;
 
 const _tmpColor = new THREE.Color();
 
@@ -676,6 +710,355 @@ function pushSignGantry(
   );
 }
 
+function isInsidePromenadeEntrance(s: number, margin = 0): boolean {
+  for (let i = 0; i < PROMENADE_ENTRANCES.length; i++) {
+    const e = PROMENADE_ENTRANCES[i];
+    if (s >= e.sMin - margin && s <= e.sMax + margin) return true;
+  }
+  return false;
+}
+
+/**
+ * Classic 1939 NYC World's Fair park bench: curved weathered wood slats + black cast-iron
+ * circular-loop armrests and curved legs. Faces West (+u, toward Manhattan skyline).
+ */
+function pushWorldsFairBench(
+  matteAcc: GeomAccum,
+  steelAcc: GeomAccum,
+  originX: number,
+  originZ: number,
+  tx: number,
+  tz: number,
+  nx: number,
+  nz: number,
+  uCenter: number,
+  deckY: number,
+  length = 2.45,
+): void {
+  const hl = length * 0.5;
+  const ironHex = '#1e2226';
+  const woodLight = '#8b7359';
+  const woodMid = '#7a634b';
+  const woodDark = '#6b5540';
+
+  // 3 stepped seat wood slats (front to back, facing +u West)
+  pushAlignedBox(matteAcc, originX, originZ, tx, tz, nx, nz, uCenter + 0.12, uCenter + 0.30, -hl, hl, deckY + 0.43, deckY + 0.48, woodLight);
+  pushAlignedBox(matteAcc, originX, originZ, tx, tz, nx, nz, uCenter - 0.08, uCenter + 0.10, -hl, hl, deckY + 0.41, deckY + 0.46, woodMid);
+  pushAlignedBox(matteAcc, originX, originZ, tx, tz, nx, nz, uCenter - 0.28, uCenter - 0.10, -hl, hl, deckY + 0.40, deckY + 0.45, woodDark);
+
+  // 3 gently reclined backrest wood slats (on -u East side)
+  pushAlignedBox(matteAcc, originX, originZ, tx, tz, nx, nz, uCenter - 0.35, uCenter - 0.27, -hl, hl, deckY + 0.54, deckY + 0.67, woodDark);
+  pushAlignedBox(matteAcc, originX, originZ, tx, tz, nx, nz, uCenter - 0.41, uCenter - 0.33, -hl, hl, deckY + 0.70, deckY + 0.83, woodMid);
+  pushAlignedBox(matteAcc, originX, originZ, tx, tz, nx, nz, uCenter - 0.47, uCenter - 0.39, -hl, hl, deckY + 0.86, deckY + 0.99, woodLight);
+
+  // Cast-iron legs & iconic circular-loop armrests (left, center, right)
+  const legOffsets = [-hl + 0.16, 0, hl - 0.16];
+  for (let i = 0; i < legOffsets.length; i++) {
+    const lv = legOffsets[i];
+    // Front & rear legs + lower crossbar
+    pushAlignedBox(steelAcc, originX, originZ, tx, tz, nx, nz, uCenter + 0.16, uCenter + 0.24, lv - 0.035, lv + 0.035, deckY, deckY + 0.44, ironHex);
+    pushAlignedBox(steelAcc, originX, originZ, tx, tz, nx, nz, uCenter - 0.32, uCenter - 0.24, lv - 0.035, lv + 0.035, deckY, deckY + 0.44, ironHex);
+    pushAlignedBox(steelAcc, originX, originZ, tx, tz, nx, nz, uCenter - 0.28, uCenter + 0.20, lv - 0.025, lv + 0.025, deckY + 0.22, deckY + 0.27, ironHex);
+    // Curved backrest spine
+    pushAlignedBox(steelAcc, originX, originZ, tx, tz, nx, nz, uCenter - 0.46, uCenter - 0.34, lv - 0.03, lv + 0.03, deckY + 0.44, deckY + 0.98, ironHex);
+
+    // Signature World's Fair circular-loop cast-iron armrest (6-segment ring)
+    const armU = uCenter - 0.05;
+    const armY = deckY + 0.62;
+    const armR = 0.21;
+    const segs = 6;
+    for (let k = 0; k < segs; k++) {
+      const a0 = (k / segs) * Math.PI * 2;
+      const a1 = ((k + 1) / segs) * Math.PI * 2;
+      const u0 = armU + Math.cos(a0) * armR;
+      const y0 = armY + Math.sin(a0) * armR;
+      const u1 = armU + Math.cos(a1) * armR;
+      const y1 = armY + Math.sin(a1) * armR;
+      pushAlignedBox(
+        steelAcc,
+        originX,
+        originZ,
+        tx,
+        tz,
+        nx,
+        nz,
+        Math.min(u0, u1) - 0.022,
+        Math.max(u0, u1) + 0.022,
+        lv - 0.028,
+        lv + 0.028,
+        Math.min(y0, y1) - 0.022,
+        Math.max(y0, y1) + 0.022,
+        ironHex,
+      );
+    }
+  }
+}
+
+/**
+ * Iconic NYC Parks cylindrical dark-green/black slatted litter basket.
+ */
+function pushTrashBasket(
+  steelAcc: GeomAccum,
+  x: number,
+  deckY: number,
+  z: number,
+): void {
+  pushCylinderApprox(steelAcc, x, deckY + 0.44, z, 0.27, 0.88, 8, '#1e2c24');
+  // Top rim hoop & bottom base ring
+  pushCylinderApprox(steelAcc, x, deckY + 0.88, z, 0.30, 0.06, 8, '#151f1a');
+  pushCylinderApprox(steelAcc, x, deckY + 0.05, z, 0.29, 0.10, 8, '#151f1a');
+}
+
+/**
+ * Classic NYC Parks fluted dark-iron lamppost with glowing acorn luminaire.
+ */
+function pushPromenadeLamppost(
+  steelAcc: GeomAccum,
+  lampAcc: GeomAccum,
+  x: number,
+  deckY: number,
+  z: number,
+): void {
+  const ironHex = '#1d2422';
+  // Stepped octagonal/fluted cast-iron base
+  pushCylinderApprox(steelAcc, x, deckY + 0.14, z, 0.24, 0.28, 6, ironHex);
+  pushCylinderApprox(steelAcc, x, deckY + 0.56, z, 0.16, 0.58, 6, ironHex);
+  // Slender tapered column
+  pushCylinderApprox(steelAcc, x, deckY + 2.35, z, 0.075, 3.05, 6, ironHex);
+  // Decorative capital collar
+  pushCylinderApprox(steelAcc, x, deckY + 3.92, z, 0.16, 0.14, 6, ironHex);
+  // Warm glowing acorn lantern globe
+  pushOctaGlobe(lampAcc, x, deckY + 4.22, z, 0.26, '#fff3cf');
+  // Dark-iron finial cap above luminaire
+  pushCylinderApprox(steelAcc, x, deckY + 4.52, z, 0.15, 0.09, 6, ironHex);
+  pushCylinderApprox(steelAcc, x, deckY + 4.62, z, 0.05, 0.14, 5, ironHex);
+}
+
+/**
+ * Mature overhanging London plane tree (or spring flowering tree) rooted in the east garden strip.
+ */
+function pushPromenadeTree(
+  matteAcc: GeomAccum,
+  originX: number,
+  originZ: number,
+  tx: number,
+  tz: number,
+  nx: number,
+  nz: number,
+  uBase: number,
+  deckY: number,
+  seed: number,
+  flowering: boolean,
+): void {
+  const frac = (n: number) => {
+    const v = Math.sin(seed * 12.9898 + n * 78.233) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  const scale = 0.88 + frac(1) * 0.34;
+  const trunkH = 4.6 * scale;
+  const bx = originX + nx * uBase;
+  const bz = originZ + nz * uBase;
+
+  // Mottled London plane bark trunk (warm olive-grey tan)
+  pushCylinderApprox(matteAcc, bx, deckY + trunkH * 0.5, bz, 0.30 * scale, trunkH, 6, '#7a7364');
+  // Root flare
+  pushCylinderApprox(matteAcc, bx, deckY + 0.35, bz, 0.44 * scale, 0.7, 6, '#6b6457');
+
+  // Angled main limb leaning gently west (+u) over the Promenade benches
+  const limbEndX = bx + nx * (1.8 * scale) + tx * ((frac(2) - 0.5) * 1.4);
+  const limbEndZ = bz + nz * (1.8 * scale) + tz * ((frac(2) - 0.5) * 1.4);
+  pushBrace(
+    matteAcc,
+    originX,
+    originZ,
+    tx,
+    tz,
+    nx,
+    nz,
+    uBase,
+    deckY + trunkH * 0.72,
+    uBase + 2.1 * scale,
+    deckY + trunkH + 1.5 * scale,
+    0.16 * scale,
+    0.16 * scale,
+    '#6f685a',
+  );
+
+  // Multi-tiered lush foliage canopy (or soft spring pink/ivory blossoms)
+  const greens = flowering
+    ? ['#f0c6d1', '#e8afc0', '#f7dce3', '#5c8248']
+    : ['#3c6234', '#49733d', '#578548', '#33552c'];
+
+  const lobes: Array<[number, number, number, number, number]> = [
+    // [duWest, dvAlong, dyAboveTrunk, radius, colorIdx]
+    [0.4 * scale, 0.0, 1.8 * scale, 2.7 * scale, 0],
+    [2.1 * scale, 0.9 * scale, 2.2 * scale, 2.4 * scale, 1],
+    [1.8 * scale, -1.2 * scale, 1.9 * scale, 2.2 * scale, 2],
+    [-0.9 * scale, 1.3 * scale, 2.4 * scale, 2.3 * scale, 1],
+    [-0.7 * scale, -1.1 * scale, 2.8 * scale, 2.1 * scale, 3],
+    [0.9 * scale, 0.1 * scale, 3.6 * scale, 2.1 * scale, 2],
+  ];
+
+  for (let i = 0; i < lobes.length; i++) {
+    const [du, dv, dy, r, ci] = lobes[i];
+    const cx = bx + nx * du + tx * dv;
+    const cz = bz + nz * du + tz * dv;
+    const cy = deckY + trunkH + dy;
+    pushOctaGlobe(matteAcc, cx, cy, cz, r, greens[ci]);
+  }
+  // Subtle crown accent near overhanging branch tip
+  pushOctaGlobe(matteAcc, limbEndX, deckY + trunkH + 2.1 * scale, limbEndZ, 1.85 * scale, greens[2]);
+}
+
+/**
+ * Montague Street Flagpole Monument (Genevieve Beavers Earle tribute) + Four Chimneys marker.
+ */
+function pushMontagueFlagpoleAndPlaque(
+  matteAcc: GeomAccum,
+  steelAcc: GeomAccum,
+  path: CorridorPath,
+  deckY: number,
+): void {
+  const fp = path.sample(MONTAGUE_FLAGPOLE_S, -1.15);
+  // Two-stepped octagonal granite pedestal
+  pushCylinderApprox(matteAcc, fp.x, deckY + 0.16, fp.z, 1.15, 0.32, 8, '#c5beb2');
+  pushCylinderApprox(matteAcc, fp.x, deckY + 0.56, fp.z, 0.72, 0.52, 8, '#b5aea2');
+  // Bronze dedication collar
+  pushCylinderApprox(steelAcc, fp.x, deckY + 0.88, fp.z, 0.34, 0.16, 8, '#7a633b');
+  // Tall white/silver tapered flagpole rising 11m above deck
+  pushCylinderApprox(steelAcc, fp.x, deckY + 6.35, fp.z, 0.085, 10.9, 6, '#e6e8ea');
+  // Gold finial ball atop flagpole
+  pushOctaGlobe(steelAcc, fp.x, deckY + 11.95, fp.z, 0.22, '#e2b548');
+
+  // Four Chimneys House historic granite marker boulder just south-east of the flagpole
+  const mp = path.sample(MONTAGUE_FLAGPOLE_S - 9, -4.1);
+  pushAlignedBox(matteAcc, mp.x, mp.z, mp.tx, mp.tz, mp.nx, mp.nz, -0.55, 0.55, -0.75, 0.75, deckY, deckY + 0.22, '#bdb6aa');
+  pushAlignedBox(matteAcc, mp.x, mp.z, mp.tx, mp.tz, mp.nx, mp.nz, -0.40, 0.40, -0.56, 0.56, deckY + 0.22, deckY + 0.96, '#8f8a82');
+  pushAlignedBox(steelAcc, mp.x, mp.z, mp.tx, mp.tz, mp.nx, mp.nz, 0.38, 0.44, -0.38, 0.38, deckY + 0.42, deckY + 0.84, '#6e5834');
+}
+
+/**
+ * Promenade Coffee & Croissant Cart + Parisian Skyline Bistro Seating Nook
+ * positioned at the sunny Montague Street Overlook Plaza (s = MONTAGUE_COFFEE_CART_S).
+ */
+function pushPromenadeCoffeeCart(
+  matteAcc: GeomAccum,
+  steelAcc: GeomAccum,
+  lampAcc: GeomAccum,
+  path: CorridorPath,
+  deckY: number,
+): void {
+  const p = path.sample(MONTAGUE_COFFEE_CART_S, 0);
+  const cartU = -4.85; // Tucked neatly along the east plaza apron so strolling lane stays wide open
+
+  // Warm stone café patio pad beneath the cart & bistro tables
+  pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -6.4, -1.6, -5.2, 5.2, deckY + 0.01, deckY + 0.05, '#cfc6b6');
+
+  // --- Artisan Walnut Espresso & Croissant Cart ---
+  // Main walnut wooden cart body
+  pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU - 0.65, cartU + 0.65, -1.45, 1.45, deckY + 0.28, deckY + 1.18, '#7b4f2e', 1.06, 0.94, 0.76);
+  // Inset recessed front wood panel & brass trim strip
+  pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU + 0.64, cartU + 0.69, -1.18, 1.18, deckY + 0.42, deckY + 1.02, '#643d22');
+  pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU - 0.68, cartU + 0.72, -1.48, 1.48, deckY + 1.16, deckY + 1.22, '#cfa144');
+  // White marble countertop
+  pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU - 0.72, cartU + 0.78, -1.55, 1.55, deckY + 1.22, deckY + 1.30, '#f0ece4');
+
+  // Spoked vintage wheels at cart ends
+  for (const wv of [-1.2, 1.2]) {
+    const wp = path.sample(MONTAGUE_COFFEE_CART_S + wv, cartU);
+    pushCylinderApprox(steelAcc, wp.x, deckY + 0.36, wp.z, 0.36, 0.14, 8, '#23272a');
+    pushCylinderApprox(steelAcc, wp.x, deckY + 0.36, wp.z, 0.12, 0.18, 6, '#cfa144');
+  }
+
+  // Four slender brass/iron canopy posts
+  for (const pu of [cartU - 0.62, cartU + 0.64]) {
+    for (const pv of [-1.42, 1.42]) {
+      pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, pu - 0.035, pu + 0.035, pv - 0.035, pv + 0.035, deckY + 1.28, deckY + 2.75, '#b88e3d');
+    }
+  }
+
+  // Forest-green & cream striped pitched canvas canopy awning
+  const stripeCount = 9;
+  const canopyLen = 3.5;
+  const stripeLen = canopyLen / stripeCount;
+  for (let i = 0; i < stripeCount; i++) {
+    const v0 = -canopyLen * 0.5 + i * stripeLen;
+    const v1 = v0 + stripeLen;
+    const stripeHex = i % 2 === 0 ? '#1f533c' : '#f3ece0';
+    // Pitched awning roof + decorative scalloped valance
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU - 0.95, cartU + 1.05, v0, v1, deckY + 2.72, deckY + 3.04, stripeHex, 1.08, 0.95, 0.80);
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU + 0.98, cartU + 1.06, v0, v1, deckY + 2.52, deckY + 2.74, stripeHex, 1.0, 0.94, 0.80);
+  }
+  // Warm café lights tucked under the awning
+  for (const lv of [-0.9, 0, 0.9]) {
+    const lp = path.sample(MONTAGUE_COFFEE_CART_S + lv, cartU + 0.68);
+    pushOctaGlobe(lampAcc, lp.x, deckY + 2.56, lp.z, 0.13, '#ffe9a8');
+  }
+
+  // Gleaming brass/chrome espresso machine on south half of counter
+  pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU - 0.35, cartU + 0.25, -1.15, -0.35, deckY + 1.30, deckY + 1.82, '#d8b460');
+  pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU + 0.25, cartU + 0.38, -1.05, -0.45, deckY + 1.46, deckY + 1.66, '#303438');
+  // Porcelain cup stack atop machine
+  const cupP = path.sample(MONTAGUE_COFFEE_CART_S - 0.75, cartU);
+  pushCylinderApprox(matteAcc, cupP.x, deckY + 1.92, cupP.z, 0.08, 0.18, 6, '#f6f2ea');
+
+  // Glass-framed pastry display case with golden-brown butter croissants on north half of counter
+  pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU - 0.25, cartU + 0.45, 0.15, 1.15, deckY + 1.30, deckY + 1.36, '#643d22');
+  // Wooden pastry case corner mullions
+  for (const mu of [cartU - 0.24, cartU + 0.44]) {
+    for (const mv of [0.16, 1.14]) {
+      pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, mu - 0.025, mu + 0.025, mv - 0.025, mv + 0.025, deckY + 1.34, deckY + 1.86, '#7b4f2e');
+    }
+  }
+  pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU - 0.25, cartU + 0.45, 0.15, 1.15, deckY + 1.82, deckY + 1.88, '#7b4f2e');
+  // Golden flaky croissants inside display case!
+  for (const cv of [0.35, 0.65, 0.95]) {
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU - 0.05, cartU + 0.26, cv - 0.10, cv + 0.10, deckY + 1.38, deckY + 1.52, '#d98c36', 1.12, 0.96, 0.80);
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU - 0.02, cartU + 0.22, cv - 0.08, cv + 0.08, deckY + 1.62, deckY + 1.74, '#e09a44', 1.12, 0.96, 0.80);
+  }
+
+  // Sidewalk A-frame chalkboard menu sign next to cart
+  pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU + 0.72, cartU + 1.18, -2.55, -2.05, deckY, deckY + 0.96, '#5c3c24');
+  pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, cartU + 0.78, cartU + 1.20, -2.48, -2.12, deckY + 0.18, deckY + 0.88, '#262b28');
+
+  // --- Two Parisian Marble-Top Bistro Tables with Espresso Cups & Croissants ---
+  for (const tv of [-3.3, 3.1]) {
+    const tp = path.sample(MONTAGUE_COFFEE_CART_S + tv, -3.15);
+    // Cast-iron pedestal base & stem
+    pushCylinderApprox(steelAcc, tp.x, deckY + 0.04, tp.z, 0.28, 0.08, 6, '#1f2428');
+    pushCylinderApprox(steelAcc, tp.x, deckY + 0.38, tp.z, 0.05, 0.68, 6, '#1f2428');
+    // Round marble tabletop with brass rim
+    pushCylinderApprox(steelAcc, tp.x, deckY + 0.74, tp.z, 0.44, 0.05, 10, '#cfa144');
+    pushCylinderApprox(matteAcc, tp.x, deckY + 0.755, tp.z, 0.41, 0.04, 10, '#f4efe6');
+    // Latte mug & golden croissant on the table!
+    pushCylinderApprox(matteAcc, tp.x + p.nx * 0.14, deckY + 0.83, tp.z + p.nz * 0.14, 0.06, 0.12, 6, '#e8dfd2');
+    pushAlignedBox(matteAcc, tp.x, tp.z, p.tx, p.tz, p.nx, p.nz, -0.18, -0.02, -0.12, 0.12, deckY + 0.78, deckY + 0.87, '#d98c36');
+
+    // Paired Parisian bistro chairs flanking each table
+    for (const cSide of [-0.72, 0.72]) {
+      const cp = path.sample(MONTAGUE_COFFEE_CART_S + tv + cSide, -3.15);
+      pushCylinderApprox(matteAcc, cp.x, deckY + 0.44, cp.z, 0.21, 0.05, 8, '#8d5b34');
+      pushCylinderApprox(steelAcc, cp.x, deckY + 0.22, cp.z, 0.17, 0.42, 4, '#1f2428');
+      pushAlignedBox(
+        steelAcc,
+        cp.x,
+        cp.z,
+        p.tx,
+        p.tz,
+        p.nx,
+        p.nz,
+        -0.16,
+        0.16,
+        cSide > 0 ? 0.14 : -0.20,
+        cSide > 0 ? 0.20 : -0.14,
+        deckY + 0.46,
+        deckY + 0.88,
+        '#1f2428',
+      );
+    }
+  }
+}
+
 function buildTripleCantileverPromenade(
   matteAcc: GeomAccum,
   steelAcc: GeomAccum,
@@ -686,49 +1069,60 @@ function buildTripleCantileverPromenade(
   // +u (nx, nz) = West (toward Manhattan / East River / Furman St)
   // -u (-nx, -nz) = East (toward Brooklyn Heights bluff)
 
-  // --- East Bluff Concrete Retaining Wall (y = 0..24.5m) ---
-  pushRibbonBox(matteAcc, path, -8.8, -5.4, -2.0, 24.5, '#b8b0a1', 1.02, 0.90, 0.72);
+  // --- East Bluff Concrete Retaining Wall (y = -2..24.5m) ---
+  pushRibbonBox(matteAcc, path, -9.2, -5.4, -2.0, 24.5, '#aba395', 1.02, 0.90, 0.72);
 
-  // Decorative recessed concrete buttress piers & arched wall ribs every 16m
-  for (let s = 8; s < path.totalLen - 4; s += 16) {
+  // --- Lower Furman St Solid Embankment & Architectural Retaining Wall under Tier 1 ---
+  // Matches real BQE triple cantilever photos: continuous weathered concrete base wall along Furman St
+  pushRibbonBox(matteAcc, path, -5.4, 7.1, -2.0, 8.45, '#9d968a', 0.98, 0.88, 0.70);
+  // Granite base plinth along Furman St curb
+  pushRibbonBox(matteAcc, path, 6.85, 7.55, -2.0, 1.8, '#878177', 1.02, 0.90, 0.75);
+
+  // Decorative concrete buttress pilasters, cantilevered under-deck brackets & architectural ribs every 14m
+  for (let s = 8; s < path.totalLen - 4; s += 14) {
     const p = path.sample(s, 0);
+    // Furman St retaining wall pilaster rib
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 6.8, 7.65, -0.85, 0.85, -2.0, 8.5, '#aba396');
     // Buttress pier running full height along bluff wall edge
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.6, -4.4, -1.0, 1.0, -2.0, 23.4, '#c7bfb0');
-    // Tier 1 cantilevered under-deck diagonal brace toward bluff wall
-    pushBrace(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.8, 4.0, 6.2, 8.4, 0.55, 0.75, '#aca495');
-    // Furman St support column under outer edge of Tier 1
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 5.2, 6.6, -0.7, 0.7, -2.0, 8.5, '#b6ae9f');
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.6, -4.4, -1.0, 1.0, 8.4, 23.4, '#b8b0a2');
     // Tier 2 support column rising from Tier 1 east edge
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.4, -3.1, -0.65, 0.65, 9.5, 15.8, '#bdb5a6');
-    // Tier 2 diagonal cantilever brace
-    pushBrace(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -3.8, 12.6, 4.2, 15.7, 0.45, 0.6, '#aba394');
-    // Promenade overhang fascia bracket beneath Tier 3
-    pushBrace(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.6, 20.6, 2.2, 23.4, 0.45, 0.6, '#b3aa9b');
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.4, -3.1, -0.65, 0.65, 9.5, 15.8, '#b2aaa0');
+    // Tier 2 diagonal cantilever bracket
+    pushBrace(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -3.8, 12.6, 4.4, 15.65, 0.45, 0.62, '#9c9589');
+    // Tier 3 Promenade overhang cantilever bracket
+    pushBrace(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.6, 20.5, 2.6, 23.25, 0.46, 0.62, '#a69f92');
     // Tier 3 east retaining wall column between Tier 2 and Promenade
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.8, -4.5, -0.75, 0.75, 16.8, 23.4, '#c2b9aa');
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.8, -4.5, -0.75, 0.75, 16.8, 23.4, '#b5ada0');
   }
 
   // --- Tier 1: Southbound BQE Highway Deck (y = 9.5m, width 11.5m, offset west) ---
-  // Spans u = -3.25m to +8.25m (center = +2.5m West toward river)
-  pushRibbonBox(matteAcc, path, -3.25, 8.25, 8.4, 9.5, '#b8b0a1', 1.0, 0.88, 0.66);
+  pushRibbonBox(matteAcc, path, -3.25, 8.25, 8.35, 9.5, '#9d9689', 1.0, 0.88, 0.66);
   pushRibbonTopStrip(matteAcc, path, -2.55, 7.55, 9.54, '#2d2c2b', 1.0);
-  // White Jersey barriers on both edges
-  pushRibbonBox(matteAcc, path, 7.45, 8.25, 9.5, 10.65, '#dcd7cd', 1.06, 0.94, 0.80);
-  pushRibbonBox(matteAcc, path, -3.25, -2.45, 9.5, 10.65, '#d4cfc5', 1.02, 0.90, 0.78);
-  // Lane markings (2 southbound lanes)
+  // Concrete outer curb + authentic dark steel two-bar highway guardrail (matching real BQE photos)
+  pushRibbonBox(matteAcc, path, 7.55, 8.25, 9.5, 10.05, '#b8b1a5', 1.04, 0.92, 0.78);
+  pushRibbonBox(steelAcc, path, 7.82, 8.12, 10.28, 10.42, '#2d3236', 1.05, 0.92, 0.76);
+  pushRibbonBox(steelAcc, path, 7.82, 8.12, 10.62, 10.76, '#2d3236', 1.05, 0.92, 0.76);
+  pushRibbonBox(matteAcc, path, -3.25, -2.45, 9.5, 10.65, '#c4bdb1', 1.02, 0.90, 0.78);
   pushDashedLine(matteAcc, path, 2.5, 0.22, 9.55, 3.6, 5.4, '#e6e1d4');
   pushRibbonTopStrip(matteAcc, path, 7.1, 7.3, 9.56, '#d9a438', 1.0);
 
   // --- Tier 2: Northbound BQE Highway Deck (y = 16.8m, width 11.5m, stacked above Tier 1) ---
-  // Spans u = -5.25m to +6.25m (center = +0.5m West)
-  pushRibbonBox(matteAcc, path, -5.25, 6.25, 15.7, 16.8, '#beb6a7', 1.0, 0.89, 0.67);
+  pushRibbonBox(matteAcc, path, -5.25, 6.25, 15.65, 16.8, '#a49d90', 1.0, 0.89, 0.67);
   pushRibbonTopStrip(matteAcc, path, -4.55, 5.55, 16.84, '#2f2e2d', 1.0);
-  // Jersey barriers
-  pushRibbonBox(matteAcc, path, 5.45, 6.25, 16.8, 17.95, '#e0dbd1', 1.06, 0.94, 0.80);
-  pushRibbonBox(matteAcc, path, -5.25, -4.45, 16.8, 17.95, '#d4cfc5', 1.02, 0.90, 0.78);
-  // Lane markings (2 northbound lanes)
+  // Concrete curb + dark steel two-bar highway guardrail
+  pushRibbonBox(matteAcc, path, 5.55, 6.25, 16.8, 17.35, '#beb7ab', 1.04, 0.92, 0.78);
+  pushRibbonBox(steelAcc, path, 5.82, 6.12, 17.58, 17.72, '#2d3236', 1.05, 0.92, 0.76);
+  pushRibbonBox(steelAcc, path, 5.82, 6.12, 17.92, 18.06, '#2d3236', 1.05, 0.92, 0.76);
+  pushRibbonBox(matteAcc, path, -5.25, -4.45, 16.8, 17.95, '#c4bdb1', 1.02, 0.90, 0.78);
   pushDashedLine(matteAcc, path, 0.5, 0.22, 16.85, 3.6, 5.4, '#e6e1d4');
   pushRibbonTopStrip(matteAcc, path, -4.2, -4.0, 16.86, '#d9a438', 1.0);
+
+  // Vertical steel guardrail posts on Tier 1 & Tier 2
+  for (let s = 4; s < path.totalLen - 2; s += 4.5) {
+    const p = path.sample(s, 0);
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 7.86, 8.08, -0.07, 0.07, 10.0, 10.80, '#2d3236');
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 5.86, 6.08, -0.07, 0.07, 17.3, 18.10, '#2d3236');
+  }
 
   // Overhead highway green sign gantries on Tier 2
   const gantryFractions = [0.22, 0.54, 0.84];
@@ -736,82 +1130,158 @@ function buildTripleCantileverPromenade(
     pushSignGantry(steelAcc, path, path.totalLen * f, -4.8, 5.8, 16.8, 6.4, 2.1);
   }
 
-  // --- Tier 3: Brooklyn Heights Promenade Esplanade (y = 24.5m, width 11.0m) ---
-  // Spans u = -7.3m to +3.7m (center = -1.8m East, resting over bluff wall & cantilevering over BQE)
-  pushRibbonBox(matteAcc, path, -7.3, 3.7, 23.3, 24.5, '#c9c0b0', 1.04, 0.92, 0.70);
-  // Decorative cornice lip along west edge
-  pushRibbonBox(matteAcc, path, 3.55, 3.92, 23.85, 24.58, '#d9d1c2', 1.06, 0.94, 0.78);
-  // Warm paved stone esplanade (#d8cfc0)
-  pushRibbonTopStrip(matteAcc, path, -6.9, 3.55, 24.52, '#d8cfc0', 1.02);
-  // Darker hex-paver accent border strip along the Manhattan-facing edge
-  pushRibbonTopStrip(matteAcc, path, 2.65, 3.45, 24.53, '#bfb4a2', 1.0);
-  // Low stone coping curb under the wrought-iron railing
-  pushRibbonBox(matteAcc, path, 3.35, 3.78, 24.5, 24.85, '#cbc2b2', 1.05, 0.92, 0.75);
+  // --- Tier 3: Photo-Accurate Brooklyn Heights Promenade Esplanade (y = 24.5m) ---
+  const deckY = 24.5;
+  // Main cantilevered concrete deck slab (u = -7.8 to +3.8m)
+  pushRibbonBox(matteAcc, path, -7.8, 3.8, 23.25, deckY, '#b5ada0', 1.04, 0.92, 0.70);
+  // Weathered cantilevered cornice lip & fascia band along west edge
+  pushRibbonBox(matteAcc, path, 3.55, 3.98, 23.82, 24.58, '#c8c0b2', 1.06, 0.94, 0.78);
+  pushRibbonBox(matteAcc, path, 3.68, 3.94, 23.42, 23.82, '#9e978b', 1.0, 0.88, 0.72);
 
-  // NYC dark-green wrought-iron Promenade railings (#27493a) along Manhattan-facing edge
-  const railU = 3.58;
-  pushRibbonBox(steelAcc, path, railU - 0.06, railU + 0.06, 25.82, 25.92, '#27493a', 1.08, 0.94, 0.78);
-  pushRibbonBox(steelAcc, path, railU - 0.04, railU + 0.04, 25.56, 25.63, '#27493a', 1.04, 0.92, 0.78);
-  pushRibbonBox(steelAcc, path, railU - 0.05, railU + 0.05, 24.85, 24.92, '#27493a', 1.02, 0.90, 0.76);
+  // Authentic multi-zone Promenade paving (matching Wikimedia Commons photos):
+  // 1) West granite/bluestone flagstone viewing apron (u = +1.35 to +3.45m)
+  pushRibbonTopStrip(matteAcc, path, 1.35, 3.45, deckY + 0.02, '#bab6ae', 1.02);
+  // 2) Crisp light granite divider strip separating viewing apron from hex walkway
+  pushRibbonTopStrip(matteAcc, path, 1.15, 1.35, deckY + 0.03, '#d4d0c7', 1.02);
+  // 3) Main NYC Parks cool-grey hexagonal asphalt paver esplanade (u = -4.35 to +1.15m)
+  pushRibbonTopStrip(matteAcc, path, -4.35, 1.15, deckY + 0.02, '#787b80', 1.0);
+  // Subtle inner edge granite border along east garden curb
+  pushRibbonTopStrip(matteAcc, path, -4.35, -4.15, deckY + 0.03, '#c8c4bc', 1.0);
+  // Low beveled granite coping curb beneath the west wrought-iron railing
+  pushRibbonBox(matteAcc, path, 3.35, 3.82, deckY, deckY + 0.28, '#c4beb3', 1.05, 0.92, 0.75);
 
-  // Vertical balusters and thicker newel posts along Promenade railing
-  for (let s = 2; s < path.totalLen - 1; s += 2.6) {
+  // Transverse bluestone flagstone joint lines on the west apron & subtle hex-paver course bands
+  for (let s = 3; s < path.totalLen - 2; s += 3.0) {
     const p = path.sample(s, 0);
-    const isNewel = Math.round(s / 2.6) % 4 === 0;
-    const w = isNewel ? 0.14 : 0.055;
-    pushAlignedBox(
-      steelAcc,
-      p.x,
-      p.z,
-      p.tx,
-      p.tz,
-      p.nx,
-      p.nz,
-      railU - w,
-      railU + w,
-      -w,
-      w,
-      24.84,
-      isNewel ? 26.02 : 25.86,
-      '#27493a',
-    );
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 1.36, 3.36, -0.04, 0.04, deckY + 0.02, deckY + 0.035, '#959188');
   }
 
-  // East-side brick planter beds (#8e4a38) with lush greenery cushions, benches & vintage globe streetlamps
-  for (let s = 12; s < path.totalLen - 10; s += 28) {
-    const p = path.sample(s, 0);
-    // Brick planter box along east bluff side (u = -6.7 to -4.3)
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -6.7, -4.3, -4.8, 4.8, 24.5, 25.15, '#8e4a38', 1.05, 0.92, 0.78);
-    // Stone coping rim on planter
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -6.82, -4.18, -4.92, 4.92, 25.12, 25.24, '#cfc6b6');
-    // Soil & foliage hedge inside planter
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -6.45, -4.55, -4.55, 4.55, 25.14, 25.22, '#4f4033');
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -6.35, -4.65, -4.2, -1.6, 25.22, 26.15, '#4c6e42', 1.10, 0.92, 0.70);
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -6.3, -4.7, -1.2, 1.4, 25.22, 26.35, '#587d4a', 1.12, 0.94, 0.70);
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -6.35, -4.65, 1.8, 4.2, 25.22, 26.05, '#48683e', 1.08, 0.92, 0.70);
+  // --- Iconic Black Wrought-Iron West Railing (with rounded-cap newels & spear finials) ---
+  const railU = 3.58;
+  const railHex = '#1d2125';
+  // Top bar, upper accent rail, and bottom rail
+  pushRibbonBox(steelAcc, path, railU - 0.055, railU + 0.055, deckY + 1.24, deckY + 1.32, railHex, 1.08, 0.94, 0.78);
+  pushRibbonBox(steelAcc, path, railU - 0.035, railU + 0.035, deckY + 1.05, deckY + 1.10, railHex, 1.04, 0.92, 0.78);
+  pushRibbonBox(steelAcc, path, railU - 0.045, railU + 0.045, deckY + 0.34, deckY + 0.40, railHex, 1.02, 0.90, 0.76);
 
-    // Ornamental dark-iron/wood bench between planters (facing Manhattan / West)
-    const bp = path.sample(s + 14, 0);
-    if (s + 14 < path.totalLen - 6) {
-      // Bench wood seat slats & backrest
-      pushAlignedBox(matteAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, bp.nz, -3.55, -2.95, -1.35, 1.35, 24.92, 25.02, '#8b633f');
-      pushAlignedBox(matteAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, bp.nz, -3.72, -3.58, -1.35, 1.35, 25.02, 25.56, '#7d5838');
-      // Bench cast-iron legs & armrests
-      for (const lv of [-1.2, 0, 1.2]) {
-        pushAlignedBox(steelAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, bp.nz, -3.65, -2.95, lv - 0.06, lv + 0.06, 24.5, 24.94, '#243a30');
-      }
-      pushAlignedBox(steelAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, bp.nz, -3.65, -2.95, -1.32, -1.24, 25.02, 25.24, '#243a30');
-      pushAlignedBox(steelAcc, bp.x, bp.z, bp.tx, bp.tz, bp.nx, bp.nz, -3.65, -2.95, 1.24, 1.32, 25.02, 25.24, '#243a30');
+  // Heavy square newel posts with rounded arched caps every 3.2m
+  for (let s = 1.6; s < path.totalLen - 1.0; s += 3.2) {
+    const p = path.sample(s, 0);
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.11, railU + 0.11, -0.11, 0.11, deckY + 0.26, deckY + 1.44, railHex);
+    // Rounded arched newel cap
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.09, railU + 0.09, -0.09, 0.09, deckY + 1.44, deckY + 1.52, '#272c32');
+  }
+
+  // Dense vertical iron pickets with pointed spear finials protruding above top rail
+  for (let s = 0.6; s < path.totalLen - 0.5; s += 0.55) {
+    const p = path.sample(s, 0);
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.024, railU + 0.024, -0.024, 0.024, deckY + 0.34, deckY + 1.38, railHex);
+    // Pointed spear finial tip above top rail
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.015, railU + 0.015, -0.015, 0.015, deckY + 1.38, deckY + 1.47, '#2a3036');
+  }
+
+  // --- Street Entrance Plazas (Remsen, Montague, Pierrepont, Clark, Pineapple, Orange) ---
+  for (const ent of PROMENADE_ENTRANCES) {
+    const midS = (ent.sMin + ent.sMax) * 0.5;
+    const halfLen = (ent.sMax - ent.sMin) * 0.5;
+    const ep = path.sample(midS, 0);
+    // Paved entrance apron blending smoothly into Brooklyn Heights east streets
+    pushAlignedBox(matteAcc, ep.x, ep.z, ep.tx, ep.tz, ep.nx, ep.nz, -9.6, -4.2, -halfLen, halfLen, deckY - 0.05, deckY + 0.03, '#8c8e91');
+    // Twin granite entrance piers & cast-iron bollards flanking each street opening
+    for (const sideS of [ent.sMin, ent.sMax]) {
+      const sp = path.sample(sideS, 0);
+      pushAlignedBox(matteAcc, sp.x, sp.z, sp.tx, sp.tz, sp.nx, sp.nz, -5.0, -4.3, -0.42, 0.42, deckY, deckY + 1.25, '#bdb6aa');
+      pushAlignedBox(matteAcc, sp.x, sp.z, sp.tx, sp.tz, sp.nx, sp.nz, -5.08, -4.22, -0.48, 0.48, deckY + 1.25, deckY + 1.38, '#cfc8bc');
+    }
+    for (const bv of [-2.2, 2.2]) {
+      const bp = path.sample(midS + bv, -4.55);
+      pushCylinderApprox(steelAcc, bp.x, deckY + 0.45, bp.z, 0.11, 0.90, 6, '#1f2428');
     }
   }
 
-  // Vintage globe streetlamps along Promenade edge
-  for (let s = 10; s < path.totalLen - 6; s += 24) {
-    const p = path.sample(s, 2.95);
-    pushCylinderApprox(steelAcc, p.x, 24.5 + 0.35, p.z, 0.22, 0.7, 6, '#233b30');
-    pushCylinderApprox(steelAcc, p.x, 24.5 + 2.3, p.z, 0.1, 3.6, 6, '#233b30');
-    pushOctaGlobe(lampAcc, p.x, 24.5 + 4.35, p.z, 0.32, '#fff3cf');
+  // --- Continuous East-Side Landscaped Garden Strip & Low Black Iron Picket Fence ---
+  const flowerColors = ['#d97b93', '#e8c84a', '#a894d4', '#f2e8d8', '#d46b7e'];
+  for (let s = 4; s < path.totalLen - 4; s += 6) {
+    if (isInsidePromenadeEntrance(s, 1.5)) continue;
+    const p = path.sample(s, 0);
+    // Raised granite garden curb
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.58, -4.35, -3.05, 3.05, deckY, deckY + 0.24, '#c2bbb0');
+    // Rich dark soil bed & lush perennial groundcover
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -7.75, -4.56, -3.05, 3.05, deckY + 0.04, deckY + 0.22, '#4a3d30');
+    // Low black wrought-iron garden fence along the garden curb (matching photos!)
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.52, -4.44, -3.05, 3.05, deckY + 0.94, deckY + 1.00, railHex);
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.52, -4.44, -3.05, 3.05, deckY + 0.32, deckY + 0.37, railHex);
+    // Fence posts & vertical pickets
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.54, -4.42, -0.06, 0.06, deckY + 0.22, deckY + 1.08, railHex);
+    for (let pv = -2.4; pv <= 2.4; pv += 0.8) {
+      pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.50, -4.46, pv - 0.02, pv + 0.02, deckY + 0.26, deckY + 1.02, railHex);
+    }
+
+    // Layered lush shrubs & seasonal flower beds inside the garden strip
+    const idx = Math.floor(s / 6);
+    const h1 = 0.72 + ((idx * 37) % 10) * 0.05;
+    const h2 = 0.95 + ((idx * 53) % 10) * 0.06;
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -7.2, -5.0, -2.6, 0.1, deckY + 0.20, deckY + h1, '#3f6436', 1.10, 0.92, 0.72);
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -7.4, -4.9, 0.3, 2.7, deckY + 0.20, deckY + h2, '#4d7640', 1.12, 0.94, 0.72);
+    // Seasonal floral accents (Promenade Gardens Conservancy tulips, daffodils & hydrangeas)
+    if (idx % 2 === 0) {
+      const fCol = flowerColors[idx % flowerColors.length];
+      pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.45, -4.75, -1.6, -0.5, deckY + 0.22, deckY + 0.62, fCol, 1.08, 0.96, 0.80);
+      pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.55, -4.80, 1.0, 2.1, deckY + 0.22, deckY + 0.58, flowerColors[(idx + 2) % flowerColors.length], 1.08, 0.96, 0.80);
+    }
   }
+
+  // --- Garden 5 Thunderbird Granite Mosaic (just north of Pierrepont St) ---
+  const tbP = path.sample(650, -5.85);
+  pushAlignedBox(matteAcc, tbP.x, tbP.z, tbP.tx, tbP.tz, tbP.nx, tbP.nz, -0.8, 0.8, -0.5, 0.5, deckY + 0.22, deckY + 0.38, '#9d978c');
+  pushAlignedBox(matteAcc, tbP.x, tbP.z, tbP.tx, tbP.tz, tbP.nx, tbP.nz, -0.35, 0.35, -2.2, 2.2, deckY + 0.22, deckY + 0.36, '#b3aca0');
+
+  // --- Mature Overhanging Canopy Trees (London Plane Trees + Spring Blossoms) ---
+  let treeIdx = 0;
+  for (let s = 18; s < path.totalLen - 14; s += 24) {
+    if (isInsidePromenadeEntrance(s, 5.0)) continue;
+    const p = path.sample(s, 0);
+    const flowering = treeIdx % 7 === 2;
+    pushPromenadeTree(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -6.15, deckY, 100 + treeIdx * 17, flowering);
+    treeIdx++;
+  }
+
+  // --- Iconic 1939 NYC World's Fair Benches & Slatted Trash Baskets ---
+  // Placed in authentic continuous bays along the east garden edge AND scenic west viewing bays,
+  // preserving a generous ~4.5m open strolling lane in the center for strollers!
+  for (let s = 14; s < path.totalLen - 12; s += 16) {
+    if (isInsidePromenadeEntrance(s, 3.0)) continue;
+    // Paired World's Fair benches backed against the east garden fence, facing Manhattan (+u West)
+    const p1 = path.sample(s - 1.5, 0);
+    const p2 = path.sample(s + 1.5, 0);
+    pushWorldsFairBench(matteAcc, steelAcc, p1.x, p1.z, p1.tx, p1.tz, p1.nx, p1.nz, -3.72, deckY, 2.45);
+    pushWorldsFairBench(matteAcc, steelAcc, p2.x, p2.z, p2.tx, p2.tz, p2.nx, p2.nz, -3.72, deckY, 2.45);
+
+    // Classic viewing-side bench bay every other block (just like promenade_1.jpg!), facing West
+    if (Math.round(s / 16) % 2 === 0 && !isInsidePromenadeEntrance(s + 8, 4.0)) {
+      const wp1 = path.sample(s + 6.2, 0);
+      const wp2 = path.sample(s + 9.2, 0);
+      pushWorldsFairBench(matteAcc, steelAcc, wp1.x, wp1.z, wp1.tx, wp1.tz, wp1.nx, wp1.nz, 1.58, deckY, 2.45);
+      pushWorldsFairBench(matteAcc, steelAcc, wp2.x, wp2.z, wp2.tx, wp2.tz, wp2.nx, wp2.nz, 1.58, deckY, 2.45);
+    }
+
+    // Slatted NYC Parks trash basket beside every second bench bay
+    if (Math.round(s / 16) % 2 === 1) {
+      const tp = path.sample(s + 3.4, -3.65);
+      pushTrashBasket(steelAcc, tp.x, deckY, tp.z);
+    }
+  }
+
+  // --- Classic NYC Parks Fluted Dark-Iron Lampposts along East Garden Fence ---
+  for (let s = 12; s < path.totalLen - 8; s += 26) {
+    if (isInsidePromenadeEntrance(s, 2.0)) continue;
+    const p = path.sample(s, -4.18);
+    pushPromenadeLamppost(steelAcc, lampAcc, p.x, deckY, p.z);
+  }
+
+  // --- Montague Street Landmark Plaza: Flagpole, Four Chimneys Marker & Coffee/Croissant Cart ---
+  pushMontagueFlagpoleAndPlaque(matteAcc, steelAcc, path, deckY);
+  pushPromenadeCoffeeCart(matteAcc, steelAcc, lampAcc, path, deckY);
 }
 
 function buildElevatedViaduct(
@@ -1177,14 +1647,310 @@ export function createBqePromenade(): BqePromenadeHandle {
     tailMesh.instanceMatrix.needsUpdate = true;
   };
 
+  // --- Gently Waving Flag on the Montague St Genevieve Beavers Earle Flagpole ---
+  const flagAnchor = promPath.sample(MONTAGUE_FLAGPOLE_S, -1.15);
+  const flagGroup = new THREE.Group();
+  flagGroup.name = 'promenade-montague-flag';
+  flagGroup.position.set(flagAnchor.x, 24.5 + 11.15, flagAnchor.z);
+  const flagYaw = Math.atan2(flagAnchor.nx, flagAnchor.nz);
+  flagGroup.rotation.y = flagYaw;
+  // Stripes + blue canton built as a simple 2-panel fluttering banner
+  const flagGeo = new THREE.PlaneGeometry(2.1, 1.2, 6, 1);
+  flagGeo.translate(1.05, 0, 0);
+  const flagPosAttr = flagGeo.getAttribute('position') as THREE.BufferAttribute;
+  const flagCols: number[] = [];
+  for (let i = 0; i < flagPosAttr.count; i++) {
+    const lx = flagPosAttr.getX(i);
+    const ly = flagPosAttr.getY(i);
+    if (lx < 0.85 && ly > 0.0) {
+      flagCols.push(0.14, 0.24, 0.48); // Navy canton
+    } else {
+      flagCols.push(0.76, 0.20, 0.22); // Crimson stripe tone
+    }
+  }
+  flagGeo.setAttribute('color', new THREE.Float32BufferAttribute(flagCols, 3));
+  const flagMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    side: THREE.DoubleSide,
+  });
+  const flagMesh = new THREE.Mesh(flagGeo, flagMat);
+  flagMesh.frustumCulled = false;
+  flagGroup.add(flagMesh);
+  group.add(flagGroup);
+
+  const updateFlag = (time: number) => {
+    const pos = flagGeo.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i);
+      const frac = Math.max(0, lx / 2.1);
+      const wave = Math.sin(time * 3.4 - lx * 3.2) * 0.16 * frac;
+      pos.setZ(i, wave);
+    }
+    pos.needsUpdate = true;
+  };
+
   // Initialize starting transforms immediately so frame 0 looks populated.
   updateTraffic(0);
+  updateFlag(0);
 
   return {
     group,
     corridorBounds,
-    animate: (dt: number, _time: number) => {
+    animate: (dt: number, time: number) => {
       updateTraffic(dt);
+      updateFlag(time);
     },
   };
 }
+
+// ============================================================================
+// BQE & Brooklyn Heights Promenade Collision / Projection Helpers
+// ============================================================================
+
+interface ViaductPierObb {
+  cx: number;
+  cz: number;
+  tx: number;
+  tz: number;
+  nx: number;
+  nz: number;
+  halfU: number;
+  halfV: number;
+}
+
+interface BqeCollisionCache {
+  promPath: CorridorPath;
+  viaductPiers: ViaductPierObb[];
+}
+
+let _collisionCache: BqeCollisionCache | null = null;
+
+function getBqeCollisionCache(): BqeCollisionCache {
+  if (_collisionCache) return _collisionCache;
+
+  const promPath = buildCorridorPath(PROMENADE_COORDS);
+  const dumboPath = buildCorridorPath(DUMBO_VIADUCT_COORDS);
+  const williamsburgPath = buildCorridorPath(WILLIAMSBURG_VIADUCT_COORDS);
+  const viaductPiers: ViaductPierObb[] = [];
+
+  const collectPiers = (path: CorridorPath, width: number, pierSpacing: number) => {
+    const colOffset = width * 0.5 * 0.52;
+    for (let s = 14; s < path.totalLen - 10; s += pierSpacing) {
+      for (const side of [-1, 1]) {
+        const p = path.sample(s, side * colOffset);
+        viaductPiers.push({
+          cx: p.x,
+          cz: p.z,
+          tx: p.tx,
+          tz: p.tz,
+          nx: p.nx,
+          nz: p.nz,
+          halfU: 1.15,
+          halfV: 1.0,
+        });
+      }
+    }
+  };
+
+  collectPiers(dumboPath, 20.0, 32);
+  collectPiers(williamsburgPath, 21.0, 30);
+
+  _collisionCache = { promPath, viaductPiers };
+  return _collisionCache;
+}
+
+function projectOntoCorridor(path: CorridorPath, px: number, pz: number): PromenadeProjection {
+  const nodes = path.nodes;
+  let bestDistSq = Infinity;
+  let bestS = 0;
+  let bestU = 0;
+  let bestNx = -1;
+  let bestNz = 0;
+  let bestTx = 0;
+  let bestTz = -1;
+
+  for (let i = 0; i < nodes.length - 1; i++) {
+    const a = nodes[i];
+    const b = nodes[i + 1];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const lenSq = dx * dx + dz * dz;
+    const len = Math.sqrt(lenSq) || 1;
+    const tx = dx / len;
+    const tz = dz / len;
+    const nx = tz;
+    const nz = -tx;
+    let t = ((px - a.x) * dx + (pz - a.z) * dz) / (lenSq || 1);
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const cx = a.x + dx * t;
+    const cz = a.z + dz * t;
+    const ex = px - cx;
+    const ez = pz - cz;
+    const distSq = ex * ex + ez * ez;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestS = a.s + t * len;
+      bestU = ex * nx + ez * nz;
+      bestNx = nx;
+      bestNz = nz;
+      bestTx = tx;
+      bestTz = tz;
+    }
+  }
+
+  // Also check true unclamped end projection to determine if point is within longitudinal span
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  const startDot = (px - first.x) * first.tx + (pz - first.z) * first.tz;
+  const endDot = (px - last.x) * last.tx + (pz - last.z) * last.tz;
+  const inSpan = startDot >= -1.0 && endDot <= 1.0;
+
+  return {
+    s: bestS,
+    u: bestU,
+    dist: Math.sqrt(bestDistSq),
+    nx: bestNx,
+    nz: bestNz,
+    tx: bestTx,
+    tz: bestTz,
+    inSpan,
+  };
+}
+
+export function getPromenadeLateralOffset(lng: number, lat: number): PromenadeProjection {
+  const { promPath } = getBqeCollisionCache();
+  const pt = lngLatToLocal(lng, lat);
+  return projectOntoCorridor(promPath, pt.x, pt.z);
+}
+
+/**
+ * Prevents strollers and NPCs from clipping through:
+ * 1) The Brooklyn Heights Promenade west wrought-iron railing (when on the high Promenade deck),
+ * 2) The BQE Triple Cantilever lower retaining wall & highway decks (when on Furman St / low ground),
+ * 3) The concrete T-pier columns supporting the DUMBO & Williamsburg elevated BQE viaducts.
+ */
+export function resolveBqeCollision(
+  lng: number,
+  lat: number,
+  radius: number,
+  currentGroundY: number,
+  prevLng?: number,
+  prevLat?: number,
+): BqeCollisionResult {
+  const { promPath, viaductPiers } = getBqeCollisionCache();
+  const pt = lngLatToLocal(lng, lat);
+  let px = pt.x;
+  let pz = pt.z;
+  let collided = false;
+  let normalX = 0;
+  let normalZ = 0;
+  let kind: BqeCollisionResult['kind'] = 'none';
+
+  // --- 1. Triple Cantilever BQE & Brooklyn Heights Promenade ---
+  const proj = projectOntoCorridor(promPath, px, pz);
+  if (proj.dist < 18.0) {
+    let prevU = proj.u;
+    if (prevLng !== undefined && prevLat !== undefined) {
+      const prevPt = lngLatToLocal(prevLng, prevLat);
+      prevU = projectOntoCorridor(promPath, prevPt.x, prevPt.z).u;
+    }
+
+    // Only treat the entity as being on the low Furman St side if they were already
+    // west of the Promenade railing (prevU > 4.5m) AND below Promenade deck height.
+    // Anyone approaching from Brooklyn Heights (east, prevU <= 4.5m) walks freely onto
+    // the Promenade deck and is protected by the west wrought-iron railing.
+    const onFurmanLowSide = prevU > 4.5 && currentGroundY < 14.0;
+
+    if (!onFurmanLowSide) {
+      // High level (Brooklyn Heights bluff / Promenade deck):
+      // Solid west wrought-iron railing guardrail at u = +3.58m
+      const maxU = 3.22 - radius;
+      if (proj.inSpan && proj.u > maxU && proj.u < 14.0) {
+        const push = proj.u - maxU;
+        // Push East (-nx, -nz) back onto the Promenade esplanade
+        px -= proj.nx * push;
+        pz -= proj.nz * push;
+        collided = true;
+        normalX = -proj.nx;
+        normalZ = -proj.nz;
+        kind = 'railing';
+      }
+    } else {
+      // Low level (Furman St / Brooklyn Bridge Park):
+      // Solid BQE Triple Cantilever lower retaining wall & embankment (u <= +8.45m)
+      const wallWestU = 8.45 + radius;
+      if (proj.inSpan && proj.u < wallWestU) {
+        // Push West (+nx, +nz) back onto Furman St sidewalk
+        const push = wallWestU - proj.u;
+        px += proj.nx * push;
+        pz += proj.nz * push;
+        collided = true;
+        normalX = proj.nx;
+        normalZ = proj.nz;
+        kind = 'bqe-wall';
+      }
+    }
+  }
+
+  // --- 2. Elevated BQE Viaduct Concrete T-Pier Columns (DUMBO & Williamsburg) ---
+  for (let i = 0; i < viaductPiers.length; i++) {
+    const pier = viaductPiers[i];
+    const dx = px - pier.cx;
+    const dz = pz - pier.cz;
+    if (dx * dx + dz * dz > 16.0) continue; // fast bounding circle reject
+
+    const localU = dx * pier.nx + dz * pier.nz;
+    const localV = dx * pier.tx + dz * pier.tz;
+    const clampedU = Math.max(-pier.halfU, Math.min(pier.halfU, localU));
+    const clampedV = Math.max(-pier.halfV, Math.min(pier.halfV, localV));
+    const diffU = localU - clampedU;
+    const diffV = localV - clampedV;
+    const dSq = diffU * diffU + diffV * diffV;
+
+    if (dSq < radius * radius) {
+      let pushU = 0;
+      let pushV = 0;
+      if (dSq > 1e-8) {
+        const d = Math.sqrt(dSq);
+        const pen = radius - d;
+        pushU = (diffU / d) * pen;
+        pushV = (diffV / d) * pen;
+      } else {
+        // Center is inside pier box: push out along nearest face
+        const penU = pier.halfU + radius - Math.abs(localU);
+        const penV = pier.halfV + radius - Math.abs(localV);
+        if (penU < penV) {
+          pushU = (localU >= 0 ? 1 : -1) * penU;
+        } else {
+          pushV = (localV >= 0 ? 1 : -1) * penV;
+        }
+      }
+
+      const wx = pier.nx * pushU + pier.tx * pushV;
+      const wz = pier.nz * pushU + pier.tz * pushV;
+      const wLen = Math.hypot(wx, wz) || 1;
+      px += wx;
+      pz += wz;
+      collided = true;
+      normalX = wx / wLen;
+      normalZ = wz / wLen;
+      kind = 'viaduct-pier';
+    }
+  }
+
+  if (!collided) {
+    return { lng, lat, collided: false, normalX: 0, normalZ: 0, kind: 'none' };
+  }
+
+  const out = localToLngLat(px, pz);
+  return {
+    lng: out.lng,
+    lat: out.lat,
+    collided: true,
+    normalX,
+    normalZ,
+    kind,
+  };
+}
+

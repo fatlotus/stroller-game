@@ -27,6 +27,7 @@ import type {
 } from '../../shared/types';
 import { SoundEngine } from '../audio/soundEngine';
 import { Brooklyn3DLayer } from '../map/brooklyn3DLayer';
+import { resolveBqeCollision } from '../map/bqePromenade';
 import { BrooklynMap, type CameraMode, type GroundMode, type LookAngle } from '../map/brooklynMap';
 import { WATERFRONT_PIER_ZONES, getWaterfrontSubZone } from '../map/brooklynWaterfront';
 import { MultiplayerClient } from '../network/multiplayerClient';
@@ -1839,9 +1840,24 @@ export class GameEngine {
       );
 
       // Solid NYC building wall-sliding collision check
-      const col = this.buildingStore.resolveCollision(nextLng, nextLat, this.getGearRadius());
+      const radius = this.getGearRadius();
+      const col = this.buildingStore.resolveCollision(nextLng, nextLat, radius);
       let resolvedLng = col.lng;
       let resolvedLat = col.lat;
+
+      // Solid BQE retaining wall, Promenade wrought-iron railing & viaduct pier collision check
+      const bqeCol = resolveBqeCollision(
+        resolvedLng,
+        resolvedLat,
+        radius,
+        this.currentGroundY,
+        this.lng,
+        this.lat,
+      );
+      if (bqeCol.collided) {
+        resolvedLng = bqeCol.lng;
+        resolvedLat = bqeCol.lat;
+      }
 
       // East River western shoreline guard (allows walkable WATERFRONT_PIER_ZONES)
       if (isInEastRiverWater(resolvedLng, resolvedLat)) {
@@ -1869,11 +1885,15 @@ export class GameEngine {
       this.lng = resolvedLng;
       this.lat = resolvedLat;
 
-      if (col.collided) {
-        const dotIntoWall = vxEast * col.normalX + vzSouth * col.normalZ;
+      const hitWall = col.collided || bqeCol.collided;
+      const wallNx = bqeCol.collided ? bqeCol.normalX : col.normalX;
+      const wallNz = bqeCol.collided ? bqeCol.normalZ : col.normalZ;
+
+      if (hitWall) {
+        const dotIntoWall = vxEast * wallNx + vzSouth * wallNz;
         if (dotIntoWall < 0) {
-          const slideX = vxEast - dotIntoWall * col.normalX;
-          const slideZ = vzSouth - dotIntoWall * col.normalZ;
+          const slideX = vxEast - dotIntoWall * wallNx;
+          const slideZ = vzSouth - dotIntoWall * wallNz;
           const slideSpeed = Math.hypot(slideX, slideZ);
           const impactSpeed = -dotIntoWall;
 
@@ -1881,7 +1901,16 @@ export class GameEngine {
           this.speed = Math.sign(this.speed) * Math.min(Math.abs(this.speed) * 0.85, slideSpeed * 0.9);
 
           const now = performance.now();
-          if (impactSpeed > 7.5 && now - this.lastWallToastAt > 2400) {
+          if (bqeCol.collided && now - this.lastWallToastAt > 2400) {
+            this.lastWallToastAt = now;
+            if (bqeCol.kind === 'railing') {
+              this.ui.onToast('Easy — Promenade skyline railing!', 'neutral');
+            } else if (bqeCol.kind === 'bqe-wall') {
+              this.ui.onToast('BQE retaining wall — take Montague or Pierrepont up to the Promenade!', 'neutral');
+            } else {
+              this.ui.onToast('Watch the BQE viaduct column!', 'neutral');
+            }
+          } else if (impactSpeed > 7.5 && now - this.lastWallToastAt > 2400) {
             this.lastWallToastAt = now;
             this.sound.bump();
             const wallAngry = Math.max(0.05, (1.1 - gear.suspension) * 0.25);
@@ -2033,9 +2062,11 @@ export class GameEngine {
       const nextLng = npc.lng + Math.sin(npc.heading) * stepDist * invMetersLng;
       const nextLat = npc.lat + Math.cos(npc.heading) * stepDist * invMetersLat;
 
+      const npcGroundY = this.elevationField.getPlayerGroundY(npc.lng, npc.lat);
       if (
         this.buildingStore.isInsideAnyBuilding(nextLng, nextLat, 0.9) ||
-        isInEastRiverWater(nextLng, nextLat)
+        isInEastRiverWater(nextLng, nextLat) ||
+        resolveBqeCollision(nextLng, nextLat, 0.9, npcGroundY, npc.lng, npc.lat).collided
       ) {
         npc.heading += (npc.id & 1) === 0 ? turnDelta : -turnDelta;
       } else {

@@ -1,14 +1,12 @@
 import type maplibregl from 'maplibre-gl';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from '../../shared/brooklynData';
-import { PROMENADE_COORDS } from '../map/bqePromenade';
+import { getPromenadeLateralOffset } from '../map/bqePromenade';
 import { WATERFRONT_PIER_ZONES } from '../map/brooklynWaterfront';
 
 export const TERRAIN_EXAGGERATION = 1.0;
 
 export const PROMENADE_DECK_Y = 24.5;
 const PROMENADE_FULL_RADIUS_M = 7.0;
-const PROMENADE_OUTER_RADIUS_M = 13.0;
-const PROMENADE_MIN_TERRAIN_Y = 10.0;
 const SLOPE_HALF_SPAN_M = 3.5;
 const SLOPE_SPAN_M = SLOPE_HALF_SPAN_M * 2.0;
 const MAX_PITCH_RAD = 0.28;
@@ -29,55 +27,6 @@ function pointInLngLatPolygon(
     if (intersect) inside = !inside;
   }
   return inside;
-}
-
-const REF_LNG = PROMENADE_COORDS[0][0];
-const REF_LAT = PROMENADE_COORDS[0][1];
-
-const PROMENADE_LOCAL_SEGMENTS: ReadonlyArray<{
-  ax: number;
-  ay: number;
-  bx: number;
-  by: number;
-  lenSq: number;
-}> = (() => {
-  const pts = PROMENADE_COORDS.map(([lng, lat]) => ({
-    x: (lng - REF_LNG) * METERS_PER_DEG_LNG,
-    y: (lat - REF_LAT) * METERS_PER_DEG_LAT,
-  }));
-  const segs: Array<{ ax: number; ay: number; bx: number; by: number; lenSq: number }> = [];
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    segs.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y, lenSq: dx * dx + dy * dy });
-  }
-  return segs;
-})();
-
-function distanceToPromenadeMeters(lng: number, lat: number): number {
-  const px = (lng - REF_LNG) * METERS_PER_DEG_LNG;
-  const py = (lat - REF_LAT) * METERS_PER_DEG_LAT;
-  let minDistSq = Infinity;
-
-  for (let i = 0; i < PROMENADE_LOCAL_SEGMENTS.length; i++) {
-    const s = PROMENADE_LOCAL_SEGMENTS[i];
-    const dx = s.bx - s.ax;
-    const dy = s.by - s.ay;
-    let t = 0;
-    if (s.lenSq > 1e-9) {
-      t = ((px - s.ax) * dx + (py - s.ay) * dy) / s.lenSq;
-      if (t < 0) t = 0;
-      else if (t > 1) t = 1;
-    }
-    const cx = s.ax + dx * t;
-    const cy = s.ay + dy * t;
-    const dSq = (px - cx) * (px - cx) + (py - cy) * (py - cy);
-    if (dSq < minDistSq) minDistSq = dSq;
-  }
-
-  return Math.sqrt(minDistSq);
 }
 
 export class ElevationField {
@@ -163,30 +112,32 @@ export class ElevationField {
   }
 
   public isOnPromenadeDeck(lng: number, lat: number): boolean {
-    return distanceToPromenadeMeters(lng, lat) < PROMENADE_OUTER_RADIUS_M;
+    const proj = getPromenadeLateralOffset(lng, lat);
+    return proj.inSpan && proj.u >= -8.0 && proj.u <= 4.2;
   }
 
   public getPlayerGroundY(lng: number, lat: number): number {
     const terrainY = this.getTerrainY(lng, lat);
     const pierY = this.getPierDeckY(lng, lat);
     const baseSurfaceY = pierY !== null ? Math.max(terrainY, pierY) : terrainY;
-    if (terrainY <= PROMENADE_MIN_TERRAIN_Y) {
+
+    const proj = getPromenadeLateralOffset(lng, lat);
+    if (!proj.inSpan || proj.u > 4.5 || proj.u < -15.0) {
       return baseSurfaceY;
     }
 
-    const dist = distanceToPromenadeMeters(lng, lat);
-    if (dist >= PROMENADE_OUTER_RADIUS_M) {
-      return baseSurfaceY;
-    }
     const deckY = Math.max(PROMENADE_DECK_Y, terrainY + 0.5);
-    if (dist <= PROMENADE_FULL_RADIUS_M) {
+    if (proj.u >= -PROMENADE_FULL_RADIUS_M) {
       return deckY;
     }
 
-    const u =
-      (PROMENADE_OUTER_RADIUS_M - dist) /
-      (PROMENADE_OUTER_RADIUS_M - PROMENADE_FULL_RADIUS_M);
-    const weight = u * u * (3 - 2 * u);
+    const dist = -proj.u;
+    const rampOuter = 15.0;
+    const t = Math.max(
+      0,
+      Math.min(1, (rampOuter - dist) / (rampOuter - PROMENADE_FULL_RADIUS_M)),
+    );
+    const weight = t * t * (3 - 2 * t);
     return baseSurfaceY + (deckY - baseSurfaceY) * weight;
   }
 
