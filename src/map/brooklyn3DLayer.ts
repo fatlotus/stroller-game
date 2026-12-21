@@ -12,6 +12,7 @@ import {
   BROOKLYN_ORIGIN,
   ORIGIN_METER_SCALE,
   lngLatToLocal,
+  lngLatToLocalInto,
   localToLngLat,
   type BuildingStore,
   type Point2D,
@@ -34,6 +35,12 @@ import {
   createDominoWaterfront,
   type DominoWaterfrontHandle,
 } from './dominoWaterfront';
+import {
+  GRAND_ARMY_CUSTOM_BINS,
+  createGrandArmyProspect,
+  isProspectParkClearZone,
+  type GrandArmyProspectHandle,
+} from './grandArmyProspect';
 import {
   FACADE_LAYER_INDEX,
   createFacadeMaterials,
@@ -813,12 +820,18 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private bqeCorridorBounds: Array<{ object: THREE.Object3D; bounds: THREE.Box3 }> | null = null;
   private domino: DominoWaterfrontHandle | null = null;
   private dominoElevSamples: [number, number, number] = [0, 0, 0];
+  private grandArmyProspect: GrandArmyProspectHandle | null = null;
+  private grandArmyElevSamples: [number, number, number] = [0, 0, 0];
   private time = 0;
 
-  // Preallocated scratch objects for zero-alloc frustum culling and screen projection
+  // Preallocated scratch objects for zero-alloc frustum culling, tree matrices, and NPC/remote sync
   private tmpMvp = new THREE.Matrix4();
   private tmpProj = new THREE.Matrix4();
   private lastMvp = new THREE.Matrix4();
+  private tmpTreeDummy = new THREE.Object3D();
+  private tmpRemoteIds = new Set<string>();
+  private tmpNpcLocal: Point2D = { x: 0, z: 0 };
+  private venueHighlightCache = new Map<string, 'normal' | 'hotspot' | 'errand'>();
   private lastCssW = 0;
   private lastCssH = 0;
   private modalPaused = false;
@@ -1019,6 +1032,16 @@ if (uCanopyFadeOn > 0.5) {
       this.scene.add(this.domino.group);
     }
 
+    // Add bespoke Grand Army Plaza (Arch, Central Library, Bailey Fountain, Greenmarket)
+    // and Prospect Park lawn life + instanced cyclists & walkers
+    if (!this.grandArmyProspect) {
+      this.grandArmyElevSamples = this.readGrandArmyElevSamples();
+      this.grandArmyProspect = createGrandArmyProspect((lng, lat) =>
+        this.elevationField?.getTerrainY(lng, lat) ?? 0,
+      );
+      this.scene.add(this.grandArmyProspect.group);
+    }
+
     // Initial local parent+stroller
     this.ensureLocalEntity(this.localGearId);
   }
@@ -1056,6 +1079,9 @@ if (uCanopyFadeOn > 0.5) {
     this.pendingChunkRebuilds = [];
     this.domino?.dispose();
     this.domino = null;
+    this.grandArmyProspect?.dispose();
+    this.grandArmyProspect = null;
+    this.venueHighlightCache.clear();
     this.materials?.dispose();
     this.materials = null;
     this.renderer = null;
@@ -1184,7 +1210,13 @@ if (uCanopyFadeOn > 0.5) {
 
     for (let bi = 0; bi < buildings.length; bi++) {
       const b = buildings[bi];
-      if (BESPOKE_WATERFRONT_BINS.has(b.id) || DOMINO_CUSTOM_LANDMARK_BINS.has(b.id)) continue;
+      if (
+        BESPOKE_WATERFRONT_BINS.has(b.id) ||
+        DOMINO_CUSTOM_LANDMARK_BINS.has(b.id) ||
+        GRAND_ARMY_CUSTOM_BINS.has(b.id)
+      ) {
+        continue;
+      }
       const ext = b as ExtendedStoredBuilding;
       const style: BuildingStyle = b.style in FACADE_LAYER_INDEX ? b.style : 'brownstone';
       const wallLayer = FACADE_LAYER_INDEX[style];
@@ -2021,6 +2053,42 @@ if (uCanopyFadeOn > 0.5) {
     this.map?.triggerRepaint();
   }
 
+  private static readonly GRAND_ARMY_ELEV_POINTS: ReadonlyArray<readonly [number, number]> = [
+    [-73.969905, 40.672996], // Soldiers' and Sailors' Arch
+    [-73.96812, 40.67225],   // Central Library
+    [-73.9726, 40.6672],     // Long Meadow
+  ];
+
+  private readGrandArmyElevSamples(): [number, number, number] {
+    const pts = Brooklyn3DLayer.GRAND_ARMY_ELEV_POINTS;
+    return [
+      this.elevationField?.getTerrainY(pts[0][0], pts[0][1]) ?? 0,
+      this.elevationField?.getTerrainY(pts[1][0], pts[1][1]) ?? 0,
+      this.elevationField?.getTerrainY(pts[2][0], pts[2][1]) ?? 0,
+    ];
+  }
+
+  private checkRegroundGrandArmy(): void {
+    if (!this.grandArmyProspect || !this.elevationField) return;
+    const live = this.readGrandArmyElevSamples();
+    let drifted = false;
+    for (let i = 0; i < 3; i++) {
+      if (live[i] > 0.05 && Math.abs(live[i] - this.grandArmyElevSamples[i]) > 0.35) {
+        drifted = true;
+        break;
+      }
+    }
+    if (!drifted) return;
+    this.scene.remove(this.grandArmyProspect.group);
+    this.grandArmyProspect.dispose();
+    this.grandArmyElevSamples = live;
+    this.grandArmyProspect = createGrandArmyProspect((lng, lat) =>
+      this.elevationField?.getTerrainY(lng, lat) ?? 0,
+    );
+    this.scene.add(this.grandArmyProspect.group);
+    this.map?.triggerRepaint();
+  }
+
   private sampleTreeElevations(trees: TreeEntry[]): TreeElevSample[] {
     const out: TreeElevSample[] = [];
     if (trees.length === 0) return out;
@@ -2039,7 +2107,7 @@ if (uCanopyFadeOn > 0.5) {
     trees: TreeEntry[],
     setColors: boolean,
   ): { minY: number; maxY: number } {
-    const dummy = new THREE.Object3D();
+    const dummy = this.tmpTreeDummy;
     const paletteLen = this.leafPalette.length;
     let ci = 0;
     let minY = Infinity;
@@ -2307,13 +2375,40 @@ if (uCanopyFadeOn > 0.5) {
       requirePier?: boolean;
     }> = [
       {
-        name: 'prospect-west',
-        minLat: 40.662,
-        maxLat: 40.674,
-        minLng: -73.972,
-        maxLng: -73.963,
-        count: 320,
-        scaleBoost: 1.28,
+        name: 'prospect-north-woods',
+        minLat: 40.6685,
+        maxLat: 40.6745,
+        minLng: -73.9735,
+        maxLng: -73.9642,
+        count: 340,
+        scaleBoost: 1.32,
+      },
+      {
+        name: 'prospect-west-border',
+        minLat: 40.6602,
+        maxLat: 40.6712,
+        minLng: -73.9798,
+        maxLng: -73.9718,
+        count: 380,
+        scaleBoost: 1.34,
+      },
+      {
+        name: 'prospect-ravine-east',
+        minLat: 40.6605,
+        maxLat: 40.6695,
+        minLng: -73.9718,
+        maxLng: -73.9628,
+        count: 420,
+        scaleBoost: 1.38,
+      },
+      {
+        name: 'prospect-south-lookout',
+        minLat: 40.6565,
+        maxLat: 40.6615,
+        minLng: -73.9782,
+        maxLng: -73.9640,
+        count: 240,
+        scaleBoost: 1.32,
       },
       {
         name: 'bbp-pier1-uplands',
@@ -2442,6 +2537,7 @@ if (uCanopyFadeOn > 0.5) {
         if (isInEastRiverWater(lng, lat)) continue;
         if (isWestOfWilliamsburgShoreline(lng, lat)) continue;
         if (isInsideDominoZone(lng, lat)) continue;
+        if (isProspectParkClearZone(lng, lat)) continue;
         if (this.buildingStore.isInsideAnyBuilding(lng, lat, 1.8)) continue;
 
         const pos = lngLatToLocal(lng, lat);
@@ -2661,8 +2757,9 @@ if (uCanopyFadeOn > 0.5) {
       errandVenueIds.forEach((id) => this.errandVenueSet.add(id));
     }
 
-    // 2. Remote multiplayer parents
-    const liveIds = new Set<string>();
+    // 2. Remote multiplayer parents (reuse preallocated Set to avoid per-frame GC)
+    const liveIds = this.tmpRemoteIds;
+    liveIds.clear();
     for (const rp of remotes) {
       liveIds.add(rp.id);
       let entry = this.remoteEntities.get(rp.id);
@@ -2679,7 +2776,7 @@ if (uCanopyFadeOn > 0.5) {
         this.entitiesRoot.add(entry.entity.group);
         this.remoteEntities.set(rp.id, entry);
       }
-      const p = lngLatToLocal(rp.lng, rp.lat);
+      const p = lngLatToLocalInto(rp.lng, rp.lat, this.tmpNpcLocal);
       const ry = this.elevationField?.getPlayerGroundY(rp.lng, rp.lat) ?? 0;
       entry.entity.group.rotation.order = 'YXZ';
       entry.entity.group.position.set(p.x, ry, p.z);
@@ -2698,13 +2795,14 @@ if (uCanopyFadeOn > 0.5) {
       }
     }
 
-    // 3. Ambient 3D NPCs (hidden in overhead view; skip elevation & animation when culled)
+    // 3. Ambient 3D NPCs (hidden in overhead view; zero-alloc projection & skip elevation/anim when culled)
     this.npcFrameCounter++;
     if (this.cameraMode === 'overhead') {
       for (const ent of this.npcEntities.values()) {
         ent.group.visible = false;
       }
     } else {
+      const pScratch = this.tmpNpcLocal;
       for (let i = 0; i < npcs.length; i++) {
         const npc = npcs[i];
         let ent = this.npcEntities.get(npc.id);
@@ -2716,9 +2814,9 @@ if (uCanopyFadeOn > 0.5) {
           newlyCreated = true;
           this.npcNeedsGroundY.add(npc.id);
         }
-        const p = lngLatToLocal(npc.lng, npc.lat);
-        ent.group.position.x = p.x;
-        ent.group.position.z = p.z;
+        lngLatToLocalInto(npc.lng, npc.lat, pScratch);
+        ent.group.position.x = pScratch.x;
+        ent.group.position.z = pScratch.z;
         ent.group.rotation.y = -npc.heading;
 
         const isVisible = ent.group.visible;
@@ -2744,11 +2842,17 @@ if (uCanopyFadeOn > 0.5) {
       }
     }
 
-    // 4. Venue Beacons animation + Hot Spot / Errand highlight (skip animation when culled)
+    // 4. Venue Beacons animation + Hot Spot / Errand highlight (only update highlight when state changes)
     for (const [id, handle] of this.venueBeacons.entries()) {
-      const isErrand = this.errandVenueSet.has(id);
-      const isHotSpot = this.hotSpotVenueSet.has(id);
-      handle.setHighlight(isErrand ? 'errand' : isHotSpot ? 'hotspot' : 'normal');
+      const nextState: 'normal' | 'hotspot' | 'errand' = this.errandVenueSet.has(id)
+        ? 'errand'
+        : this.hotSpotVenueSet.has(id)
+          ? 'hotspot'
+          : 'normal';
+      if (this.venueHighlightCache.get(id) !== nextState) {
+        this.venueHighlightCache.set(id, nextState);
+        handle.setHighlight(nextState);
+      }
       if (handle.group.visible) {
         handle.animate(this.time);
       }
@@ -2805,6 +2909,20 @@ if (uCanopyFadeOn > 0.5) {
         this.checkRegroundDomino();
       }
       this.domino.animate(dt, this.time);
+    }
+
+    // 8. Grand Army Plaza (Arch, Library, Bailey Fountain) & Prospect Park lawn + instanced crowd
+    if (this.grandArmyProspect && this.grandArmyProspect.group.visible) {
+      if (this.npcFrameCounter % 30 === 0) {
+        this.checkRegroundGrandArmy();
+      }
+      this.grandArmyProspect.animate(
+        dt,
+        this.time,
+        this.lastPlayerLocal.x,
+        this.lastPlayerLocal.z,
+        this.cameraMode,
+      );
     }
   }
 
@@ -2979,6 +3097,34 @@ if (uCanopyFadeOn > 0.5) {
       this.domino.group.visible =
         boxDistSqXZ(px, pz, this.domino.bounds) <= landmarkDistSq &&
         this.tmpFrustum.intersectsBox(this.domino.bounds);
+    }
+
+    // 9. Cull Grand Army Plaza (Arch, Library, Fountain), Prospect Park Lawn, & Instanced Crowd
+    if (this.grandArmyProspect) {
+      let anyGapVisible = false;
+      const lawnDistSq = mode === 'third-person' ? 900 * 900 : 1800 * 1800;
+      const crowdDistSq = mode === 'third-person' ? 650 * 650 : 1100 * 1100;
+      for (let i = 0; i < this.grandArmyProspect.subZones.length; i++) {
+        const sz = this.grandArmyProspect.subZones[i];
+        let vis = false;
+        if (sz.kind === 'crowd') {
+          vis =
+            mode !== 'overhead' &&
+            boxDistSqXZ(px, pz, sz.bounds) <= crowdDistSq &&
+            this.tmpFrustum.intersectsBox(sz.bounds);
+        } else if (sz.kind === 'lawn') {
+          vis =
+            boxDistSqXZ(px, pz, sz.bounds) <= lawnDistSq &&
+            this.tmpFrustum.intersectsBox(sz.bounds);
+        } else {
+          vis =
+            boxDistSqXZ(px, pz, sz.bounds) <= landmarkDistSq &&
+            this.tmpFrustum.intersectsBox(sz.bounds);
+        }
+        sz.object.visible = vis;
+        if (vis) anyGapVisible = true;
+      }
+      this.grandArmyProspect.group.visible = anyGapVisible;
     }
 
     this.renderer.resetState();

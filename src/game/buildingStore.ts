@@ -28,6 +28,18 @@ export function lngLatToLocal(lng: number, lat: number): { x: number; z: number 
   };
 }
 
+/**
+ * Zero-allocation variant of lngLatToLocal for hot per-frame loops (NPCs, crowd, culling).
+ */
+export function lngLatToLocalInto(lng: number, lat: number, out: Point2D): Point2D {
+  const mx = (180 + lng) / 360;
+  const my =
+    (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))) / 360;
+  out.x = (mx - ORIGIN_MERC.x) / ORIGIN_METER_SCALE;
+  out.z = (my - ORIGIN_MERC.y) / ORIGIN_METER_SCALE;
+  return out;
+}
+
 export function localToLngLat(x: number, z: number): { lng: number; lat: number } {
   const mx = ORIGIN_MERC.x + x * ORIGIN_METER_SCALE;
   const my = ORIGIN_MERC.y + z * ORIGIN_METER_SCALE;
@@ -234,6 +246,7 @@ export class BuildingStore {
       if (EXCLUDED_BUILDING_IDS.has(rec.id)) continue;
       if (this.buildings.has(rec.id)) continue;
       if (NON_SOLID_CANOPY_BINS.has(rec.id)) continue;
+      if (rec.id === '3347227') continue; // Soldiers' and Sailors' Arch: open central triumphal passage
       if (!rec.rings || rec.rings.length === 0) continue;
 
       const rawOuter = stripClosingPoint(rec.rings[0]);
