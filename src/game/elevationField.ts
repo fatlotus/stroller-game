@@ -1,12 +1,16 @@
 import type maplibregl from 'maplibre-gl';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from '../../shared/brooklynData';
-import { getPromenadeLateralOffset } from '../map/bqePromenade';
+import {
+  PROMENADE_DECK_Y,
+  getPromenadeLateralOffset,
+  isInsidePromenadeEntrance,
+} from '../map/bqePromenade';
 import { WATERFRONT_PIER_ZONES } from '../map/brooklynWaterfront';
 
+export { PROMENADE_DECK_Y };
 export const TERRAIN_EXAGGERATION = 1.0;
 
-export const PROMENADE_DECK_Y = 24.5;
-const PROMENADE_FULL_RADIUS_M = 7.0;
+const PROMENADE_FULL_RADIUS_M = 10.0;
 const SLOPE_HALF_SPAN_M = 3.5;
 const SLOPE_SPAN_M = SLOPE_HALF_SPAN_M * 2.0;
 const MAX_PITCH_RAD = 0.28;
@@ -122,23 +126,40 @@ export class ElevationField {
     const baseSurfaceY = pierY !== null ? Math.max(terrainY, pierY) : terrainY;
 
     const proj = getPromenadeLateralOffset(lng, lat);
-    if (!proj.inSpan || proj.u > 4.5 || proj.u < -15.0) {
+    if (!proj.inSpan || proj.u > 4.5) {
       return baseSurfaceY;
     }
 
-    const deckY = Math.max(PROMENADE_DECK_Y, terrainY + 0.5);
+    const deckY = Math.max(PROMENADE_DECK_Y, terrainY);
+
+    // Main Promenade esplanade & immediate east border (u in [-10m, +4.5m])
     if (proj.u >= -PROMENADE_FULL_RADIUS_M) {
       return deckY;
     }
 
-    const dist = -proj.u;
-    const rampOuter = 15.0;
-    const t = Math.max(
-      0,
-      Math.min(1, (rampOuter - dist) / (rampOuter - PROMENADE_FULL_RADIUS_M)),
-    );
-    const weight = t * t * (3 - 2 * t);
-    return baseSurfaceY + (deckY - baseSurfaceY) * weight;
+    // All 8 Brooklyn Heights street entrance bridge aprons (u in [-32m, -10m])
+    // Hold flush with the 3D paved entrance bridge from u = -32m to -10m,
+    // and smoothly blend into the Brooklyn Heights street from u = -40m to -32m.
+    if (isInsidePromenadeEntrance(proj.s, 4.5)) {
+      if (proj.u >= -32.0) {
+        return deckY;
+      }
+      if (proj.u >= -40.0) {
+        const t = (proj.u + 40.0) / 8.0;
+        const weight = t * t * (3 - 2 * t);
+        return baseSurfaceY + (deckY - baseSurfaceY) * weight;
+      }
+      return baseSurfaceY;
+    }
+
+    // Between entrances (behind east landscaped terrace): smooth ramp from u = -22m to -10m
+    if (proj.u >= -22.0) {
+      const t = (proj.u + 22.0) / (22.0 - PROMENADE_FULL_RADIUS_M);
+      const weight = t * t * (3 - 2 * t);
+      return baseSurfaceY + (deckY - baseSurfaceY) * weight;
+    }
+
+    return baseSurfaceY;
   }
 
   public getForwardSlope(

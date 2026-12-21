@@ -339,8 +339,8 @@ export const VENUES: Venue[] = [
     category: 'cafe',
     neighborhood: 'brooklyn-heights',
     address: 'Brooklyn Heights Promenade & Montague St',
-    lng: -73.998232,
-    lat: 40.695726,
+    lng: -73.998491,
+    lat: 40.695311,
     vibe: 'Sunlit skyline bench nook by the Montague St flagpole — flaky butter croissants, warm oat lattes, and harbor views with the baby.',
     image: '/assets/venue_promenade_cafe.jpg',
     actions: [
@@ -382,9 +382,9 @@ export const VENUES: Venue[] = [
     name: 'Brooklyn Heights Promenade',
     category: 'gallery',
     neighborhood: 'brooklyn-heights',
-    address: 'Pierrepont & Clark Overlook, Brooklyn Heights Promenade',
-    lng: -73.997379,
-    lat: 40.697539,
+    address: 'Pierrepont Overlook, Brooklyn Heights Promenade',
+    lng: -73.997894,
+    lat: 40.696398,
     vibe: 'Iconic cantilevered esplanade over the BQE & East River with Lower Manhattan skyline bragging rights.',
     image: '/assets/venue_promenade_cafe.jpg',
     actions: [

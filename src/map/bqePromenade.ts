@@ -97,18 +97,24 @@ const WILLIAMSBURG_VIADUCT_COORDS: ReadonlyArray<readonly [number, number]> = [
   [-73.9465, 40.7186],
 ];
 
-// Authentic Brooklyn Heights street entrances along the Promenade (arc-length meters from south end)
+export const PROMENADE_DECK_Y = 21.0;
+const TIER1_DECK_Y = 7.8;
+const TIER2_DECK_Y = 14.2;
+
+// Exact surveyed Brooklyn Heights street entrances along the Promenade (arc-length meters from south end)
 const PROMENADE_ENTRANCES: ReadonlyArray<{ name: string; sMin: number; sMax: number }> = [
-  { name: 'Remsen St', sMin: 346, sMax: 364 },
-  { name: 'Montague St', sMin: 468, sMax: 508 }, // Main plaza: flagpole + coffee & croissant cart
-  { name: 'Pierrepont St', sMin: 606, sMax: 624 },
-  { name: 'Clark St', sMin: 736, sMax: 754 },
-  { name: 'Pineapple St', sMin: 846, sMax: 864 },
-  { name: 'Orange St', sMin: 936, sMax: 954 },
+  { name: 'Remsen St', sMin: 354, sMax: 374 },
+  { name: 'Montague St', sMin: 422, sMax: 454 }, // Main plaza: flagpole + coffee & croissant cart
+  { name: 'Pierrepont Pl', sMin: 502, sMax: 531 },
+  { name: 'Pierrepont St', sMin: 549, sMax: 603 }, // Straight west from Brooklyn Heights spawn
+  { name: 'Clark St', sMin: 817, sMax: 847 },
+  { name: 'Pineapple St', sMin: 894, sMax: 912 },
+  { name: 'Orange St', sMin: 990, sMax: 1016 },
+  { name: 'Cranberry St', sMin: 1064, sMax: 1084 },
 ];
 
-const MONTAGUE_FLAGPOLE_S = 482;
-const MONTAGUE_COFFEE_CART_S = 496;
+const MONTAGUE_FLAGPOLE_S = 434;
+const MONTAGUE_COFFEE_CART_S = 445;
 
 const _tmpColor = new THREE.Color();
 
@@ -710,7 +716,7 @@ function pushSignGantry(
   );
 }
 
-function isInsidePromenadeEntrance(s: number, margin = 0): boolean {
+export function isInsidePromenadeEntrance(s: number, margin = 0): boolean {
   for (let i = 0; i < PROMENADE_ENTRANCES.length; i++) {
     const e = PROMENADE_ENTRANCES[i];
     if (s >= e.sMin - margin && s <= e.sMax + margin) return true;
@@ -1069,12 +1075,18 @@ function buildTripleCantileverPromenade(
   // +u (nx, nz) = West (toward Manhattan / East River / Furman St)
   // -u (-nx, -nz) = East (toward Brooklyn Heights bluff)
 
-  // --- East Bluff Concrete Retaining Wall (y = -2..24.5m) ---
-  pushRibbonBox(matteAcc, path, -9.2, -5.4, -2.0, 24.5, '#aba395', 1.02, 0.90, 0.72);
+  const t1Y = TIER1_DECK_Y;
+  const t2Y = TIER2_DECK_Y;
+  const deckY = PROMENADE_DECK_Y;
+
+  // --- East Bluff Concrete Retaining Wall (y = -2..deckY) ---
+  pushRibbonBox(matteAcc, path, -9.2, -5.4, -2.0, deckY, '#aba395', 1.02, 0.90, 0.72);
+  // East landscaped terrace skirt extending back into the bluff so the coarse DEM never shows a gap
+  pushRibbonBox(matteAcc, path, -16.5, -7.6, 12.0, deckY - 0.04, '#5a7846', 1.02, 0.88, 0.72);
 
   // --- Lower Furman St Solid Embankment & Architectural Retaining Wall under Tier 1 ---
   // Matches real BQE triple cantilever photos: continuous weathered concrete base wall along Furman St
-  pushRibbonBox(matteAcc, path, -5.4, 7.1, -2.0, 8.45, '#9d968a', 0.98, 0.88, 0.70);
+  pushRibbonBox(matteAcc, path, -5.4, 7.1, -2.0, t1Y - 1.0, '#9d968a', 0.98, 0.88, 0.70);
   // Granite base plinth along Furman St curb
   pushRibbonBox(matteAcc, path, 6.85, 7.55, -2.0, 1.8, '#878177', 1.02, 0.90, 0.75);
 
@@ -1082,61 +1094,60 @@ function buildTripleCantileverPromenade(
   for (let s = 8; s < path.totalLen - 4; s += 14) {
     const p = path.sample(s, 0);
     // Furman St retaining wall pilaster rib
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 6.8, 7.65, -0.85, 0.85, -2.0, 8.5, '#aba396');
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 6.8, 7.65, -0.85, 0.85, -2.0, t1Y - 0.95, '#aba396');
     // Buttress pier running full height along bluff wall edge
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.6, -4.4, -1.0, 1.0, 8.4, 23.4, '#b8b0a2');
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.6, -4.4, -1.0, 1.0, t1Y - 1.0, deckY - 1.1, '#b8b0a2');
     // Tier 2 support column rising from Tier 1 east edge
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.4, -3.1, -0.65, 0.65, 9.5, 15.8, '#b2aaa0');
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.4, -3.1, -0.65, 0.65, t1Y, t2Y - 1.0, '#b2aaa0');
     // Tier 2 diagonal cantilever bracket
-    pushBrace(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -3.8, 12.6, 4.4, 15.65, 0.45, 0.62, '#9c9589');
+    pushBrace(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -3.8, t1Y + 2.8, 4.4, t2Y - 1.1, 0.42, 0.60, '#9c9589');
     // Tier 3 Promenade overhang cantilever bracket
-    pushBrace(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.6, 20.5, 2.6, 23.25, 0.46, 0.62, '#a69f92');
+    pushBrace(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -4.6, t2Y + 3.2, 2.6, deckY - 1.2, 0.44, 0.60, '#a69f92');
     // Tier 3 east retaining wall column between Tier 2 and Promenade
-    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.8, -4.5, -0.75, 0.75, 16.8, 23.4, '#b5ada0');
+    pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, -5.8, -4.5, -0.75, 0.75, t2Y, deckY - 1.1, '#b5ada0');
   }
 
-  // --- Tier 1: Southbound BQE Highway Deck (y = 9.5m, width 11.5m, offset west) ---
-  pushRibbonBox(matteAcc, path, -3.25, 8.25, 8.35, 9.5, '#9d9689', 1.0, 0.88, 0.66);
-  pushRibbonTopStrip(matteAcc, path, -2.55, 7.55, 9.54, '#2d2c2b', 1.0);
+  // --- Tier 1: Southbound BQE Highway Deck (y = 7.8m, width 11.5m, offset west) ---
+  pushRibbonBox(matteAcc, path, -3.25, 8.25, t1Y - 1.1, t1Y, '#9d9689', 1.0, 0.88, 0.66);
+  pushRibbonTopStrip(matteAcc, path, -2.55, 7.55, t1Y + 0.04, '#2d2c2b', 1.0);
   // Concrete outer curb + authentic dark steel two-bar highway guardrail (matching real BQE photos)
-  pushRibbonBox(matteAcc, path, 7.55, 8.25, 9.5, 10.05, '#b8b1a5', 1.04, 0.92, 0.78);
-  pushRibbonBox(steelAcc, path, 7.82, 8.12, 10.28, 10.42, '#2d3236', 1.05, 0.92, 0.76);
-  pushRibbonBox(steelAcc, path, 7.82, 8.12, 10.62, 10.76, '#2d3236', 1.05, 0.92, 0.76);
-  pushRibbonBox(matteAcc, path, -3.25, -2.45, 9.5, 10.65, '#c4bdb1', 1.02, 0.90, 0.78);
-  pushDashedLine(matteAcc, path, 2.5, 0.22, 9.55, 3.6, 5.4, '#e6e1d4');
-  pushRibbonTopStrip(matteAcc, path, 7.1, 7.3, 9.56, '#d9a438', 1.0);
+  pushRibbonBox(matteAcc, path, 7.55, 8.25, t1Y, t1Y + 0.55, '#b8b1a5', 1.04, 0.92, 0.78);
+  pushRibbonBox(steelAcc, path, 7.82, 8.12, t1Y + 0.78, t1Y + 0.92, '#2d3236', 1.05, 0.92, 0.76);
+  pushRibbonBox(steelAcc, path, 7.82, 8.12, t1Y + 1.12, t1Y + 1.26, '#2d3236', 1.05, 0.92, 0.76);
+  pushRibbonBox(matteAcc, path, -3.25, -2.45, t1Y, t1Y + 1.1, '#c4bdb1', 1.02, 0.90, 0.78);
+  pushDashedLine(matteAcc, path, 2.5, 0.22, t1Y + 0.05, 3.6, 5.4, '#e6e1d4');
+  pushRibbonTopStrip(matteAcc, path, 7.1, 7.3, t1Y + 0.06, '#d9a438', 1.0);
 
-  // --- Tier 2: Northbound BQE Highway Deck (y = 16.8m, width 11.5m, stacked above Tier 1) ---
-  pushRibbonBox(matteAcc, path, -5.25, 6.25, 15.65, 16.8, '#a49d90', 1.0, 0.89, 0.67);
-  pushRibbonTopStrip(matteAcc, path, -4.55, 5.55, 16.84, '#2f2e2d', 1.0);
+  // --- Tier 2: Northbound BQE Highway Deck (y = 14.2m, width 11.5m, stacked above Tier 1) ---
+  pushRibbonBox(matteAcc, path, -5.25, 6.25, t2Y - 1.1, t2Y, '#a49d90', 1.0, 0.89, 0.67);
+  pushRibbonTopStrip(matteAcc, path, -4.55, 5.55, t2Y + 0.04, '#2f2e2d', 1.0);
   // Concrete curb + dark steel two-bar highway guardrail
-  pushRibbonBox(matteAcc, path, 5.55, 6.25, 16.8, 17.35, '#beb7ab', 1.04, 0.92, 0.78);
-  pushRibbonBox(steelAcc, path, 5.82, 6.12, 17.58, 17.72, '#2d3236', 1.05, 0.92, 0.76);
-  pushRibbonBox(steelAcc, path, 5.82, 6.12, 17.92, 18.06, '#2d3236', 1.05, 0.92, 0.76);
-  pushRibbonBox(matteAcc, path, -5.25, -4.45, 16.8, 17.95, '#c4bdb1', 1.02, 0.90, 0.78);
-  pushDashedLine(matteAcc, path, 0.5, 0.22, 16.85, 3.6, 5.4, '#e6e1d4');
-  pushRibbonTopStrip(matteAcc, path, -4.2, -4.0, 16.86, '#d9a438', 1.0);
+  pushRibbonBox(matteAcc, path, 5.55, 6.25, t2Y, t2Y + 0.55, '#beb7ab', 1.04, 0.92, 0.78);
+  pushRibbonBox(steelAcc, path, 5.82, 6.12, t2Y + 0.78, t2Y + 0.92, '#2d3236', 1.05, 0.92, 0.76);
+  pushRibbonBox(steelAcc, path, 5.82, 6.12, t2Y + 1.12, t2Y + 1.26, '#2d3236', 1.05, 0.92, 0.76);
+  pushRibbonBox(matteAcc, path, -5.25, -4.45, t2Y, t2Y + 1.1, '#c4bdb1', 1.02, 0.90, 0.78);
+  pushDashedLine(matteAcc, path, 0.5, 0.22, t2Y + 0.05, 3.6, 5.4, '#e6e1d4');
+  pushRibbonTopStrip(matteAcc, path, -4.2, -4.0, t2Y + 0.06, '#d9a438', 1.0);
 
   // Vertical steel guardrail posts on Tier 1 & Tier 2
   for (let s = 4; s < path.totalLen - 2; s += 4.5) {
     const p = path.sample(s, 0);
-    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 7.86, 8.08, -0.07, 0.07, 10.0, 10.80, '#2d3236');
-    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 5.86, 6.08, -0.07, 0.07, 17.3, 18.10, '#2d3236');
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 7.86, 8.08, -0.07, 0.07, t1Y + 0.5, t1Y + 1.3, '#2d3236');
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 5.86, 6.08, -0.07, 0.07, t2Y + 0.5, t2Y + 1.3, '#2d3236');
   }
 
   // Overhead highway green sign gantries on Tier 2
   const gantryFractions = [0.22, 0.54, 0.84];
   for (const f of gantryFractions) {
-    pushSignGantry(steelAcc, path, path.totalLen * f, -4.8, 5.8, 16.8, 6.4, 2.1);
+    pushSignGantry(steelAcc, path, path.totalLen * f, -4.8, 5.8, t2Y, 6.4, 2.1);
   }
 
-  // --- Tier 3: Photo-Accurate Brooklyn Heights Promenade Esplanade (y = 24.5m) ---
-  const deckY = 24.5;
+  // --- Tier 3: Photo-Accurate Brooklyn Heights Promenade Esplanade (y = 21.0m) ---
   // Main cantilevered concrete deck slab (u = -7.8 to +3.8m)
-  pushRibbonBox(matteAcc, path, -7.8, 3.8, 23.25, deckY, '#b5ada0', 1.04, 0.92, 0.70);
+  pushRibbonBox(matteAcc, path, -7.8, 3.8, deckY - 1.2, deckY, '#b5ada0', 1.04, 0.92, 0.70);
   // Weathered cantilevered cornice lip & fascia band along west edge
-  pushRibbonBox(matteAcc, path, 3.55, 3.98, 23.82, 24.58, '#c8c0b2', 1.06, 0.94, 0.78);
-  pushRibbonBox(matteAcc, path, 3.68, 3.94, 23.42, 23.82, '#9e978b', 1.0, 0.88, 0.72);
+  pushRibbonBox(matteAcc, path, 3.55, 3.98, deckY - 0.68, deckY + 0.08, '#c8c0b2', 1.06, 0.94, 0.78);
+  pushRibbonBox(matteAcc, path, 3.68, 3.94, deckY - 1.08, deckY - 0.68, '#9e978b', 1.0, 0.88, 0.72);
 
   // Authentic multi-zone Promenade paving (matching Wikimedia Commons photos):
   // 1) West granite/bluestone flagstone viewing apron (u = +1.35 to +3.45m)
@@ -1180,20 +1191,24 @@ function buildTripleCantileverPromenade(
     pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.015, railU + 0.015, -0.015, 0.015, deckY + 1.38, deckY + 1.47, '#2a3036');
   }
 
-  // --- Street Entrance Plazas (Remsen, Montague, Pierrepont, Clark, Pineapple, Orange) ---
+  // --- Street Entrance Plazas (Remsen, Montague, Pierrepont Pl, Pierrepont St, Clark, Pineapple, Orange, Cranberry) ---
   for (const ent of PROMENADE_ENTRANCES) {
     const midS = (ent.sMin + ent.sMax) * 0.5;
     const halfLen = (ent.sMax - ent.sMin) * 0.5;
     const ep = path.sample(midS, 0);
-    // Paved entrance apron blending smoothly into Brooklyn Heights east streets
-    pushAlignedBox(matteAcc, ep.x, ep.z, ep.tx, ep.tz, ep.nx, ep.nz, -9.6, -4.2, -halfLen, halfLen, deckY - 0.05, deckY + 0.03, '#8c8e91');
+    // Solid paved entrance bridge apron spanning east across the bluff slope (u = -34m .. -4.2m)
+    // with a deep skirt down to y = 8m so players never see or clip into the coarse DEM sag
+    pushAlignedBox(matteAcc, ep.x, ep.z, ep.tx, ep.tz, ep.nx, ep.nz, -32.0, -4.2, -halfLen, halfLen, 8.0, deckY + 0.02, '#8c8e91', 1.02, 0.88, 0.72);
+    // Subtle lighter sidewalk curbs flanking the entrance approach
+    pushAlignedBox(matteAcc, ep.x, ep.z, ep.tx, ep.tz, ep.nx, ep.nz, -32.0, -4.2, -halfLen - 0.6, -halfLen + 0.4, deckY - 0.05, deckY + 0.14, '#c4beb3');
+    pushAlignedBox(matteAcc, ep.x, ep.z, ep.tx, ep.tz, ep.nx, ep.nz, -32.0, -4.2, halfLen - 0.4, halfLen + 0.6, deckY - 0.05, deckY + 0.14, '#c4beb3');
     // Twin granite entrance piers & cast-iron bollards flanking each street opening
     for (const sideS of [ent.sMin, ent.sMax]) {
       const sp = path.sample(sideS, 0);
       pushAlignedBox(matteAcc, sp.x, sp.z, sp.tx, sp.tz, sp.nx, sp.nz, -5.0, -4.3, -0.42, 0.42, deckY, deckY + 1.25, '#bdb6aa');
       pushAlignedBox(matteAcc, sp.x, sp.z, sp.tx, sp.tz, sp.nx, sp.nz, -5.08, -4.22, -0.48, 0.48, deckY + 1.25, deckY + 1.38, '#cfc8bc');
     }
-    for (const bv of [-2.2, 2.2]) {
+    for (const bv of [-2.4, 2.4]) {
       const bp = path.sample(midS + bv, -4.55);
       pushCylinderApprox(steelAcc, bp.x, deckY + 0.45, bp.z, 0.11, 0.90, 6, '#1f2428');
     }
@@ -1528,11 +1543,11 @@ export function createBqePromenade(): BqePromenadeHandle {
   };
 
   // Tier 1 Southbound BQE (8 vehicles)
-  pushLane(promPath, 9.55, 4.5, -1, 4, 17.5, 0);
-  pushLane(promPath, 9.55, 0.5, -1, 4, 21.0, 1);
+  pushLane(promPath, TIER1_DECK_Y + 0.05, 4.5, -1, 4, 17.5, 0);
+  pushLane(promPath, TIER1_DECK_Y + 0.05, 0.5, -1, 4, 21.0, 1);
   // Tier 2 Northbound BQE (8 vehicles)
-  pushLane(promPath, 16.85, 2.5, 1, 4, 18.0, 2);
-  pushLane(promPath, 16.85, -1.5, 1, 4, 22.0, 3);
+  pushLane(promPath, TIER2_DECK_Y + 0.05, 2.5, 1, 4, 18.0, 2);
+  pushLane(promPath, TIER2_DECK_Y + 0.05, -1.5, 1, 4, 22.0, 3);
   // DUMBO / Vinegar Hill / Navy Yard Viaduct (8 vehicles, 2 directions)
   pushLane(dumboPath, 13.55, 6.2, 1, 2, 19.0, 4);
   pushLane(dumboPath, 13.55, 2.8, 1, 2, 23.0, 5);
@@ -1651,7 +1666,7 @@ export function createBqePromenade(): BqePromenadeHandle {
   const flagAnchor = promPath.sample(MONTAGUE_FLAGPOLE_S, -1.15);
   const flagGroup = new THREE.Group();
   flagGroup.name = 'promenade-montague-flag';
-  flagGroup.position.set(flagAnchor.x, 24.5 + 11.15, flagAnchor.z);
+  flagGroup.position.set(flagAnchor.x, PROMENADE_DECK_Y + 11.15, flagAnchor.z);
   const flagYaw = Math.atan2(flagAnchor.nx, flagAnchor.nz);
   flagGroup.rotation.y = flagYaw;
   // Stripes + blue canton built as a simple 2-panel fluttering banner
@@ -1860,7 +1875,7 @@ export function resolveBqeCollision(
     // west of the Promenade railing (prevU > 4.5m) AND below Promenade deck height.
     // Anyone approaching from Brooklyn Heights (east, prevU <= 4.5m) walks freely onto
     // the Promenade deck and is protected by the west wrought-iron railing.
-    const onFurmanLowSide = prevU > 4.5 && currentGroundY < 14.0;
+    const onFurmanLowSide = prevU > 4.5 && currentGroundY < 12.0;
 
     if (!onFurmanLowSide) {
       // High level (Brooklyn Heights bluff / Promenade deck):
