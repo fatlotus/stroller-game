@@ -17,6 +17,14 @@ not_found_handling = "single-page-application"
 name = "BROOKLYN_ROOM"
 class_name = "BrooklynRoom"
 
+[[durable_objects.bindings]]
+name = "TELEMETRY_STORE"
+class_name = "TelemetryStore"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["BrooklynRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["TelemetryStore"]

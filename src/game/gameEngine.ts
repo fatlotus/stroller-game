@@ -27,12 +27,22 @@ import type {
   VenueCategory,
   WakePhase,
 } from '../../shared/types';
+import {
+  FrameFlags,
+  decodeViewMask,
+  type DecodedViewMask,
+  type DeviceType,
+  type StoredTrackDetail,
+  type TrackEvent,
+  type TrackFrame,
+} from '../../shared/telemetry';
 import { SoundEngine } from '../audio/soundEngine';
 import { Brooklyn3DLayer } from '../map/brooklyn3DLayer';
 import { resolveBqeCollision } from '../map/bqePromenade';
 import { BrooklynMap, type CameraMode, type GroundMode, type LookAngle } from '../map/brooklynMap';
 import { WATERFRONT_PIER_ZONES, getWaterfrontSubZone } from '../map/brooklynWaterfront';
 import { MultiplayerClient } from '../network/multiplayerClient';
+import { TrackRecorder } from '../telemetry/trackRecorder';
 import { BuildingStore } from './buildingStore';
 import { resolveCustomAssetCollision } from './customColliders';
 import { ElevationField } from './elevationField';
@@ -42,6 +52,29 @@ import {
   type LocalRenderState,
   type PointerSteerIndicator,
 } from './entityRenderer';
+
+export interface ReplaySnapshot {
+  trackId: string;
+  deviceType: DeviceType;
+  playing: boolean;
+  timeMs: number;
+  durationMs: number;
+  speed: number;
+  freeCamera: boolean;
+  lng: number;
+  lat: number;
+  heading: number;
+  speedMps: number;
+  groundY: number;
+  flags: number;
+  view: DecodedViewMask;
+  angryLevel: number;
+  energy: number;
+  score: number;
+  fps: number;
+  neighborhood: NeighborhoodId;
+  activeEvents: TrackEvent[];
+}
 
 export interface HudSnapshot {
   name: string;
@@ -196,6 +229,21 @@ export class GameEngine {
   private renderer: EntityRenderer;
   private sound = new SoundEngine();
   private mp: MultiplayerClient;
+  private recorder = new TrackRecorder();
+  private lastFrameFlags = 0;
+
+  // Replay mode state (never connects multiplayer or records telemetry)
+  private replayMode = false;
+  private replayTrack: StoredTrackDetail | null = null;
+  private replayPlaying = false;
+  private replayTimeMs = 0;
+  private replaySpeed = 1;
+  private replayFreeCamera = false;
+  private replayRafId: number | null = null;
+  private replayLastTs = 0;
+  private replayLastZoneKey = '';
+  private replayLastTickPush = 0;
+  private replayOnTick: ((snap: ReplaySnapshot) => void) | null = null;
 
   private rafId: number | null = null;
   private lastTs = 0;
@@ -634,6 +682,9 @@ export class GameEngine {
   }
 
   public start(name: string, neighborhood: NeighborhoodId, gearId: GearId): void {
+    if (this.replayMode) {
+      this.exitReplayMode();
+    }
     this.sound.unlock();
     this.playerName = name.trim() || 'Brooklyn_Parent';
     this.gearId = gearId;
@@ -654,6 +705,11 @@ export class GameEngine {
     this.pickNearestTrackedErrand();
 
     this.running = true;
+    this.recorder.start(this.neighborhood, this.gearId);
+    this.recorder.recordEvent('spawn', this.lng, this.lat, {
+      neighborhood: this.neighborhood,
+      gearId: this.gearId,
+    });
     (window as unknown as { __gtsPerf?: () => unknown }).__gtsPerf = () => ({
       ...this.layer3D.getPerfStats(),
       frameMs: Math.round(this.avgFrameMs * 10) / 10,
@@ -717,6 +773,7 @@ export class GameEngine {
     this.outOfCoffee = false;
     this.statusText = `Rolling ${nextGear.shortName}`;
     this.sound.tick();
+    this.recorder.recordEvent('gear_change', this.lng, this.lat, { gearId });
     this.ui.onToast(`Equipped ${nextGear.name} (${nextGear.modeLabel})!`, 'gold');
     this.mp.sendActionEvent('social', `${this.playerName} switched to the ${nextGear.name}`);
     this.mp.sendState(this.buildStatePayload(), true, true);
@@ -803,6 +860,7 @@ export class GameEngine {
       false,
       spawnSpot.bearing,
     );
+    this.recorder.recordEvent('fast_travel', this.lng, this.lat, { neighborhood: id });
   }
 
   public flyToHotSpot(): void {
@@ -811,6 +869,10 @@ export class GameEngine {
     this.sound.tick();
     this.teleportToStreetNear(venue.neighborhood, venue.lng, venue.lat, () => {
       this.ui.onToast(`Heading to Hot Spot: ${venue.name}!`, 'gold');
+    });
+    this.recorder.recordEvent('fast_travel', this.lng, this.lat, {
+      neighborhood: venue.neighborhood,
+      venueId: venue.id,
     });
   }
 
@@ -1011,12 +1073,16 @@ export class GameEngine {
 
     this.addScore(item.rewardPts);
     this.syncErrandVenueIdSet();
+    this.recorder.recordEvent('errand_done', this.lng, this.lat, { venueId: venue.id });
 
     const listCleared = this.errandList.completedCount >= this.errandList.totalCount;
     if (listCleared) {
       this.errandList.trackedItemId = null;
       this.errandList.listsCleared += 1;
       this.errandList.nextListPending = true;
+      this.recorder.recordEvent('list_complete', this.lng, this.lat, {
+        neighborhood: this.neighborhood,
+      });
 
       const bonus = this.errandList.completionBonusPts;
       this.addScore(bonus);
@@ -1082,6 +1148,10 @@ export class GameEngine {
     this.statusText = `At ${this.nearestVenue.name}`;
     this.speed = 0;
     this.sound.venueChime();
+    this.recorder.recordEvent('venue_open', this.lng, this.lat, {
+      venueId: this.nearestVenue.id,
+      neighborhood: this.nearestVenue.neighborhood,
+    });
     this.ui.onOpenVenue(this.nearestVenue);
     this.mp.sendState(this.buildStatePayload(), true, true);
     this.pushHud();
@@ -1146,6 +1216,12 @@ export class GameEngine {
     const cdMs = action.isCare ? CARE_COOLDOWN_MS : SOCIAL_COOLDOWN_MS;
     this.actionCooldowns.set(`${venue.id}:${action.id}`, Date.now() + cdMs);
 
+    this.recorder.recordEvent('venue_action', this.lng, this.lat, {
+      venueId: venue.id,
+      actionId: action.id,
+      ok: true,
+    });
+
     // Check off matching To-Do List errand on any non-care action
     const errandResult = !action.isCare ? this.completeErrandAtVenue(venue) : null;
 
@@ -1190,6 +1266,7 @@ export class GameEngine {
     this.speed = 0;
     this.statusText = 'Feeding baby';
     this.sound.tick();
+    this.recorder.recordEvent('feed_start', this.lng, this.lat);
     this.pushHud();
   }
 
@@ -1219,6 +1296,7 @@ export class GameEngine {
     this.speed = 0;
     this.statusText = 'Burping baby';
     this.sound.tick();
+    this.recorder.recordEvent('burp_start', this.lng, this.lat);
     this.pushHud();
   }
 
@@ -1284,6 +1362,7 @@ export class GameEngine {
     this.burpReadyTimer = 18;
     this.statusText = 'Baby fed!';
     this.sound.feedCoo();
+    this.recorder.recordEvent('feed_done', this.lng, this.lat, { ok: true });
     this.ui.onToast(`FED! +${pts} pts — Hit [B] to Burp!`, 'gold');
     this.mp.sendActionEvent('care', `${this.playerName} fed baby mid-stroll (+${pts})`);
     this.submitScoreSnapshot();
@@ -1303,6 +1382,7 @@ export class GameEngine {
       this.addScore(pts);
       this.adjustAngry(perfect ? -1.5 : -1.0);
       this.sound.perfectBurp();
+      this.recorder.recordEvent('burp_done', this.lng, this.lat, { ok: true, hits });
       this.ui.onToast(
         perfect ? `PERFECT 3/3 BURP! +${pts} pts` : `GOOD BURP! +${pts} pts`,
         'sage',
@@ -1321,6 +1401,7 @@ export class GameEngine {
       this.fedInWindow = false;
       this.burpReadyTimer = 0;
       this.burpCooldownUntil = Date.now() + BURP_FAIL_COOLDOWN_MS;
+      this.recorder.recordEvent('burp_done', this.lng, this.lat, { ok: false, hits });
       this.ui.onToast(`Burp missed (${hits}/3). Try again soon!`, 'danger');
       this.adjustAngry(0.25);
     }
@@ -1338,6 +1419,7 @@ export class GameEngine {
     this.meltdownCountdown = null;
     this.addScore(400);
     this.sound.napAchieved();
+    this.recorder.recordEvent('nap_achieved', this.lng, this.lat);
     this.ui.onBanner('NAP ACHIEVED', '+400 GOLDEN WAKE WINDOW BONUS', 'nap');
     this.mp.sendActionEvent('care', `${this.playerName} achieved GOLDEN NAP (+400)!`);
   }
@@ -1349,6 +1431,7 @@ export class GameEngine {
 
     const spawnSpot = this.pickNeighborhoodSpawn(this.neighborhood);
     this.sound.meltdownBoom();
+    this.recorder.recordEvent('meltdown', this.lng, this.lat);
     this.ui.onBanner('MELTDOWN', `RESPAWNING AT ${spawnSpot.label.toUpperCase()}`, 'meltdown');
     this.mp.sendActionEvent('meltdown', `${this.playerName} hit 4★ BABY MELTDOWN!`);
 
@@ -1716,6 +1799,41 @@ export class GameEngine {
 
     this.mp.sendState(this.buildStatePayload(), Math.abs(this.speed) > 0.5);
 
+    if (!this.replayMode) {
+      const camSnap = this.map.getCameraSnapshot(this.lng, this.lat);
+      const flagsWithCam =
+        this.lastFrameFlags | (camSnap.occluded ? FrameFlags.STATE_CAM_OCCLUDED : 0);
+      this.recorder.maybeSample(
+        {
+          lng: this.lng,
+          lat: this.lat,
+          heading: this.heading,
+          speed: this.speed,
+          groundY: this.currentGroundY,
+          camDxM: camSnap.camDxM,
+          camDzM: camSnap.camDzM,
+          camBearingDeg: camSnap.bearing,
+          camPitchDeg: camSnap.pitch,
+          camZoom: camSnap.zoom,
+          view: {
+            cameraMode: camSnap.cameraMode,
+            lookAngle: camSnap.lookAngle,
+            groundMode: camSnap.groundMode,
+            show3D: camSnap.show3D,
+            wakePhase: this.wakePhase,
+          },
+          flags: flagsWithCam,
+          angryLevel: this.angryLevel,
+          energy: this.energy,
+          score: this.score,
+          fps: 1000 / Math.max(1, this.avgFrameMs),
+          neighborhood: this.neighborhood,
+          gearId: this.gearId,
+        },
+        ts,
+      );
+    }
+
     if (this.activeMinigame !== 'none' || ts - this.lastHudPush >= 90) {
       this.lastHudPush = ts;
       this.pushHud();
@@ -1741,6 +1859,10 @@ export class GameEngine {
     this.currentPitchRad += (slope.pitchRad - this.currentPitchRad) * pitchLerp;
 
     if (this.modalOpen || this.activeMinigame !== 'none') {
+      this.lastFrameFlags =
+        (this.modalOpen ? FrameFlags.STATE_MODAL : 0) |
+        (this.activeMinigame === 'feed' ? FrameFlags.STATE_MINIGAME_FEED : 0) |
+        (this.activeMinigame === 'burp' ? FrameFlags.STATE_MINIGAME_BURP : 0);
       this.clearPointerSteer();
       this.isJogging = false;
       this.speed *= Math.max(0, 1 - dt * 6);
@@ -1820,6 +1942,19 @@ export class GameEngine {
     const usePointerSteer = !hasDiscreteDrive && hasPointerSteer;
     const hasDriveInput = hasDiscreteDrive || hasPointerSteer;
 
+    let frameFlags = 0;
+    if (up) frameFlags |= FrameFlags.INPUT_FWD;
+    if (down) frameFlags |= FrameFlags.INPUT_REV;
+    if (left) frameFlags |= FrameFlags.INPUT_LEFT;
+    if (right) frameFlags |= FrameFlags.INPUT_RIGHT;
+    if (shift) frameFlags |= FrameFlags.INPUT_BOOST;
+    if (usePointerSteer) {
+      frameFlags |= FrameFlags.INPUT_POINTER;
+      frameFlags |= pointerReversing ? FrameFlags.INPUT_REV : FrameFlags.INPUT_FWD;
+      if (pointerSteerNorm < -0.25) frameFlags |= FrameFlags.INPUT_LEFT;
+      else if (pointerSteerNorm > 0.25) frameFlags |= FrameFlags.INPUT_RIGHT;
+    }
+
     if (this.map.isFlying()) {
       if (hasDriveInput && performance.now() - this.flyStartedAt > 450) {
         this.pendingTeleportAnchor = null;
@@ -1830,10 +1965,13 @@ export class GameEngine {
       }
       if (this.map.isFlying()) {
         this.isJogging = false;
+        this.lastFrameFlags = frameFlags | FrameFlags.STATE_FLYING;
         this.speed *= Math.max(0, 1 - dt * 6);
         return;
       }
     }
+
+    this.lastFrameFlags = frameFlags;
 
     if (hasDriveInput) {
       this.pendingTeleportAnchor = null;
@@ -2023,7 +2161,9 @@ export class GameEngine {
       }
 
       // East River western shoreline guard (allows walkable WATERFRONT_PIER_ZONES)
+      let hitWater = false;
       if (isInEastRiverWater(resolvedLng, resolvedLat)) {
+        hitWater = true;
         if (!isInEastRiverWater(this.lng, resolvedLat)) {
           resolvedLng = this.lng;
         } else if (!isInEastRiverWater(resolvedLng, this.lat)) {
@@ -2043,6 +2183,14 @@ export class GameEngine {
           this.lastWallToastAt = now;
           this.ui.onToast('Easy — East River waterfront edge!', 'neutral');
         }
+      }
+
+      if (col.collided) this.lastFrameFlags |= FrameFlags.COL_BUILDING;
+      if (bqeCol.collided) this.lastFrameFlags |= FrameFlags.COL_BQE;
+      if (customCol.collided) this.lastFrameFlags |= FrameFlags.COL_CUSTOM;
+      if (hitWater) {
+        this.lastFrameFlags |= FrameFlags.COL_WATER;
+        this.recorder.recordEvent('wall_bump', resolvedLng, resolvedLat, { kind: 'water' });
       }
 
       this.lng = resolvedLng;
@@ -2074,6 +2222,10 @@ export class GameEngine {
           const now = performance.now();
           if (bqeCol.collided && now - this.lastWallToastAt > 2400) {
             this.lastWallToastAt = now;
+            this.recorder.recordEvent('wall_bump', resolvedLng, resolvedLat, {
+              kind: 'bqe',
+              label: bqeCol.kind,
+            });
             if (bqeCol.kind === 'stairs') {
               const dirWord = this.currentGroundY > 12 ? 'down to Brooklyn Bridge Park' : 'up to the Promenade';
               this.ui.onToast(
@@ -2089,9 +2241,16 @@ export class GameEngine {
             }
           } else if (customCol.collided && impactSpeed > 5.0 && now - this.lastWallToastAt > 2400) {
             this.lastWallToastAt = now;
+            this.recorder.recordEvent('wall_bump', resolvedLng, resolvedLat, {
+              kind: 'custom_asset',
+              label: customCol.label,
+            });
             this.ui.onToast(`Watch the ${customCol.label}!`, 'neutral');
           } else if (impactSpeed > 7.5 && now - this.lastWallToastAt > 2400) {
             this.lastWallToastAt = now;
+            this.recorder.recordEvent('wall_bump', resolvedLng, resolvedLat, {
+              kind: 'building',
+            });
             this.sound.bump();
             const wallAngry = Math.max(0.05, (1.1 - gear.suspension) * 0.25);
             this.adjustAngry(wallAngry);
@@ -2461,8 +2620,376 @@ export class GameEngine {
     });
   }
 
+  public enterReplayMode(
+    track: StoredTrackDetail,
+    options?: {
+      startMs?: number;
+      autoplay?: boolean;
+      speed?: number;
+      onTick?: (snap: ReplaySnapshot) => void;
+    },
+  ): void {
+    this.running = false;
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.recorder.stop('manual');
+    this.mp.disconnect();
+    this.exitReplayMode();
+
+    this.replayMode = true;
+    this.replayTrack = track;
+    this.replaySpeed = options?.speed && options.speed > 0 ? options.speed : 1;
+    this.replayPlaying = options?.autoplay ?? true;
+    this.replayFreeCamera = false;
+    this.replayOnTick = options?.onTick ?? null;
+    this.replayLastZoneKey = '';
+    this.replayLastTickPush = 0;
+
+    const duration = Math.max(0, track.payload.durationMs || track.durationMs);
+    this.replayTimeMs = Math.max(0, Math.min(duration, options?.startMs ?? 0));
+    this.gearId = track.payload.gearId;
+    this.neighborhood = track.payload.neighborhood;
+    this.map.setReplayFreeInspect(false);
+
+    // Preload building tiles around the track's starting neighborhood & bounding center
+    this.buildingStore.loadStaticZone(this.neighborhood);
+    const startFrame = track.payload.frames[0];
+    if (startFrame) {
+      this.buildingStore.ensureLoadedAround(startFrame[1], startFrame[2]);
+    }
+
+    (
+      window as unknown as {
+        __gtsReplay?: {
+          ready: boolean;
+          getState: () => ReplaySnapshot | null;
+          seek: (ms: number) => void;
+          setPlaying: (p: boolean) => void;
+          setSpeed: (s: number) => void;
+          setFreeCamera: (f: boolean) => void;
+        };
+      }
+    ).__gtsReplay = {
+      ready: true,
+      getState: () => this.getReplaySnapshot(),
+      seek: (ms: number) => this.seekReplay(ms),
+      setPlaying: (p: boolean) => this.setReplayPlaying(p),
+      setSpeed: (s: number) => this.setReplaySpeed(s),
+      setFreeCamera: (f: boolean) => this.setReplayFreeCamera(f),
+    };
+
+    this.renderReplayFrame(0.016, true);
+    this.replayLastTs = performance.now();
+    this.replayRafId = window.requestAnimationFrame(this.replayLoop);
+  }
+
+  public exitReplayMode(): void {
+    this.replayMode = false;
+    this.replayPlaying = false;
+    this.replayTrack = null;
+    this.replayOnTick = null;
+    this.replayFreeCamera = false;
+    if (this.replayRafId !== null) {
+      window.cancelAnimationFrame(this.replayRafId);
+      this.replayRafId = null;
+    }
+    this.map.setReplayFreeInspect(false);
+    delete (window as unknown as { __gtsReplay?: unknown }).__gtsReplay;
+  }
+
+  public setReplayPlaying(playing: boolean): void {
+    if (!this.replayMode || !this.replayTrack) return;
+    if (playing && this.replayTimeMs >= this.getReplayDurationMs()) {
+      this.replayTimeMs = 0;
+    }
+    this.replayPlaying = playing;
+    this.replayLastTs = performance.now();
+    const snap = this.getReplaySnapshot();
+    if (snap) this.replayOnTick?.(snap);
+  }
+
+  public seekReplay(timeMs: number): void {
+    if (!this.replayMode || !this.replayTrack) return;
+    const dur = this.getReplayDurationMs();
+    this.replayTimeMs = Math.max(0, Math.min(dur, timeMs));
+    this.renderReplayFrame(0.016, true);
+  }
+
+  public setReplaySpeed(speed: number): void {
+    this.replaySpeed = Math.max(0.25, Math.min(8, speed));
+    const snap = this.getReplaySnapshot();
+    if (snap) this.replayOnTick?.(snap);
+  }
+
+  public setReplayFreeCamera(free: boolean): void {
+    this.replayFreeCamera = free;
+    this.map.setReplayFreeInspect(free);
+    if (!free) {
+      this.renderReplayFrame(0.016, true);
+    } else {
+      const snap = this.getReplaySnapshot();
+      if (snap) this.replayOnTick?.(snap);
+    }
+  }
+
+  private getReplayDurationMs(): number {
+    if (!this.replayTrack) return 0;
+    const frames = this.replayTrack.payload.frames;
+    const lastT = frames.length > 0 ? frames[frames.length - 1][0] : 0;
+    return Math.max(this.replayTrack.payload.durationMs, lastT);
+  }
+
+  private sampleInterpolatedReplayFrame(tMs: number): {
+    frame: TrackFrame;
+    view: DecodedViewMask;
+    neighborhood: NeighborhoodId;
+  } | null {
+    const frames = this.replayTrack?.payload.frames;
+    if (!frames || frames.length === 0) return null;
+    if (frames.length === 1 || tMs <= frames[0][0]) {
+      const f = frames[0];
+      return {
+        frame: f,
+        view: decodeViewMask(f[11]),
+        neighborhood: getNearestNeighborhood(f[1], f[2]),
+      };
+    }
+    const last = frames[frames.length - 1];
+    if (tMs >= last[0]) {
+      return {
+        frame: last,
+        view: decodeViewMask(last[11]),
+        neighborhood: getNearestNeighborhood(last[1], last[2]),
+      };
+    }
+
+    // Binary search for bracketing frames
+    let lo = 0;
+    let hi = frames.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (frames[mid][0] <= tMs) lo = mid;
+      else hi = mid;
+    }
+    const a = frames[lo];
+    const b = frames[hi];
+    const span = b[0] - a[0];
+    const stepM = distanceMeters(a[1], a[2], b[1], b[2]);
+    // Do not smear camera across fast-travel teleports (> 40m between samples)
+    if (span <= 0 || stepM > 40) {
+      return {
+        frame: a,
+        view: decodeViewMask(a[11]),
+        neighborhood: getNearestNeighborhood(a[1], a[2]),
+      };
+    }
+    const u = Math.max(0, Math.min(1, (tMs - a[0]) / span));
+    const lerp = (x: number, y: number) => x + (y - x) * u;
+    const lerpAngleRad = (x: number, y: number) => {
+      const d = ((y - x + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      return x + d * u;
+    };
+    const lerpAngleDeg = (x: number, y: number) => {
+      const d = ((y - x + 540) % 360) - 180;
+      return x + d * u;
+    };
+
+    const interp: TrackFrame = [
+      tMs,
+      lerp(a[1], b[1]),
+      lerp(a[2], b[2]),
+      lerpAngleRad(a[3], b[3]),
+      lerp(a[4], b[4]),
+      lerp(a[5], b[5]),
+      lerp(a[6], b[6]),
+      lerp(a[7], b[7]),
+      lerpAngleDeg(a[8], b[8]),
+      lerp(a[9], b[9]),
+      lerp(a[10], b[10]),
+      a[11],
+      a[12],
+      lerp(a[13], b[13]),
+      lerp(a[14], b[14]),
+      a[15],
+      a[16],
+    ];
+    return {
+      frame: interp,
+      view: decodeViewMask(a[11]),
+      neighborhood: getNearestNeighborhood(interp[1], interp[2]),
+    };
+  }
+
+  public getReplaySnapshot(): ReplaySnapshot | null {
+    if (!this.replayMode || !this.replayTrack) return null;
+    const sampled = this.sampleInterpolatedReplayFrame(this.replayTimeMs);
+    if (!sampled) return null;
+    const f = sampled.frame;
+    const activeEvents = this.replayTrack.payload.events.filter(
+      (e) => e.t <= this.replayTimeMs && e.t >= this.replayTimeMs - 4500,
+    );
+    return {
+      trackId: this.replayTrack.id,
+      deviceType: this.replayTrack.deviceType,
+      playing: this.replayPlaying,
+      timeMs: this.replayTimeMs,
+      durationMs: this.getReplayDurationMs(),
+      speed: this.replaySpeed,
+      freeCamera: this.replayFreeCamera,
+      lng: f[1],
+      lat: f[2],
+      heading: f[3],
+      speedMps: f[4],
+      groundY: f[5],
+      flags: f[12],
+      view: sampled.view,
+      angryLevel: f[13] / 10,
+      energy: f[14],
+      score: f[15],
+      fps: f[16],
+      neighborhood: sampled.neighborhood,
+      activeEvents,
+    };
+  }
+
+  private renderReplayFrame(dt: number, forceTick = false): void {
+    if (!this.replayMode || !this.replayTrack) return;
+    const sampled = this.sampleInterpolatedReplayFrame(this.replayTimeMs);
+    if (!sampled) return;
+    const f = sampled.frame;
+    const view = sampled.view;
+    const lng = f[1];
+    const lat = f[2];
+    const heading = f[3];
+    const speed = f[4];
+    const groundY = f[5];
+    const camDxM = f[6];
+    const camDzM = f[7];
+    const camBearing = f[8];
+    const camPitch = f[9];
+    const camZoom = f[10];
+    const flags = f[12];
+    const angryLevel = f[13] / 10;
+
+    this.lng = lng;
+    this.lat = lat;
+    this.heading = heading;
+    this.speed = speed;
+    this.currentGroundY = groundY;
+    this.neighborhood = sampled.neighborhood;
+
+    if (this.replayLastZoneKey !== sampled.neighborhood) {
+      this.replayLastZoneKey = sampled.neighborhood;
+      this.buildingStore.loadStaticZone(sampled.neighborhood);
+    }
+    this.buildingStore.ensureLoadedAround(lng, lat);
+
+    this.map.applyReplayState({
+      playerLng: lng,
+      playerLat: lat,
+      camDxM,
+      camDzM,
+      bearing: camBearing,
+      pitch: camPitch,
+      zoom: camZoom,
+      groundY,
+      cameraMode: view.cameraMode,
+      lookAngle: view.lookAngle,
+      groundMode: view.groundMode,
+      show3D: view.show3D,
+      occluded: (flags & FrameFlags.STATE_CAM_OCCLUDED) !== 0,
+      freeInspect: this.replayFreeCamera,
+    });
+
+    const slope = this.elevationField.getForwardSlope(lng, lat, heading);
+    const syncPlayer = this.playerSyncScratch;
+    syncPlayer.lng = lng;
+    syncPlayer.lat = lat;
+    syncPlayer.heading = heading;
+    syncPlayer.speed = speed;
+    syncPlayer.gearId = this.replayTrack.payload.gearId;
+    syncPlayer.groundY = groundY;
+    syncPlayer.pitchRad = slope.pitchRad;
+
+    this.hotSpotIdSet.clear();
+    this.errandVenueIdSet.clear();
+    this.remoteArr.length = 0;
+
+    this.layer3D.syncFrame(
+      dt,
+      syncPlayer,
+      this.remoteArr,
+      [],
+      this.hotSpotIdSet,
+      this.map.getCameraLocalPos(groundY),
+      (flags & FrameFlags.STATE_CAM_OCCLUDED) !== 0,
+      this.map.cameraMode,
+      this.errandVenueIdSet,
+    );
+
+    const localRender = this.localRenderScratch;
+    localRender.lng = lng;
+    localRender.lat = lat;
+    localRender.heading = heading;
+    localRender.speed = speed;
+    localRender.gearId = this.replayTrack.payload.gearId;
+    localRender.name = this.replayTrack.deviceType === 'mobile' ? 'MOBILE' : 'DESKTOP';
+    localRender.angryLevel = angryLevel;
+    localRender.boosting = (flags & FrameFlags.INPUT_BOOST) !== 0;
+    localRender.wakePhase = view.wakePhase;
+    localRender.hotSpotVenueId = null;
+    localRender.hotSpotVenueIds = this.hotSpotIdSet;
+    localRender.errandVenueIds = this.errandVenueIdSet;
+    localRender.trackedErrandVenueId = null;
+    localRender.nearestVenueId = null;
+    localRender.inVenueId = null;
+    localRender.pointerSteer = null;
+
+    this.renderer.render(
+      dt,
+      this.map,
+      localRender,
+      this.remoteArr,
+      this.buildingStore,
+      this.fastProjectWorldToScreen,
+    );
+
+    const now = performance.now();
+    if (forceTick || now - this.replayLastTickPush >= 65) {
+      this.replayLastTickPush = now;
+      const snap = this.getReplaySnapshot();
+      if (snap) this.replayOnTick?.(snap);
+    }
+  }
+
+  private replayLoop = (ts: number): void => {
+    if (!this.replayMode || !this.replayTrack) return;
+    const rawDt = Math.min(0.1, Math.max(0.001, (ts - this.replayLastTs) / 1000));
+    this.replayLastTs = ts;
+
+    if (this.replayPlaying) {
+      const dur = this.getReplayDurationMs();
+      this.replayTimeMs += rawDt * 1000 * this.replaySpeed;
+      if (this.replayTimeMs >= dur) {
+        this.replayTimeMs = dur;
+        this.replayPlaying = false;
+        this.renderReplayFrame(rawDt, true);
+      } else {
+        this.renderReplayFrame(rawDt, false);
+      }
+    } else if (this.replayFreeCamera) {
+      this.renderReplayFrame(rawDt, false);
+    }
+
+    this.replayRafId = window.requestAnimationFrame(this.replayLoop);
+  };
+
   public destroy(): void {
     this.running = false;
+    this.recorder.stop('manual');
+    this.exitReplayMode();
     if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
     if (this.burpCloseTimer !== null) {
       window.clearTimeout(this.burpCloseTimer);

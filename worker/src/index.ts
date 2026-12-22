@@ -6,8 +6,9 @@ import type {
   RoofShape,
 } from '../../shared/types';
 import { BrooklynRoom, type Env } from './BrooklynRoom';
+import { TelemetryStore } from './TelemetryStore';
 
-export { BrooklynRoom };
+export { BrooklynRoom, TelemetryStore };
 
 const BUILDING_CACHE_MAX = 40;
 const buildingCache = new Map<string, BuildingRecord[]>();
@@ -304,6 +305,11 @@ function getRoomStub(env: Env, roomName: string) {
   return env.BROOKLYN_ROOM.get(id);
 }
 
+function getTelemetryStub(env: Env) {
+  const id = env.TELEMETRY_STORE.idFromName('global');
+  return env.TELEMETRY_STORE.get(id);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -423,6 +429,43 @@ export default {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      return withCors(res);
+    }
+
+    // Anonymous 30s gameplay track ingestion & listing
+    if (url.pathname === '/api/tracks' && request.method === 'POST') {
+      const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
+      if (
+        contentType &&
+        !contentType.includes('application/json') &&
+        !contentType.includes('text/plain')
+      ) {
+        return withCors(
+          Response.json({ ok: false, error: 'Unsupported Content-Type' }, { status: 415 }),
+        );
+      }
+      const bodyText = await request.text();
+      const stub = getTelemetryStub(env);
+      const res = await stub.fetch('https://telemetry/internal/tracks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyText,
+      });
+      return withCors(res);
+    }
+
+    if (url.pathname === '/api/tracks' && request.method === 'GET') {
+      const stub = getTelemetryStub(env);
+      const res = await stub.fetch(`https://telemetry/internal/tracks${url.search}`);
+      return withCors(res);
+    }
+
+    if (url.pathname.startsWith('/api/tracks/') && request.method === 'GET') {
+      const id = url.pathname.slice('/api/tracks/'.length);
+      const stub = getTelemetryStub(env);
+      const res = await stub.fetch(
+        `https://telemetry/internal/tracks/${encodeURIComponent(id)}`,
+      );
       return withCors(res);
     }
 

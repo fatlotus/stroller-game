@@ -1373,4 +1373,123 @@ export class BrooklynMap {
     this.map.resize();
     this.cachedCanvasH = this.map.getCanvas().clientHeight || window.innerHeight || 720;
   }
+
+  public getCameraSnapshot(playerLng: number, playerLat: number): {
+    camDxM: number;
+    camDzM: number;
+    bearing: number;
+    pitch: number;
+    zoom: number;
+    cameraMode: CameraMode;
+    lookAngle: LookAngle;
+    groundMode: GroundMode;
+    show3D: boolean;
+    occluded: boolean;
+  } {
+    const center = this.map.getCenter();
+    const camDxM = (center.lng - playerLng) * METERS_PER_DEG_LNG;
+    const camDzM = -(center.lat - playerLat) * METERS_PER_DEG_LAT;
+    return {
+      camDxM,
+      camDzM,
+      bearing: this.map.getBearing(),
+      pitch: this.map.getPitch(),
+      zoom: this.map.getZoom(),
+      cameraMode: this.cameraMode,
+      lookAngle: this.lookAngle,
+      groundMode: this.groundMode,
+      show3D: this.show3DBuildings,
+      occluded: this.cameraOccluded,
+    };
+  }
+
+  public applyReplayState(params: {
+    playerLng: number;
+    playerLat: number;
+    camDxM: number;
+    camDzM: number;
+    bearing: number;
+    pitch: number;
+    zoom: number;
+    groundY: number;
+    cameraMode: CameraMode;
+    lookAngle: LookAngle;
+    groundMode: GroundMode;
+    show3D: boolean;
+    occluded: boolean;
+    freeInspect: boolean;
+  }): void {
+    if (this.activeFlyEndHandler) {
+      this.map.off('moveend', this.activeFlyEndHandler);
+      this.activeFlyEndHandler = null;
+    }
+    this.flying = false;
+    this.cameraMode = params.cameraMode;
+    this.lookAngle = params.lookAngle;
+    this.cameraOccluded = params.occluded;
+    this.currentCamElev = params.groundY;
+
+    if (this.show3DBuildings !== params.show3D) {
+      this.show3DBuildings = params.show3D;
+      this.layer3D?.setBuildingsVisible(params.show3D);
+    }
+    if (this.groundMode !== params.groundMode) {
+      this.groundMode = params.groundMode;
+      this.applyGroundModeVisibility();
+    }
+
+    if (params.freeInspect) {
+      this.map.triggerRepaint();
+      return;
+    }
+
+    const camLng = params.playerLng + params.camDxM / METERS_PER_DEG_LNG;
+    const camLat = params.playerLat - params.camDzM / METERS_PER_DEG_LAT;
+    this.currentBearing = params.bearing;
+    this.currentPitch = params.pitch;
+    this.currentZoom = params.zoom;
+
+    const changed =
+      Number.isNaN(this.lastJumpLng) ||
+      Math.abs(camLng - this.lastJumpLng) > 1e-7 ||
+      Math.abs(camLat - this.lastJumpLat) > 1e-7 ||
+      Math.abs(params.bearing - this.lastJumpBearing) > 0.02 ||
+      Math.abs(params.pitch - this.lastJumpPitch) > 0.02 ||
+      Math.abs(params.zoom - this.lastJumpZoom) > 0.0005 ||
+      Number.isNaN(this.lastJumpElev) ||
+      Math.abs(params.groundY - this.lastJumpElev) > 0.04;
+
+    if (changed) {
+      this.lastJumpLng = camLng;
+      this.lastJumpLat = camLat;
+      this.lastJumpBearing = params.bearing;
+      this.lastJumpPitch = params.pitch;
+      this.lastJumpZoom = params.zoom;
+      this.lastJumpElev = params.groundY;
+      this.map.jumpTo({
+        center: [camLng, camLat],
+        elevation: params.groundY,
+        bearing: params.bearing,
+        pitch: params.pitch,
+        zoom: params.zoom,
+      });
+    } else {
+      this.map.triggerRepaint();
+    }
+  }
+
+  public setReplayFreeInspect(free: boolean): void {
+    if (free) {
+      this.map.dragPan.enable();
+      this.map.dragRotate.enable();
+      this.map.touchZoomRotate.enable();
+      this.map.doubleClickZoom.enable();
+    } else {
+      this.map.dragPan.disable();
+      this.map.dragRotate.disable();
+      this.map.touchZoomRotate.disable();
+      this.map.doubleClickZoom.disable();
+      this.resetJumpCache();
+    }
+  }
 }

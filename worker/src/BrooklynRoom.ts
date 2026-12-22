@@ -10,9 +10,11 @@ import type {
   RemotePlayer,
   ServerMessage,
 } from '../../shared/types';
+import type { TelemetryStore } from './TelemetryStore';
 
 export interface Env {
   BROOKLYN_ROOM: DurableObjectNamespace<BrooklynRoom>;
+  TELEMETRY_STORE: DurableObjectNamespace<TelemetryStore>;
   ASSETS?: Fetcher;
 }
 

@@ -48,6 +48,12 @@ To refresh the baked NYC DoITT + PLUTO building bundles (`public/assets/building
 node scripts/bake-buildings.mjs
 ```
 
+## Gameplay Recording, Replay & Audits
+
+- **Privacy-First 30s Tracks** (`src/telemetry/trackRecorder.ts` → `TelemetryStore` SQLite Durable Object): Records compact 10 Hz gameplay segments capped at **30 seconds per track** (`<= 58 KB`), automatically flushing on `visibilitychange`, `pagehide`, and `beforeunload` via `navigator.sendBeacon`. Stores **only `deviceType` (`desktop`/`mobile`)** — never names, player/session IDs, IPs, or user agents.
+- **Minimal Track Replay** (`/replay`, `?track=<id>&t=<ms>&autoplay=1&speed=2`, or click *Track Replay* on the splash screen): Lightweight floating viewer over the real 3D Brooklyn world with a device filter, track selector, scrubbable timeline, `1×/2×/4×` speed toggle, and live collision/FPS pill.
+- **Periodic Audits with Antigravity Remote Agents** (`.agents/skills/gameplay-audit/SKILL.md`): Use `npm run audit:tracks` (`scripts/scan-tracks.mjs`) to triage recent tracks for stuck hotspots, elevation spikes, JS errors, low FPS, and low-action stretches, then let a scheduled Antigravity `/automation` run visually watch the priority `/replay` links in its browser and propose fixes or improvements.
+
 ## CI/CD
 
 GitHub Actions workflows automate validation and production deploys to Cloudflare Workers:
