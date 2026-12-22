@@ -7,6 +7,7 @@ import {
   VENUE_BY_ID,
   distanceMeters,
   getNearestNeighborhood,
+  pickRandomSpawnPoint,
 } from '../../shared/brooklynData';
 import { generateErrandList } from '../../shared/errands';
 import { GEAR_BY_ID } from '../../shared/gear';
@@ -18,6 +19,7 @@ import type {
   HotspotState,
   LeaderboardEntry,
   NeighborhoodId,
+  NeighborhoodSpawnPoint,
   PlayerStatePayload,
   RemotePlayer,
   Venue,
@@ -211,6 +213,8 @@ export class GameEngine {
   } | null = null;
   private readonly sessionJitterForward = (Math.random() * 2 - 1) * 3.0;
   private readonly sessionJitterLateral = (Math.random() * 2 - 1) * 1.2;
+  private lastSpawnIdByNeighborhood = new Map<NeighborhoodId, string>();
+  private initialSpawnPoint: NeighborhoodSpawnPoint | null = null;
 
   // Player state
   public playerName = 'Brooklyn_Parent';
@@ -387,10 +391,11 @@ export class GameEngine {
   ) {
     this.mapContainer = mapContainer;
     this.neighborhood = initialNeighborhood;
-    const hood = NEIGHBORHOOD_BY_ID[initialNeighborhood];
-    this.lng = hood.lng;
-    this.lat = hood.lat;
-    this.heading = (hood.bearing * Math.PI) / 180;
+    const initialSpawn = this.pickNeighborhoodSpawn(initialNeighborhood);
+    this.initialSpawnPoint = initialSpawn;
+    this.lng = initialSpawn.lng;
+    this.lat = initialSpawn.lat;
+    this.heading = (initialSpawn.bearing * Math.PI) / 180;
     this.errandList = generateErrandList(initialNeighborhood, 1, 0, 0);
     this.syncErrandVenueIdSet();
     this.pickNearestTrackedErrand();
@@ -443,7 +448,11 @@ export class GameEngine {
       this.buildingStore.getFallbackGroundElev(lng, lat),
     );
     this.layer3D = new Brooklyn3DLayer(this.buildingStore, this.elevationField);
-    this.map = new BrooklynMap(mapContainer, initialNeighborhood, this.layer3D);
+    this.map = new BrooklynMap(mapContainer, initialNeighborhood, this.layer3D, {
+      lng: initialSpawn.lng,
+      lat: initialSpawn.lat,
+      bearing: initialSpawn.bearing,
+    });
     this.elevationField.attachMap(this.map.map);
     this.map.map.on('idle', this.handleMapIdle);
     this.renderer = new EntityRenderer(gameCanvas, radarCanvas);
@@ -618,17 +627,26 @@ export class GameEngine {
     return 1.55;
   }
 
+  private pickNeighborhoodSpawn(id: NeighborhoodId): NeighborhoodSpawnPoint {
+    const spot = pickRandomSpawnPoint(id, this.lastSpawnIdByNeighborhood.get(id));
+    this.lastSpawnIdByNeighborhood.set(id, spot.id);
+    return spot;
+  }
+
   public start(name: string, neighborhood: NeighborhoodId, gearId: GearId): void {
     this.sound.unlock();
     this.playerName = name.trim() || 'Brooklyn_Parent';
     this.gearId = gearId;
+    const matchesInitial = this.initialSpawnPoint !== null && neighborhood === this.neighborhood;
     this.neighborhood = neighborhood;
 
     const hood = NEIGHBORHOOD_BY_ID[neighborhood];
-    const nearVenue = VENUES.find((v) => v.neighborhood === neighborhood);
-    const anchorLng = nearVenue ? nearVenue.lng : hood.lng;
-    const anchorLat = nearVenue ? nearVenue.lat : hood.lat;
-    this.teleportToStreetNear(neighborhood, anchorLng, anchorLat, undefined, true);
+    const spawnSpot =
+      matchesInitial && this.initialSpawnPoint
+        ? this.initialSpawnPoint
+        : this.pickNeighborhoodSpawn(neighborhood);
+    this.initialSpawnPoint = null;
+    this.teleportToStreetNear(neighborhood, spawnSpot.lng, spawnSpot.lat, undefined, true, spawnSpot.bearing);
 
     this.errandList = generateErrandList(neighborhood, 1, 0, 0);
     this.recentErrandVenues.clear();
@@ -646,8 +664,8 @@ export class GameEngine {
     this.sound.venueChime();
     const isTouch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     const rollMsg = isTouch
-      ? `Rolled out in ${hood.name} on ${GEAR_BY_ID[gearId].shortName}! Hold anywhere & slide to steer!`
-      : `Rolled out in ${hood.name} on ${GEAR_BY_ID[gearId].shortName}!`;
+      ? `Rolled out at ${spawnSpot.label} (${hood.shortName}) on ${GEAR_BY_ID[gearId].shortName}! Hold anywhere & slide to steer!`
+      : `Rolled out at ${spawnSpot.label} (${hood.shortName}) on ${GEAR_BY_ID[gearId].shortName}!`;
     this.ui.onToast(rollMsg, 'gold');
 
     this.loop(this.lastTs);
@@ -711,6 +729,7 @@ export class GameEngine {
     anchorLat: number,
     onArrive?: () => void,
     applySessionJitter = false,
+    preferredBearingDeg?: number,
   ): void {
     this.neighborhood = neighborhood;
     const hood = NEIGHBORHOOD_BY_ID[neighborhood];
@@ -718,7 +737,7 @@ export class GameEngine {
     const spawn = this.buildingStore.findOpenStreetSpawn(anchorLng, anchorLat, radius);
     let targetLng = spawn.lng;
     let targetLat = spawn.lat;
-    const targetHeading = spawn.heading ?? (hood.bearing * Math.PI) / 180;
+    const targetHeading = spawn.heading ?? ((preferredBearingDeg ?? hood.bearing) * Math.PI) / 180;
 
     if (applySessionJitter) {
       const jitterEast =
@@ -773,12 +792,17 @@ export class GameEngine {
     this.sound.unlock();
     this.sound.tick();
     const hood = NEIGHBORHOOD_BY_ID[id];
-    const nearVenue = VENUES.find((v) => v.neighborhood === id);
-    const anchorLng = nearVenue ? nearVenue.lng : hood.lng;
-    const anchorLat = nearVenue ? nearVenue.lat : hood.lat;
-    this.teleportToStreetNear(id, anchorLng, anchorLat, () => {
-      this.ui.onToast(`Arrived in ${hood.name}`, 'neutral');
-    });
+    const spawnSpot = this.pickNeighborhoodSpawn(id);
+    this.teleportToStreetNear(
+      id,
+      spawnSpot.lng,
+      spawnSpot.lat,
+      () => {
+        this.ui.onToast(`Arrived in ${hood.name} · ${spawnSpot.label}`, 'neutral');
+      },
+      false,
+      spawnSpot.bearing,
+    );
   }
 
   public flyToHotSpot(): void {
@@ -1323,8 +1347,9 @@ export class GameEngine {
     this.cancelMinigame();
     this.ui.onCloseModals();
 
+    const spawnSpot = this.pickNeighborhoodSpawn(this.neighborhood);
     this.sound.meltdownBoom();
-    this.ui.onBanner('MELTDOWN', 'RESPAWNING AT BROWNSTONE STOOP', 'meltdown');
+    this.ui.onBanner('MELTDOWN', `RESPAWNING AT ${spawnSpot.label.toUpperCase()}`, 'meltdown');
     this.mp.sendActionEvent('meltdown', `${this.playerName} hit 4★ BABY MELTDOWN!`);
 
     this.combo = 1.0;
@@ -1338,18 +1363,21 @@ export class GameEngine {
     this.burpReadyTimer = 0;
     this.speed = 0;
 
-    const hood = NEIGHBORHOOD_BY_ID[this.neighborhood];
-    const spawn = this.buildingStore.findOpenStreetSpawn(hood.lng, hood.lat, this.getGearRadius());
+    const spawn = this.buildingStore.findOpenStreetSpawn(
+      spawnSpot.lng,
+      spawnSpot.lat,
+      this.getGearRadius(),
+    );
     this.lng = spawn.lng;
     this.lat = spawn.lat;
-    this.heading = spawn.heading ?? (hood.bearing * Math.PI) / 180;
+    this.heading = spawn.heading ?? (spawnSpot.bearing * Math.PI) / 180;
     const now = performance.now();
     this.flyStartedAt = now;
     this.idleRegroundCount = 0;
     this.lastIdleRegroundAt = 0;
     this.pendingTeleportAnchor = {
-      lng: hood.lng,
-      lat: hood.lat,
+      lng: spawnSpot.lng,
+      lat: spawnSpot.lat,
       setAt: now,
       retargetCount: 0,
     };

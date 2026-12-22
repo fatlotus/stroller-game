@@ -767,10 +767,14 @@ export class BrooklynMap {
     container: HTMLElement,
     initialNeighborhood: NeighborhoodId,
     layer3D: Brooklyn3DLayer,
+    initialView?: { lng: number; lat: number; bearing?: number },
   ) {
     const hood = NEIGHBORHOOD_BY_ID[initialNeighborhood];
     const target = LOOK_ANGLE_TARGETS[this.lookAngle];
-    this.currentBearing = hood.bearing;
+    const startLng = initialView?.lng ?? hood.lng;
+    const startLat = initialView?.lat ?? hood.lat;
+    const startBearing = initialView?.bearing ?? hood.bearing;
+    this.currentBearing = startBearing;
     this.currentPitch = target.pitch;
     this.currentZoom = target.zoom;
     this.currentLookAheadM = target.lookAheadM;
@@ -780,10 +784,10 @@ export class BrooklynMap {
     this.map = new maplibregl.Map({
       container,
       style: createBrooklynStyle(),
-      center: [hood.lng, hood.lat],
+      center: [startLng, startLat],
       zoom: target.zoom,
       pitch: target.pitch,
-      bearing: hood.bearing,
+      bearing: startBearing,
       maxPitch: 85,
       minZoom: 12.5,
       maxZoom: 23.0,

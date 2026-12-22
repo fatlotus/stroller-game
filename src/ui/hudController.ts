@@ -1,5 +1,11 @@
-import { NEIGHBORHOODS, NEIGHBORHOOD_BY_ID, VENUE_BY_ID, VENUE_CATEGORY_META } from '../../shared/brooklynData';
-import { GEAR_BY_ID, GEAR_MODELS } from '../../shared/gear';
+import {
+  NEIGHBORHOODS,
+  NEIGHBORHOOD_BY_ID,
+  VENUE_BY_ID,
+  VENUE_CATEGORY_META,
+  pickRandomNeighborhood,
+} from '../../shared/brooklynData';
+import { GEAR_BY_ID, GEAR_MODELS, pickRandomGear } from '../../shared/gear';
 import type {
   ErrandItem,
   ErrandListState,
@@ -68,8 +74,8 @@ function el<T extends HTMLElement>(id: string): T {
 }
 
 export class HudController {
-  private selectedNeighborhood: NeighborhoodId = 'brooklyn-heights';
-  private selectedGear: GearId = 'uppababy';
+  private selectedNeighborhood: NeighborhoodId = pickRandomNeighborhood().id;
+  private selectedGear: GearId = pickRandomGear().id;
   private engine: GameEngine | null = null;
   private bannerTimer: number | null = null;
   private starNodes: HTMLDivElement[] = [];
@@ -164,7 +170,7 @@ export class HudController {
   private lastVenueHotSpotId = '';
   private lastVenueAngryStars = 0;
   private lastModalTickSec = 0;
-  private latestGearId: GearId = 'uppababy';
+  private latestGearId: GearId = this.selectedGear;
   private latestCombo = 1;
   private latestPlayerName = '';
   private feedTrackW = 0;

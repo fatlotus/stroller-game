@@ -1,4 +1,10 @@
-import type { NeighborhoodDef, NeighborhoodId, Venue, VenueCategory } from './types';
+import type {
+  NeighborhoodDef,
+  NeighborhoodId,
+  NeighborhoodSpawnPoint,
+  Venue,
+  VenueCategory,
+} from './types';
 
 export const BROOKLYN_BOUNDS = {
   minLng: -74.007,
@@ -23,6 +29,15 @@ export const NEIGHBORHOODS: NeighborhoodDef[] = [
     zoom: 17.6,
     accent: '#E5A93C',
     hotkey: '1',
+    spawnPoints: [
+      { id: 'bh-pineapple', label: 'Pineapple & Henry St', lng: -73.99355, lat: 40.69874, bearing: -20 },
+      { id: 'bh-montague', label: 'Montague St Row', lng: -73.99429, lat: 40.69481, bearing: -100 },
+      { id: 'bh-promenade-plaza', label: 'Pierrepont & Promenade', lng: -73.9973, lat: 40.6963, bearing: -70 },
+      { id: 'bh-cadman', label: 'Cadman Plaza & Library', lng: -73.9906, lat: 40.6957, bearing: 10 },
+      { id: 'bh-atlantic', label: 'Atlantic Ave & Henry St', lng: -73.99504, lat: 40.69084, bearing: 70 },
+      { id: 'bh-dumbo-water', label: 'DUMBO Water St', lng: -73.99257, lat: 40.70332, bearing: -70 },
+      { id: 'bh-pier1', label: 'Pier 1 & Furman St', lng: -73.99636, lat: 40.70139, bearing: -25 },
+    ],
   },
   {
     id: 'park-slope',
@@ -36,6 +51,14 @@ export const NEIGHBORHOODS: NeighborhoodDef[] = [
     zoom: 17.5,
     accent: '#5D8A66',
     hotkey: '2',
+    spawnPoints: [
+      { id: 'ps-flatbush', label: 'Flatbush & 7th Ave', lng: -73.97338, lat: 40.67617, bearing: 140 },
+      { id: 'ps-grand-army', label: 'Grand Army Plaza', lng: -73.96985, lat: 40.67265, bearing: -10 },
+      { id: 'ps-union-7th', label: '7th Ave & Union St', lng: -73.97759, lat: 40.67452, bearing: 205 },
+      { id: 'ps-5th-bergen', label: '5th Ave & Bergen St', lng: -73.98087, lat: 40.67583, bearing: 205 },
+      { id: 'ps-old-stone', label: 'Old Stone House & 5th Ave', lng: -73.9845, lat: 40.6729, bearing: 30 },
+      { id: 'ps-7th-9th', label: '7th Ave & 9th St', lng: -73.9808, lat: 40.6691, bearing: 25 },
+    ],
   },
   {
     id: 'williamsburg',
@@ -49,6 +72,14 @@ export const NEIGHBORHOODS: NeighborhoodDef[] = [
     zoom: 17.6,
     accent: '#D95D39',
     hotkey: '3',
+    spawnPoints: [
+      { id: 'wb-grand-wythe', label: 'Grand St & Wythe Ave', lng: -73.96472, lat: 40.71639, bearing: 25 },
+      { id: 'wb-bedford-n4', label: 'Bedford Ave & N 4th St', lng: -73.95852, lat: 40.7165, bearing: 25 },
+      { id: 'wb-domino', label: 'Domino Park & River St', lng: -73.96759, lat: 40.71469, bearing: 20 },
+      { id: 'wb-north-wythe', label: 'Wythe Ave & N 10th St', lng: -73.95863, lat: 40.72124, bearing: 205 },
+      { id: 'wb-mccarren', label: 'McCarren Park & Union Ave', lng: -73.9525, lat: 40.72, bearing: -40 },
+      { id: 'wb-broadway', label: 'Southside Broadway & Berry', lng: -73.96379, lat: 40.71027, bearing: 65 },
+    ],
   },
 ];
 
@@ -2956,4 +2987,30 @@ export function distanceMeters(
   const dx = (lng2 - lng1) * METERS_PER_DEG_LNG;
   const dy = (lat2 - lat1) * METERS_PER_DEG_LAT;
   return Math.hypot(dx, dy);
+}
+
+export function pickRandomNeighborhood(): NeighborhoodDef {
+  return NEIGHBORHOODS[Math.floor(Math.random() * NEIGHBORHOODS.length)] ?? NEIGHBORHOODS[0];
+}
+
+export function pickRandomSpawnPoint(
+  neighborhoodId: NeighborhoodId,
+  excludeId?: string,
+): NeighborhoodSpawnPoint {
+  const hood = NEIGHBORHOOD_BY_ID[neighborhoodId];
+  const points = hood.spawnPoints;
+  if (!points || points.length === 0) {
+    return {
+      id: hood.id,
+      label: hood.name,
+      lng: hood.lng,
+      lat: hood.lat,
+      bearing: hood.bearing,
+    };
+  }
+  const pool =
+    excludeId && points.length > 1
+      ? points.filter((p) => p.id !== excludeId)
+      : points;
+  return pool[Math.floor(Math.random() * pool.length)] ?? points[0];
 }

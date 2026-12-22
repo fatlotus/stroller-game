@@ -52,6 +52,14 @@ export type BakedTreeTuple = [number, number, number, number]; // [lng, lat, sca
 
 export type WakePhase = 'fresh' | 'hungry' | 'witching' | 'nap';
 
+export interface NeighborhoodSpawnPoint {
+  id: string;
+  label: string;
+  lng: number;
+  lat: number;
+  bearing: number;
+}
+
 export interface NeighborhoodDef {
   id: NeighborhoodId;
   name: string;
@@ -64,6 +72,7 @@ export interface NeighborhoodDef {
   zoom: number;
   accent: string;
   hotkey: string;
+  spawnPoints: NeighborhoodSpawnPoint[];
 }
 
 export type GearType = 'stroller' | 'jogger' | 'carrier' | 'wagon';

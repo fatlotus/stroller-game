@@ -196,3 +196,7 @@ export const GEAR_BY_ID: Record<GearId, GearModel> = GEAR_MODELS.reduce(
   },
   {} as Record<GearId, GearModel>,
 );
+
+export function pickRandomGear(): GearModel {
+  return GEAR_MODELS[Math.floor(Math.random() * GEAR_MODELS.length)] ?? GEAR_MODELS[0];
+}
