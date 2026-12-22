@@ -225,7 +225,7 @@ export class HudController {
         <img src="${gear.image}" alt="${gear.name}" />
         <div class="sg-meta">
           <span class="sg-name">${gear.shortName}</span>
-          <span class="sg-tag">${gear.msrp} &bull; ${gear.type.toUpperCase()}</span>
+          <span class="sg-tag">${gear.modeLabel}</span>
         </div>
       `;
       card.addEventListener('click', () => {
@@ -267,9 +267,13 @@ export class HudController {
               <h3>${gear.name}</h3>
               <span class="gear-msrp">${gear.msrp}</span>
             </div>
-            <span class="gear-tag">${gear.neighborhoodTag}</span>
+            <span class="gear-mode-pill ${gear.type}">${gear.modeLabel}</span>
           </div>
           <p class="gear-tagline">${gear.tagline}</p>
+          <div class="gear-traits">
+            <span class="gear-perk">+ ${gear.perkSummary}</span>
+            <span class="gear-tradeoff">&minus; ${gear.tradeoffSummary}</span>
+          </div>
           <div class="gear-stats">
             <div class="gstat-row"><span>SPEED</span><div class="gstat-bar"><div class="gstat-fill" style="width:${gear.speedStat}%"></div></div></div>
             <div class="gstat-row"><span>CALM</span><div class="gstat-bar"><div class="gstat-fill" style="width:${gear.comfortStat}%"></div></div></div>
@@ -281,7 +285,7 @@ export class HudController {
       const btn = card.querySelector('.gear-equip-btn') as HTMLButtonElement;
       btn.addEventListener('click', () => {
         this.engine?.setGear(gear.id);
-        this.highlightEquippedGear(gear.id);
+        this.highlightEquippedGear(this.engine?.gearId ?? gear.id);
       });
       grid.appendChild(card);
     }
@@ -449,10 +453,16 @@ export class HudController {
     return fallbackId ? venueId === fallbackId : false;
   }
 
-  private computeActionPreviewPoints(basePoints: number, isHotSpot: boolean): number {
+  private computeActionPreviewPoints(
+    basePoints: number,
+    isHotSpot: boolean,
+    hasStairs = false,
+    isCare = false,
+  ): number {
     const gear = GEAR_BY_ID[this.latestGearId] ?? GEAR_BY_ID.uppababy;
     const combo = Math.max(1, this.latestCombo);
-    return Math.round(basePoints * gear.socialBonus * combo * (isHotSpot ? 2 : 1));
+    const stairMult = hasStairs && gear.canClimbStairs && !isCare ? 1.2 : 1.0;
+    return Math.round(basePoints * gear.socialBonus * stairMult * combo * (isHotSpot ? 2 : 1));
   }
 
   public toggleTodoCollapsed(): void {
@@ -503,8 +513,17 @@ export class HudController {
       el('venue-errand-reward').textContent = `+${activeErrand.rewardPts} BONUS`;
     }
 
+    const gear = GEAR_BY_ID[this.latestGearId] ?? GEAR_BY_ID.uppababy;
+    const stairNote = venue.hasStairs
+      ? gear.canClimbStairs
+        ? ' · WALK-UP STAIRS (HARNESS +20% PTS)'
+        : gear.type === 'wagon'
+          ? ' · WALK-UP STAIRS (HEAVY WAGON LUG: -20 ESPRESSO, +0.4★)'
+          : ' · WALK-UP STAIRS (STOOP LUG: -10 ESPRESSO, +0.2★)'
+      : '';
+
     el('venue-modal-title').textContent = venue.name;
-    el('venue-modal-address').textContent = venue.address;
+    el('venue-modal-address').textContent = `${venue.address}${stairNote}`;
     el('venue-modal-vibe').textContent = venue.vibe;
 
     this.renderVenueActions(venue, this.lastVenueHotSpotId, angryStars, activeErrand);
@@ -556,7 +575,12 @@ export class HudController {
           : action.angryDelta < 0
             ? `${action.angryDelta.toFixed(1)}★ CALM`
             : `+${action.angryDelta.toFixed(1)}★ RISK`;
-      const previewPts = this.computeActionPreviewPoints(action.socialPoints, isHotSpot);
+      const previewPts = this.computeActionPreviewPoints(
+        action.socialPoints,
+        isHotSpot,
+        Boolean(venue.hasStairs),
+        Boolean(action.isCare),
+      );
 
       const errandTag =
         completesErrand && !onCooldown
@@ -616,7 +640,7 @@ export class HudController {
       }
       const pts = btn.querySelector('.va-pts');
       if (pts) {
-        pts.textContent = `+${this.computeActionPreviewPoints(action.socialPoints, isHotSpot)} PTS`;
+        pts.textContent = `+${this.computeActionPreviewPoints(action.socialPoints, isHotSpot, Boolean(venue.hasStairs), Boolean(action.isCare))} PTS`;
       }
       const badge = btn.querySelector('.va-right > span:last-child');
       if (badge) {
@@ -800,17 +824,36 @@ export class HudController {
     this.setTransform('wakeBar', this.wakeBarFill, `scaleX(${wakeRatio.toFixed(3)})`);
 
     const energyInt = Math.round(snap.energy);
-    this.setText('energyPct', this.energyPct, `${energyInt}%`);
+    const energyLabel = snap.outOfCoffee
+      ? 'EMPTY!'
+      : snap.jogging
+        ? `JOG ${energyInt}%`
+        : `${energyInt}%`;
+    this.setText('energyPct', this.energyPct, energyLabel);
     const energyRatio = Math.max(0, Math.min(1, snap.energy / 100));
     this.setTransform('energyBar', this.energyBarFill, `scaleX(${energyRatio.toFixed(3)})`);
+    this.setClass(
+      'energyBarCls',
+      this.energyBarFill,
+      `thin-bar-fill ${snap.outOfCoffee ? 'empty' : snap.jogging ? 'draining' : 'sage'}`,
+    );
 
     this.setText('radarGear', this.radarGearName, GEAR_BY_ID[snap.gearId].shortName);
     this.setText(
       'elevChip',
       this.elevChip,
-      snap.onPromenade ? 'Promenade' : snap.onPierLabel ?? `${snap.elevationM}m elev`,
+      snap.onStairName
+        ? 'Bluff Stairs'
+        : snap.onPromenade
+          ? 'Promenade'
+          : snap.onPierLabel ?? `${snap.elevationM}m elev`,
     );
-    this.setToggle('elevProm', this.elevChip, 'promenade', snap.onPromenade || Boolean(snap.onPierLabel));
+    this.setToggle(
+      'elevProm',
+      this.elevChip,
+      'promenade',
+      Boolean(snap.onStairName) || snap.onPromenade || Boolean(snap.onPierLabel),
+    );
     this.setText('radarSpeed', this.radarSpeed, `${snap.speedMph} mph`);
 
     this.setText('label3D', this.label3D, snap.groundMode === 'stylized' ? 'WORLD' : 'SAT');
@@ -878,6 +921,11 @@ export class HudController {
       this.leaderboardModal.classList.contains('hidden');
     if (showPrompt && snap.nearestVenue) {
       const cat = VENUE_CATEGORY_META[snap.nearestVenue.category].label.toUpperCase();
+      const stairTag = snap.nearestVenue.hasStairs
+        ? GEAR_BY_ID[snap.gearId].canClimbStairs
+          ? ' • STAIRS (+20%)'
+          : ' • STAIRS'
+        : '';
       const hotSuffix = this.isVenueHotSpot(snap.nearestVenue.id, snap.hotSpot.venueId)
         ? ' (2× HOT SPOT)'
         : '';
@@ -890,10 +938,10 @@ export class HudController {
         'vpMeta',
         this.venuePromptMeta,
         activeErrand
-          ? `★ ERRAND: ${activeErrand.taskLabel} • Press E${hotSuffix}`
+          ? `★ ERRAND: ${activeErrand.taskLabel}${stairTag} • Press E${hotSuffix}`
           : snap.venueCooldownSec > 0
-            ? `${cat} • Visited recently (${formatMmSs(snap.venueCooldownSec)})${hotSuffix}`
-            : `${cat} • Press E to enter${hotSuffix}`,
+            ? `${cat}${stairTag} • Visited recently (${formatMmSs(snap.venueCooldownSec)})${hotSuffix}`
+            : `${cat}${stairTag} • Press E to enter${hotSuffix}`,
       );
       this.setToggle('vpHide', this.venuePrompt, 'hidden', false);
     } else {

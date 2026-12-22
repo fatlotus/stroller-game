@@ -2,6 +2,9 @@ import type maplibregl from 'maplibre-gl';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from '../../shared/brooklynData';
 import {
   PROMENADE_DECK_Y,
+  STAIR_BOTTOM_U,
+  STAIR_TOP_U,
+  findPromenadeStair,
   getPromenadeLateralOffset,
   isInsidePromenadeEntrance,
 } from '../map/bqePromenade';
@@ -120,17 +123,46 @@ export class ElevationField {
     return proj.inSpan && proj.u >= -8.0 && proj.u <= 4.2;
   }
 
-  public getPlayerGroundY(lng: number, lat: number): number {
+  public getPromenadeStairName(lng: number, lat: number, canClimbStairs: boolean): string | null {
+    if (!canClimbStairs) return null;
+    const proj = getPromenadeLateralOffset(lng, lat);
+    if (!proj.inSpan || proj.u < 3.6 || proj.u > STAIR_BOTTOM_U + 0.5) return null;
+    const st = findPromenadeStair(proj.s, 0.45);
+    return st ? st.name : null;
+  }
+
+  public getPlayerGroundY(lng: number, lat: number, canClimbStairs = false): number {
     const terrainY = this.getTerrainY(lng, lat);
     const pierY = this.getPierDeckY(lng, lat);
     const baseSurfaceY = pierY !== null ? Math.max(terrainY, pierY) : terrainY;
 
     const proj = getPromenadeLateralOffset(lng, lat);
-    if (!proj.inSpan || proj.u > 4.5) {
+    if (!proj.inSpan) {
       return baseSurfaceY;
     }
 
     const deckY = Math.max(PROMENADE_DECK_Y, terrainY);
+
+    // Harness-accessible Bluff Staircases linking Promenade (u = 3.5..STAIR_TOP_U) to Furman St (STAIR_BOTTOM_U)
+    if (canClimbStairs && proj.u >= 3.2 && proj.u <= STAIR_BOTTOM_U + 1.2) {
+      const st = findPromenadeStair(proj.s, 0.45);
+      if (st) {
+        if (proj.u <= STAIR_TOP_U) {
+          return deckY;
+        }
+        const stairBaseY = Math.max(1.6, baseSurfaceY);
+        if (proj.u >= STAIR_BOTTOM_U) {
+          const blend = Math.max(0, Math.min(1, (proj.u - STAIR_BOTTOM_U) / 1.2));
+          return stairBaseY + (baseSurfaceY - stairBaseY) * blend;
+        }
+        const t = (proj.u - STAIR_TOP_U) / (STAIR_BOTTOM_U - STAIR_TOP_U);
+        return deckY - t * (deckY - stairBaseY);
+      }
+    }
+
+    if (proj.u > 4.5) {
+      return baseSurfaceY;
+    }
 
     // Main Promenade esplanade & immediate east border (u in [-10m, +4.5m])
     if (proj.u >= -PROMENADE_FULL_RADIUS_M) {
@@ -166,12 +198,13 @@ export class ElevationField {
     lng: number,
     lat: number,
     headingRad: number,
+    canClimbStairs = false,
   ): { pitchRad: number; grade: number } {
     const dLng = (Math.sin(headingRad) * SLOPE_HALF_SPAN_M) / METERS_PER_DEG_LNG;
     const dLat = (Math.cos(headingRad) * SLOPE_HALF_SPAN_M) / METERS_PER_DEG_LAT;
 
-    const yAhead = this.getPlayerGroundY(lng + dLng, lat + dLat);
-    const yBehind = this.getPlayerGroundY(lng - dLng, lat - dLat);
+    const yAhead = this.getPlayerGroundY(lng + dLng, lat + dLat, canClimbStairs);
+    const yBehind = this.getPlayerGroundY(lng - dLng, lat - dLat, canClimbStairs);
     const dy = yAhead - yBehind;
     const grade = dy / SLOPE_SPAN_M;
     const pitchRad = Math.max(-MAX_PITCH_RAD, Math.min(MAX_PITCH_RAD, Math.atan2(dy, SLOPE_SPAN_M)));

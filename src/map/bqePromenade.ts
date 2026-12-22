@@ -14,7 +14,13 @@ export interface BqeCollisionResult {
   collided: boolean;
   normalX: number;
   normalZ: number;
-  kind: 'none' | 'railing' | 'bqe-wall' | 'viaduct-pier';
+  kind: 'none' | 'railing' | 'bqe-wall' | 'viaduct-pier' | 'stairs';
+}
+
+export interface PromenadeStairDef {
+  name: string;
+  sCenter: number;
+  halfWidth: number;
 }
 
 export interface PromenadeProjection {
@@ -113,6 +119,16 @@ const PROMENADE_ENTRANCES: ReadonlyArray<{ name: string; sMin: number; sMax: num
   { name: 'Orange St', sMin: 990, sMax: 1016 },
   { name: 'Cranberry St', sMin: 1064, sMax: 1084 },
 ];
+
+// Harness-accessible Bluff Staircases linking Furman St / Brooklyn Bridge Park directly to the Promenade
+export const PROMENADE_BLUFF_STAIRS: ReadonlyArray<PromenadeStairDef> = [
+  { name: 'Montague Bluff Stairs', sCenter: 404, halfWidth: 2.6 },
+  { name: 'Pierrepont Bluff Stairs', sCenter: 620, halfWidth: 2.6 },
+  { name: 'Clark Bluff Stairs', sCenter: 860, halfWidth: 2.6 },
+];
+
+export const STAIR_TOP_U = 5.5;
+export const STAIR_BOTTOM_U = 23.5;
 
 const MONTAGUE_FLAGPOLE_S = 434;
 const MONTAGUE_COFFEE_CART_S = 445;
@@ -1168,16 +1184,33 @@ function buildTripleCantileverPromenade(
     pushAlignedBox(matteAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, 1.36, 3.36, -0.04, 0.04, deckY + 0.02, deckY + 0.035, '#959188');
   }
 
-  // --- Iconic Black Wrought-Iron West Railing (with rounded-cap newels & spear finials) ---
+  // --- Iconic Black Wrought-Iron West Railing (with rounded-cap newels, spear finials & stair openings) ---
   const railU = 3.58;
   const railHex = '#1d2125';
-  // Top bar, upper accent rail, and bottom rail
-  pushRibbonBox(steelAcc, path, railU - 0.055, railU + 0.055, deckY + 1.24, deckY + 1.32, railHex, 1.08, 0.94, 0.78);
-  pushRibbonBox(steelAcc, path, railU - 0.035, railU + 0.035, deckY + 1.05, deckY + 1.10, railHex, 1.04, 0.92, 0.78);
-  pushRibbonBox(steelAcc, path, railU - 0.045, railU + 0.045, deckY + 0.34, deckY + 0.40, railHex, 1.02, 0.90, 0.76);
+  const isInStairOpening = (s: number, pad = 0): boolean => {
+    for (let i = 0; i < PROMENADE_BLUFF_STAIRS.length; i++) {
+      const st = PROMENADE_BLUFF_STAIRS[i];
+      if (Math.abs(s - st.sCenter) <= st.halfWidth + pad) return true;
+    }
+    return false;
+  };
+
+  // Top bar, upper accent rail, and bottom rail (broken cleanly across bluff stair openings)
+  const railSegStep = 2.0;
+  for (let s = 0; s < path.totalLen - 0.5; s += railSegStep) {
+    const sNext = Math.min(path.totalLen, s + railSegStep);
+    const sMid = (s + sNext) * 0.5;
+    if (isInStairOpening(sMid, -0.15)) continue;
+    const halfSeg = (sNext - s) * 0.5 + 0.04;
+    const p = path.sample(sMid, 0);
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.055, railU + 0.055, -halfSeg, halfSeg, deckY + 1.24, deckY + 1.32, railHex);
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.035, railU + 0.035, -halfSeg, halfSeg, deckY + 1.05, deckY + 1.10, railHex);
+    pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.045, railU + 0.045, -halfSeg, halfSeg, deckY + 0.34, deckY + 0.40, railHex);
+  }
 
   // Heavy square newel posts with rounded arched caps every 3.2m
   for (let s = 1.6; s < path.totalLen - 1.0; s += 3.2) {
+    if (isInStairOpening(s, 0.05)) continue;
     const p = path.sample(s, 0);
     pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.11, railU + 0.11, -0.11, 0.11, deckY + 0.26, deckY + 1.44, railHex);
     // Rounded arched newel cap
@@ -1186,10 +1219,265 @@ function buildTripleCantileverPromenade(
 
   // Dense vertical iron pickets with pointed spear finials protruding above top rail
   for (let s = 0.6; s < path.totalLen - 0.5; s += 0.55) {
+    if (isInStairOpening(s, 0.05)) continue;
     const p = path.sample(s, 0);
     pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.024, railU + 0.024, -0.024, 0.024, deckY + 0.34, deckY + 1.38, railHex);
     // Pointed spear finial tip above top rail
     pushAlignedBox(steelAcc, p.x, p.z, p.tx, p.tz, p.nx, p.nz, railU - 0.015, railU + 0.015, -0.015, 0.015, deckY + 1.38, deckY + 1.47, '#2a3036');
+  }
+
+  // --- Harness-Accessible Bluff Staircases (Furman St <-> Promenade Deck) ---
+  for (const st of PROMENADE_BLUFF_STAIRS) {
+    const sp = path.sample(st.sCenter, 0);
+    const hw = st.halfWidth;
+    const baseStairY = 1.6;
+    const stepsCount = 26;
+    const runLen = STAIR_BOTTOM_U - STAIR_TOP_U;
+
+    // Top landing deck flush with Promenade esplanade (u = 3.2 .. STAIR_TOP_U)
+    pushAlignedBox(
+      matteAcc,
+      sp.x,
+      sp.z,
+      sp.tx,
+      sp.tz,
+      sp.nx,
+      sp.nz,
+      3.2,
+      STAIR_TOP_U + 0.15,
+      -hw,
+      hw,
+      deckY - 0.55,
+      deckY + 0.02,
+      '#c6bfb2',
+    );
+
+    // Individual granite-capped concrete treads descending from STAIR_TOP_U to STAIR_BOTTOM_U
+    for (let i = 0; i < stepsCount; i++) {
+      const t0 = i / stepsCount;
+      const t1 = (i + 1) / stepsCount;
+      const u0 = STAIR_TOP_U + t0 * runLen;
+      const u1 = STAIR_TOP_U + t1 * runLen + 0.08;
+      const stepTopY = deckY - t1 * (deckY - baseStairY);
+      const stepBotY = stepTopY - 0.95;
+      pushAlignedBox(
+        matteAcc,
+        sp.x,
+        sp.z,
+        sp.tx,
+        sp.tz,
+        sp.nx,
+        sp.nz,
+        u0,
+        u1,
+        -(hw - 0.12),
+        hw - 0.12,
+        stepBotY,
+        stepTopY,
+        i % 2 === 0 ? '#bdb6a9' : '#b2aba0',
+      );
+      // Warm amber stair nosing strip on every 4th step for high visibility
+      if (i % 4 === 0) {
+        pushAlignedBox(
+          matteAcc,
+          sp.x,
+          sp.z,
+          sp.tx,
+          sp.tz,
+          sp.nx,
+          sp.nz,
+          u1 - 0.16,
+          u1 + 0.02,
+          -(hw - 0.25),
+          hw - 0.25,
+          stepTopY - 0.02,
+          stepTopY + 0.04,
+          '#d8a54a',
+        );
+      }
+    }
+
+    // Bottom Furman St landing pad
+    pushAlignedBox(
+      matteAcc,
+      sp.x,
+      sp.z,
+      sp.tx,
+      sp.tz,
+      sp.nx,
+      sp.nz,
+      STAIR_BOTTOM_U - 0.2,
+      STAIR_BOTTOM_U + 1.8,
+      -hw,
+      hw,
+      -0.5,
+      baseStairY + 0.02,
+      '#c4beb3',
+    );
+
+    // Twin inclined steel side stringers, handrails & balusters along both flanks
+    for (const side of [-1, 1]) {
+      const vRail = side * (hw - 0.08);
+      const vInner = vRail - 0.1;
+      const vOuter = vRail + 0.1;
+      // Top landing guardrail
+      pushAlignedBox(
+        steelAcc,
+        sp.x,
+        sp.z,
+        sp.tx,
+        sp.tz,
+        sp.nx,
+        sp.nz,
+        3.55,
+        STAIR_TOP_U,
+        vInner,
+        vOuter,
+        deckY + 0.95,
+        deckY + 1.12,
+        railHex,
+      );
+      // Diagonal structural stringer beam & top handrail
+      const segs = 10;
+      for (let k = 0; k < segs; k++) {
+        const f0 = k / segs;
+        const f1 = (k + 1) / segs;
+        const uA = STAIR_TOP_U + f0 * runLen;
+        const uB = STAIR_TOP_U + f1 * runLen + 0.15;
+        const yMid = deckY - ((f0 + f1) * 0.5) * (deckY - baseStairY);
+        // Side stringer
+        pushAlignedBox(
+          steelAcc,
+          sp.x,
+          sp.z,
+          sp.tx,
+          sp.tz,
+          sp.nx,
+          sp.nz,
+          uA,
+          uB,
+          vRail - 0.12,
+          vRail + 0.12,
+          yMid - 0.72,
+          yMid + 0.18,
+          '#272c32',
+        );
+        // Handrail bar
+        pushAlignedBox(
+          steelAcc,
+          sp.x,
+          sp.z,
+          sp.tx,
+          sp.tz,
+          sp.nx,
+          sp.nz,
+          uA,
+          uB,
+          vRail - 0.06,
+          vRail + 0.06,
+          yMid + 1.0,
+          yMid + 1.12,
+          '#d8a54a',
+        );
+        // Vertical handrail post
+        pushAlignedBox(
+          steelAcc,
+          sp.x,
+          sp.z,
+          sp.tx,
+          sp.tz,
+          sp.nx,
+          sp.nz,
+          uA - 0.06,
+          uA + 0.06,
+          vRail - 0.06,
+          vRail + 0.06,
+          yMid - 0.1,
+          yMid + 1.05,
+          railHex,
+        );
+      }
+      // Steel support columns down to Furman St grade
+      for (const colU of [11.5, 17.5]) {
+        const frac = (colU - STAIR_TOP_U) / runLen;
+        const colTopY = deckY - frac * (deckY - baseStairY) - 0.4;
+        pushAlignedBox(
+          steelAcc,
+          sp.x,
+          sp.z,
+          sp.tx,
+          sp.tz,
+          sp.nx,
+          sp.nz,
+          colU - 0.24,
+          colU + 0.24,
+          vRail - 0.24,
+          vRail + 0.24,
+          -1.0,
+          colTopY,
+          '#2d333a',
+        );
+      }
+    }
+
+    // Gold-capped portal gateway posts at top (Promenade) and bottom (Furman St)
+    for (const portal of [
+      { u: 3.6, y: deckY },
+      { u: STAIR_BOTTOM_U + 0.8, y: baseStairY },
+    ]) {
+      for (const side of [-1, 1]) {
+        const vPost = side * (hw - 0.08);
+        pushAlignedBox(
+          steelAcc,
+          sp.x,
+          sp.z,
+          sp.tx,
+          sp.tz,
+          sp.nx,
+          sp.nz,
+          portal.u - 0.16,
+          portal.u + 0.16,
+          vPost - 0.16,
+          vPost + 0.16,
+          portal.y,
+          portal.y + 2.85,
+          railHex,
+        );
+        pushAlignedBox(
+          matteAcc,
+          sp.x,
+          sp.z,
+          sp.tx,
+          sp.tz,
+          sp.nx,
+          sp.nz,
+          portal.u - 0.18,
+          portal.u + 0.18,
+          vPost - 0.18,
+          vPost + 0.18,
+          portal.y + 2.55,
+          portal.y + 2.95,
+          '#e5a93c',
+        );
+      }
+      // Overhead header crossbar
+      pushAlignedBox(
+        steelAcc,
+        sp.x,
+        sp.z,
+        sp.tx,
+        sp.tz,
+        sp.nx,
+        sp.nz,
+        portal.u - 0.12,
+        portal.u + 0.12,
+        -hw,
+        hw,
+        portal.y + 2.75,
+        portal.y + 3.05,
+        '#e5a93c',
+      );
+    }
   }
 
   // --- Street Entrance Plazas (Remsen, Montague, Pierrepont Pl, Pierrepont St, Clark, Pineapple, Orange, Cranberry) ---
@@ -1866,6 +2154,45 @@ function projectOntoCorridor(path: CorridorPath, px: number, pz: number): Promen
   };
 }
 
+export function findPromenadeStair(s: number, margin = 0): PromenadeStairDef | null {
+  for (let i = 0; i < PROMENADE_BLUFF_STAIRS.length; i++) {
+    const st = PROMENADE_BLUFF_STAIRS[i];
+    if (Math.abs(s - st.sCenter) <= st.halfWidth + margin) {
+      return st;
+    }
+  }
+  return null;
+}
+
+export interface PromenadeStairMarker {
+  name: string;
+  topLng: number;
+  topLat: number;
+  bottomLng: number;
+  bottomLat: number;
+}
+
+let _stairMarkerCache: PromenadeStairMarker[] | null = null;
+
+export function getPromenadeStairLocations(): ReadonlyArray<PromenadeStairMarker> {
+  if (_stairMarkerCache) return _stairMarkerCache;
+  const { promPath } = getBqeCollisionCache();
+  _stairMarkerCache = PROMENADE_BLUFF_STAIRS.map((st) => {
+    const topPt = promPath.sample(st.sCenter, 3.6);
+    const botPt = promPath.sample(st.sCenter, STAIR_BOTTOM_U + 0.8);
+    const top = localToLngLat(topPt.x, topPt.z);
+    const bot = localToLngLat(botPt.x, botPt.z);
+    return {
+      name: st.name,
+      topLng: top.lng,
+      topLat: top.lat,
+      bottomLng: bot.lng,
+      bottomLat: bot.lat,
+    };
+  });
+  return _stairMarkerCache;
+}
+
 export function getPromenadeLateralOffset(lng: number, lat: number): PromenadeProjection {
   const { promPath } = getBqeCollisionCache();
   const pt = lngLatToLocal(lng, lat);
@@ -1877,6 +2204,8 @@ export function getPromenadeLateralOffset(lng: number, lat: number): PromenadePr
  * 1) The Brooklyn Heights Promenade west wrought-iron railing (when on the high Promenade deck),
  * 2) The BQE Triple Cantilever lower retaining wall & highway decks (when on Furman St / low ground),
  * 3) The concrete T-pier columns supporting the DUMBO & Williamsburg elevated BQE viaducts.
+ * When `canClimbStairs` is true (Baby Harness), players can walk through the Bluff Staircase openings
+ * directly between Furman St / Brooklyn Bridge Park and the Promenade deck.
  */
 export function resolveBqeCollision(
   lng: number,
@@ -1885,6 +2214,7 @@ export function resolveBqeCollision(
   currentGroundY: number,
   prevLng?: number,
   prevLat?: number,
+  canClimbStairs = false,
 ): BqeCollisionResult {
   const { promPath, viaductPiers } = getBqeCollisionCache();
   const pt = lngLatToLocal(lng, lat);
@@ -1897,46 +2227,83 @@ export function resolveBqeCollision(
 
   // --- 1. Triple Cantilever BQE & Brooklyn Heights Promenade ---
   const proj = projectOntoCorridor(promPath, px, pz);
-  if (proj.dist < 18.0) {
+  if (proj.dist < 28.0) {
     let prevU = proj.u;
+    let prevS = proj.s;
     if (prevLng !== undefined && prevLat !== undefined) {
       const prevPt = lngLatToLocal(prevLng, prevLat);
-      prevU = projectOntoCorridor(promPath, prevPt.x, prevPt.z).u;
+      const prevProj = projectOntoCorridor(promPath, prevPt.x, prevPt.z);
+      prevU = prevProj.u;
+      prevS = prevProj.s;
     }
 
-    // Only treat the entity as being on the low Furman St side if they were already
-    // west of the Promenade railing (prevU > 4.5m) AND below Promenade deck height.
-    // Anyone approaching from Brooklyn Heights (east, prevU <= 4.5m) walks freely onto
-    // the Promenade deck and is protected by the west wrought-iron railing.
-    const onFurmanLowSide = prevU > 4.5 && currentGroundY < 12.0;
+    const stairHere = proj.inSpan ? findPromenadeStair(proj.s, 0.35) : null;
+    const prevStair = proj.inSpan ? findPromenadeStair(prevS, 0.35) : null;
 
-    if (!onFurmanLowSide) {
-      // High level (Brooklyn Heights bluff / Promenade deck):
-      // Solid west wrought-iron railing guardrail at u = +3.58m
-      const maxU = 3.22 - radius;
-      if (proj.inSpan && proj.u > maxU && proj.u < 14.0) {
-        const push = proj.u - maxU;
-        // Push East (-nx, -nz) back onto the Promenade esplanade
-        px -= proj.nx * push;
-        pz -= proj.nz * push;
-        collided = true;
-        normalX = -proj.nx;
-        normalZ = -proj.nz;
-        kind = 'railing';
+    if (canClimbStairs && (stairHere || (prevStair && prevU > 3.4 && prevU < STAIR_BOTTOM_U + 0.5))) {
+      // Baby Harness on a Bluff Staircase: allow seamless vertical traversal & guard side handrails
+      const activeStair = stairHere ?? prevStair!;
+      if (proj.u > 3.6 && proj.u < STAIR_BOTTOM_U - 0.2) {
+        const maxSide = activeStair.halfWidth - Math.min(0.65, radius * 0.55);
+        const ds = proj.s - activeStair.sCenter;
+        if (Math.abs(ds) > maxSide) {
+          const excess = Math.abs(ds) - maxSide;
+          const sign = ds >= 0 ? -1 : 1;
+          px += proj.tx * sign * excess;
+          pz += proj.tz * sign * excess;
+          collided = true;
+          normalX = proj.tx * sign;
+          normalZ = proj.tz * sign;
+          kind = 'railing';
+        }
       }
     } else {
-      // Low level (Furman St / Brooklyn Bridge Park):
-      // Solid BQE Triple Cantilever lower retaining wall & embankment (u <= +8.45m)
-      const wallWestU = 8.45 + radius;
-      if (proj.inSpan && proj.u < wallWestU) {
-        // Push West (+nx, +nz) back onto Furman St sidewalk
-        const push = wallWestU - proj.u;
-        px += proj.nx * push;
-        pz += proj.nz * push;
-        collided = true;
-        normalX = proj.nx;
-        normalZ = proj.nz;
-        kind = 'bqe-wall';
+      // Only treat the entity as being on the low Furman St side if they were already
+      // west of the Promenade railing (prevU > 4.5m) AND below Promenade deck height.
+      // Anyone approaching from Brooklyn Heights (east, prevU <= 4.5m) walks freely onto
+      // the Promenade deck and is protected by the west wrought-iron railing.
+      const onFurmanLowSide = prevU > 4.5 && currentGroundY < 12.0;
+
+      if (!onFurmanLowSide) {
+        // High level (Brooklyn Heights bluff / Promenade deck):
+        // Solid west wrought-iron railing guardrail at u = +3.58m
+        const maxU = 3.22 - radius;
+        if (proj.inSpan && proj.u > maxU && proj.u < 14.0) {
+          const push = proj.u - maxU;
+          // Push East (-nx, -nz) back onto the Promenade esplanade
+          px -= proj.nx * push;
+          pz -= proj.nz * push;
+          collided = true;
+          normalX = -proj.nx;
+          normalZ = -proj.nz;
+          kind = stairHere ? 'stairs' : 'railing';
+        }
+      } else {
+        // Low level (Furman St / Brooklyn Bridge Park):
+        // Block wheeled rides at the foot of the Bluff Staircase with helpful 'stairs' feedback
+        const stairFootU = STAIR_BOTTOM_U + radius;
+        if (stairHere && proj.u < stairFootU && proj.u > 18.0 && prevU >= STAIR_BOTTOM_U - 0.8) {
+          const push = stairFootU - proj.u;
+          px += proj.nx * push;
+          pz += proj.nz * push;
+          collided = true;
+          normalX = proj.nx;
+          normalZ = proj.nz;
+          kind = 'stairs';
+        } else {
+          // Solid BQE Triple Cantilever lower retaining wall & embankment (u <= +8.45m)
+          const wallWestU = 8.45 + radius;
+          if (proj.inSpan && proj.u < wallWestU) {
+            // Push West (+nx, +nz) back onto Furman St sidewalk
+            const push = wallWestU - proj.u;
+            px += proj.nx * push;
+            pz += proj.nz * push;
+            collided = true;
+            normalX = proj.nx;
+            normalZ = proj.nz;
+            kind = 'bqe-wall';
+          }
+        }
       }
     }
   }

@@ -54,6 +54,8 @@ export interface HudSnapshot {
   wakePhase: WakePhase;
   wakeProgress: number; // 0..1
   energy: number; // 0..100
+  jogging: boolean;
+  outOfCoffee: boolean;
   speedMph: number;
   onlineCount: number;
   wsConnected: boolean;
@@ -67,6 +69,7 @@ export interface HudSnapshot {
   trackedErrandDistMeters: number;
   elevationM: number;
   onPromenade: boolean;
+  onStairName: string | null;
   nearestVenue: Venue | null;
   burpReadyTimer: number;
   meltdownTimer: number | null;
@@ -233,6 +236,9 @@ export class GameEngine {
   private angryLevel = 0.0; // 0.0 .. 4.0
   private lastReportedStar = 0;
   private energy = 100;
+  private isJogging = false;
+  private outOfCoffee = false;
+  private lastCoffeeBonkToastAt = 0;
   private wakePhase: WakePhase = 'fresh';
   private wakeElapsed = 0;
   private fedInWindow = false;
@@ -608,6 +614,7 @@ export class GameEngine {
     const type = GEAR_BY_ID[this.gearId].type;
     if (type === 'carrier') return 1.15;
     if (type === 'wagon') return 1.85;
+    if (type === 'jogger') return 1.6;
     return 1.55;
   }
 
@@ -676,12 +683,24 @@ export class GameEngine {
   }
 
   public setGear(gearId: GearId): void {
+    const nextGear = GEAR_BY_ID[gearId];
+    const currentGear = GEAR_BY_ID[this.gearId];
+    if (
+      currentGear.canClimbStairs &&
+      !nextGear.canClimbStairs &&
+      this.elevationField.getPromenadeStairName(this.lng, this.lat, true) !== null
+    ) {
+      this.sound.bump();
+      this.ui.onToast('Finish climbing the Bluff Stairs before switching to wheels!', 'danger');
+      return;
+    }
     this.gearId = gearId;
-    const gear = GEAR_BY_ID[gearId];
-    this.statusText = `Rolling ${gear.shortName}`;
+    this.isJogging = false;
+    this.outOfCoffee = false;
+    this.statusText = `Rolling ${nextGear.shortName}`;
     this.sound.tick();
-    this.ui.onToast(`Equipped ${gear.name}!`, 'gold');
-    this.mp.sendActionEvent('social', `${this.playerName} upgraded to the ${gear.name}`);
+    this.ui.onToast(`Equipped ${nextGear.name} (${nextGear.modeLabel})!`, 'gold');
+    this.mp.sendActionEvent('social', `${this.playerName} switched to the ${nextGear.name}`);
     this.mp.sendState(this.buildStatePayload(), true, true);
     this.pushHud();
   }
@@ -1072,13 +1091,33 @@ export class GameEngine {
     this.lastVenueCategory = venue.category;
     this.comboTimer = 45;
 
-    const rawPts = action.socialPoints * gear.socialBonus * this.combo * (isHotSpot ? 2 : 1);
+    const stairBonusMult = venue.hasStairs && gear.canClimbStairs && !action.isCare ? 1.2 : 1.0;
+    const rawPts =
+      action.socialPoints * gear.socialBonus * stairBonusMult * this.combo * (isHotSpot ? 2 : 1);
     const earned = Math.round(rawPts);
     this.addScore(earned);
     this.venuesVisited += 1;
 
-    this.energy = Math.max(0, Math.min(100, this.energy + action.energyDelta));
-    this.adjustAngry(action.angryDelta * (action.angryDelta > 0 ? gear.calmFactor : 1));
+    // Classic strollers with cupholders/baskets get bonus Espresso restored from cafe/venue drinks
+    const energyGain =
+      action.energyDelta > 0
+        ? Math.round(action.energyDelta * gear.cafeEnergyBonus)
+        : action.energyDelta;
+    // Lugging wheeled strollers/wagons up walk-up brownstone stoops costs extra Espresso & baby fuss
+    let stoopEnergyCost = 0;
+    let stoopAngryCost = 0;
+    if (venue.hasStairs && !gear.canClimbStairs && !action.isCare) {
+      stoopEnergyCost = gear.type === 'wagon' ? 20 : 10;
+      stoopAngryCost = gear.type === 'wagon' ? 0.4 : 0.2;
+    }
+
+    this.energy = Math.max(0, Math.min(100, this.energy + energyGain - stoopEnergyCost));
+    if (this.energy > 3) {
+      this.outOfCoffee = false;
+    }
+    this.adjustAngry(
+      action.angryDelta * (action.angryDelta > 0 ? gear.calmFactor : 1) + stoopAngryCost,
+    );
 
     const cdMs = action.isCare ? CARE_COOLDOWN_MS : SOCIAL_COOLDOWN_MS;
     this.actionCooldowns.set(`${venue.id}:${action.id}`, Date.now() + cdMs);
@@ -1090,7 +1129,9 @@ export class GameEngine {
       this.sound.venueChime();
       const tagParts = [`+${earned} pts`];
       if (isHotSpot) tagParts.push('2× HOT SPOT');
-      if (action.energyDelta > 0) tagParts.push(`+${action.energyDelta} Espresso`);
+      if (stairBonusMult > 1) tagParts.push('Harness Walk-Up +20%');
+      if (stoopEnergyCost > 0) tagParts.push(`Stoop Lug -${stoopEnergyCost} Espresso`);
+      if (energyGain > 0) tagParts.push(`+${energyGain} Espresso`);
       if (action.angryDelta < 0) tagParts.push('Baby Soothed');
 
       this.ui.onToast(`${action.label} — ${tagParts.join(' · ')}`, action.isCare ? 'sage' : 'gold');
@@ -1557,7 +1598,12 @@ export class GameEngine {
     this.findNearestVenue();
 
     if (!this.modalOpen) {
-      this.currentGroundY = this.elevationField.getPlayerGroundY(this.lng, this.lat);
+      const gear = GEAR_BY_ID[this.gearId];
+      this.currentGroundY = this.elevationField.getPlayerGroundY(
+        this.lng,
+        this.lat,
+        gear.canClimbStairs,
+      );
       this.map.followPlayer(
         this.lng,
         this.lat,
@@ -1620,6 +1666,7 @@ export class GameEngine {
       localRender.name = this.playerName;
       localRender.angryLevel = this.angryLevel;
       localRender.boosting = boosting;
+      localRender.jogging = this.isJogging;
       localRender.wakePhase = this.wakePhase;
       localRender.hotSpotVenueId = activeHotSpot.venueId;
       localRender.hotSpotVenueIds = this.hotSpotIdSet;
@@ -1650,17 +1697,28 @@ export class GameEngine {
   };
 
   private updatePhysics(dt: number): void {
-    const slope = this.elevationField.getForwardSlope(this.lng, this.lat, this.heading);
+    const gear = GEAR_BY_ID[this.gearId];
+    const onStairName = this.elevationField.getPromenadeStairName(
+      this.lng,
+      this.lat,
+      gear.canClimbStairs,
+    );
+    const slope = this.elevationField.getForwardSlope(
+      this.lng,
+      this.lat,
+      this.heading,
+      gear.canClimbStairs,
+    );
     const pitchLerp = Math.min(1, dt * 8);
     this.currentPitchRad += (slope.pitchRad - this.currentPitchRad) * pitchLerp;
 
     if (this.modalOpen || this.activeMinigame !== 'none') {
       this.clearPointerSteer();
+      this.isJogging = false;
       this.speed *= Math.max(0, 1 - dt * 6);
       return;
     }
 
-    const gear = GEAR_BY_ID[this.gearId];
     const up = this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchDirs.has('up');
     const down = this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchDirs.has('down');
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchDirs.has('left');
@@ -1743,6 +1801,7 @@ export class GameEngine {
         }
       }
       if (this.map.isFlying()) {
+        this.isJogging = false;
         this.speed *= Math.max(0, 1 - dt * 6);
         return;
       }
@@ -1753,18 +1812,74 @@ export class GameEngine {
     }
 
     const forwardDrive = up || (usePointerSteer && !pointerReversing && pointerThrottle > 0);
+    const isJoggerGear = gear.type === 'jogger' && gear.jogCoffeeDrain > 0;
     const boosting = shift && this.energy > 3 && forwardDrive;
-    if (boosting) {
-      this.energy = Math.max(0, this.energy - dt * 22);
+    let jogSpeedMult = 1.0;
+
+    if (isJoggerGear) {
+      if (forwardDrive && this.energy > 0.5) {
+        this.isJogging = true;
+        this.outOfCoffee = false;
+        const drainRate = boosting ? 22 : gear.jogCoffeeDrain;
+        this.energy = Math.max(0, this.energy - dt * drainRate);
+        if (this.energy <= 0.5) {
+          this.outOfCoffee = true;
+          this.isJogging = false;
+          const now = performance.now();
+          if (now - this.lastCoffeeBonkToastAt > 6000) {
+            this.lastCoffeeBonkToastAt = now;
+            this.ui.onToast(
+              'Out of coffee! Jogging stalled — hit a cafe to refill Espresso!',
+              'danger',
+            );
+          }
+        }
+      } else if (forwardDrive) {
+        // Out of coffee on the Jogging Stroller: bonk down to a sluggish walk
+        this.isJogging = false;
+        this.outOfCoffee = true;
+        jogSpeedMult = 0.44;
+        const now = performance.now();
+        if (now - this.lastCoffeeBonkToastAt > 7000) {
+          this.lastCoffeeBonkToastAt = now;
+          this.ui.onToast(
+            'Espresso empty! Stop to catch your breath or grab a coffee to jog again.',
+            'danger',
+          );
+        }
+      } else {
+        this.isJogging = false;
+        this.energy = Math.min(100, this.energy + dt * 1.1);
+        if (this.energy >= 8) {
+          this.outOfCoffee = false;
+        }
+      }
     } else {
-      this.energy = Math.min(100, this.energy + dt * 2.4);
+      this.isJogging = false;
+      this.outOfCoffee = false;
+      if (boosting) {
+        const boostDrain = gear.type === 'carrier' ? 27 : 22;
+        this.energy = Math.max(0, this.energy - dt * boostDrain);
+      } else {
+        this.energy = Math.min(100, this.energy + dt * 2.6);
+      }
     }
 
     // Street-level tuned speed scale so third-person cruising feels natural & controllable
     const angryDampen = this.angryLevel >= 3 ? 0.8 : 1.0;
     const streetScale = 0.68;
-    const gradeFactor = Math.max(0.68, Math.min(1.22, 1 - slope.grade * 1.4));
-    const baseMaxSpd = gear.maxSpeed * streetScale * (boosting ? 1.48 : 1.0) * angryDampen;
+    const uphillMult = slope.grade > 0 ? gear.hillDragMult : 1.0;
+    const rawGradeFactor = 1 - slope.grade * 1.4 * uphillMult;
+    const minGrade = onStairName ? 0.78 : gear.type === 'wagon' ? 0.52 : 0.68;
+    const gradeFactor = Math.max(minGrade, Math.min(1.22, rawGradeFactor));
+    const boostMult = boosting
+      ? isJoggerGear
+        ? 1.24
+        : gear.type === 'carrier'
+          ? 1.28
+          : 1.48
+      : 1.0;
+    const baseMaxSpd = gear.maxSpeed * streetScale * jogSpeedMult * boostMult * angryDampen;
     const maxSpd = baseMaxSpd * gradeFactor;
 
     if (hasDiscreteDrive) {
@@ -1852,7 +1967,7 @@ export class GameEngine {
       let resolvedLng = col.lng;
       let resolvedLat = col.lat;
 
-      // Solid BQE retaining wall, Promenade wrought-iron railing & viaduct pier collision check
+      // Solid BQE retaining wall, Promenade wrought-iron railing, bluff stairs & viaduct pier collision check
       const bqeCol = resolveBqeCollision(
         resolvedLng,
         resolvedLat,
@@ -1860,6 +1975,7 @@ export class GameEngine {
         this.currentGroundY,
         this.lng,
         this.lat,
+        gear.canClimbStairs,
       );
       if (bqeCol.collided) {
         resolvedLng = bqeCol.lng;
@@ -1930,10 +2046,16 @@ export class GameEngine {
           const now = performance.now();
           if (bqeCol.collided && now - this.lastWallToastAt > 2400) {
             this.lastWallToastAt = now;
-            if (bqeCol.kind === 'railing') {
+            if (bqeCol.kind === 'stairs') {
+              const dirWord = this.currentGroundY > 12 ? 'down to Brooklyn Bridge Park' : 'up to the Promenade';
+              this.ui.onToast(
+                `Bluff Stairs! Equip the Artipoppe Harness [G] to walk ${dirWord}.`,
+                'gold',
+              );
+            } else if (bqeCol.kind === 'railing') {
               this.ui.onToast('Easy — Promenade skyline railing!', 'neutral');
             } else if (bqeCol.kind === 'bqe-wall') {
-              this.ui.onToast('BQE retaining wall — take Montague or Pierrepont up to the Promenade!', 'neutral');
+              this.ui.onToast('BQE retaining wall — take Montague or Pierrepont, or use Bluff Stairs with Harness [G]!', 'neutral');
             } else {
               this.ui.onToast('Watch the BQE viaduct column!', 'neutral');
             }
@@ -1956,7 +2078,17 @@ export class GameEngine {
         this.idleRegroundCount = 0;
         this.lastIdleRegroundAt = 0;
       }
-      this.statusText = boosting ? 'Espresso Boost!' : `Rolling ${gear.shortName}`;
+      this.statusText = onStairName
+        ? 'Climbing Stairs'
+        : this.outOfCoffee
+          ? 'Out of Coffee!'
+          : boosting
+            ? isJoggerGear
+              ? 'Sprint Interval!'
+              : 'Espresso Boost!'
+            : this.isJogging
+              ? 'Jogging!'
+              : `Rolling ${gear.shortName}`;
     }
   }
 
@@ -1993,7 +2125,7 @@ export class GameEngine {
 
     const careOrModalPaused = this.activeMinigame !== 'none' || this.modalOpen;
     if (!careOrModalPaused) {
-      this.wakeElapsed += dt;
+      this.wakeElapsed += dt * gear.wakeDecayMult;
     }
 
     if (this.wakeElapsed < 22) {
@@ -2125,8 +2257,8 @@ export class GameEngine {
         npc.heading = Math.random() * Math.PI * 2;
       }
 
-      // Slight jostle if local stroller bumps fast into an NPC
-      if (nextDistSq < bumpDistSq && fastStroller && now - this.lastBumpAt > 1800) {
+      // Slight jostle if local stroller bumps fast into an NPC (Baby Harness slips cleanly past crowds!)
+      if (!gear.crowdSlip && nextDistSq < bumpDistSq && fastStroller && now - this.lastBumpAt > 1800) {
         this.lastBumpAt = now;
         const bumpAngry = (1.15 - gear.suspension) * 0.4;
         this.adjustAngry(Math.max(0.06, bumpAngry));
@@ -2225,6 +2357,11 @@ export class GameEngine {
 
     const elevationM = Math.round(this.currentGroundY);
     const onPromenade = this.elevationField.isOnPromenadeDeck(this.lng, this.lat);
+    const onStairName = this.elevationField.getPromenadeStairName(
+      this.lng,
+      this.lat,
+      GEAR_BY_ID[this.gearId].canClimbStairs,
+    );
     const wfZone =
       this.neighborhood === 'brooklyn-heights'
         ? getWaterfrontSubZone(this.lng, this.lat)
@@ -2245,6 +2382,8 @@ export class GameEngine {
       wakePhase: this.wakePhase,
       wakeProgress,
       energy: this.energy,
+      jogging: this.isJogging,
+      outOfCoffee: this.outOfCoffee,
       speedMph: Math.round(Math.abs(this.speed) * 0.72),
       onlineCount: this.remotes.size + 1,
       wsConnected: this.wsConnected,
@@ -2258,6 +2397,7 @@ export class GameEngine {
       trackedErrandDistMeters,
       elevationM,
       onPromenade,
+      onStairName,
       nearestVenue: this.nearestVenue,
       burpReadyTimer: this.burpReadyTimer,
       meltdownTimer: this.meltdownCountdown,

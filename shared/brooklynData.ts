@@ -2894,6 +2894,36 @@ export const VENUES: Venue[] = [
   },
 ];
 
+const WALKUP_STAIR_VENUE_IDS = new Set<string>([
+  // Brooklyn Heights brownstone stoops & steps
+  'bh-cbh-gallery',
+  'bh-ingas',
+  'bh-noodle-pudding',
+  'bh-henrys-end',
+  'bh-1hotel',
+  'bh-post-office',
+  // Park Slope monumental steps & brownstones
+  'ps-central-lib',
+  'ps-museum-plaza',
+  'ps-al-di-la',
+  'ps-old-stone',
+  'ps-food-coop',
+  'ps-post-office',
+  // Williamsburg walk-up lofts & terraces
+  'wb-wythe-gallery',
+  'wb-sunday',
+  'wb-berry-art',
+  'wb-william-vale',
+  'wb-marlow',
+  'wb-barber',
+]);
+
+for (const v of VENUES) {
+  if (WALKUP_STAIR_VENUE_IDS.has(v.id)) {
+    v.hasStairs = true;
+  }
+}
+
 export const VENUE_BY_ID: Record<string, Venue> = VENUES.reduce(
   (acc, v) => {
     acc[v.id] = v;

@@ -458,8 +458,8 @@ export function createPlayerGearGroup(gearId: GearId, isLocal: boolean): Animate
 
     root.add(new THREE.Mesh(mergeColoredParts(wagonParts), _playerMergedMat));
   } else if (gear.type !== 'carrier') {
-    // Classic luxury strollers (UPPAbaby Vista / Bugaboo Fox / Doona / Thule Jogger)
-    const isJogger = gear.id === 'thule';
+    // Classic luxury strollers (UPPAbaby Vista / Bugaboo Fox / Doona) & 3-wheel Jogging Stroller (Thule)
+    const isJogger = gear.type === 'jogger';
     const isDoona = gear.id === 'doona';
     const frontR = isJogger ? 0.25 : isDoona ? 0.14 : 0.17;
     const rearR = isJogger ? 0.27 : isDoona ? 0.16 : 0.22;
@@ -533,23 +533,30 @@ export function createPlayerGearGroup(gearId: GearId, isLocal: boolean): Animate
     root.add(new THREE.Mesh(mergeColoredParts(strollerParts), _playerMergedMat));
   }
 
+  const isJoggerGear = gear.type === 'jogger';
   let walkPhase = 0;
   return {
     group,
     animate: (dt: number, speed: number, time: number) => {
       const absSpeed = Math.abs(speed);
       if (absSpeed > 0.4) {
-        walkPhase += dt * Math.min(14, absSpeed * 0.9);
-        const swing = Math.sin(walkPhase) * Math.min(0.65, absSpeed * 0.055);
+        const joggingFast = isJoggerGear && absSpeed > 9.5;
+        const cadence = joggingFast ? Math.min(19, absSpeed * 0.95) : Math.min(14, absSpeed * 0.9);
+        walkPhase += dt * cadence;
+        const maxSwing = joggingFast ? 0.9 : 0.65;
+        const swing = Math.sin(walkPhase) * Math.min(maxSwing, absSpeed * (joggingFast ? 0.065 : 0.055));
         leftLeg.rotation.x = swing;
         rightLeg.rotation.x = -swing;
-        parent.position.y = Math.abs(Math.sin(walkPhase)) * 0.055;
+        parent.position.y = Math.abs(Math.sin(walkPhase)) * (joggingFast ? 0.095 : 0.055);
+        const targetLean = joggingFast ? -0.18 : 0;
+        parent.rotation.x += (targetLean - parent.rotation.x) * Math.min(1, dt * 10);
         for (const w of wheels) {
           w.rotation.x -= dt * speed * 1.4;
         }
       } else {
         leftLeg.rotation.x *= Math.max(0, 1 - dt * 10);
         rightLeg.rotation.x *= Math.max(0, 1 - dt * 10);
+        parent.rotation.x *= Math.max(0, 1 - dt * 10);
         parent.position.y = Math.sin(time * 2.2) * 0.015;
       }
       // Subtle ring breathe

@@ -3,7 +3,9 @@ import {
   VENUE_CATEGORY_META,
   distanceMeters,
 } from '../../shared/brooklynData';
+import { GEAR_BY_ID } from '../../shared/gear';
 import type { GearId, RemotePlayer, Venue } from '../../shared/types';
+import { getPromenadeStairLocations } from '../map/bqePromenade';
 import type { BrooklynMap } from '../map/brooklynMap';
 import { lngLatToLocal, type BuildingStore } from './buildingStore';
 import { projectToRadar } from './radarMath';
@@ -39,6 +41,7 @@ export interface LocalRenderState {
   name: string;
   angryLevel: number;
   boosting: boolean;
+  jogging?: boolean;
   wakePhase: string;
   hotSpotVenueId: string | null;
   hotSpotVenueIds?: ReadonlySet<string> | string[];
@@ -135,9 +138,9 @@ export class EntityRenderer {
     const h = this.viewH;
     const ctx = this.ctx;
 
-    // Subtle espresso boost speed streaks on ground behind stroller
-    if (local.boosting && local.speed > 3) {
-      this.trail.push({ lng: local.lng, lat: local.lat, life: 0.35 });
+    // Subtle espresso boost / jogging speed streaks on ground behind stroller
+    if ((local.boosting || local.jogging) && local.speed > 3) {
+      this.trail.push({ lng: local.lng, lat: local.lat, life: local.boosting ? 0.35 : 0.24 });
       if (this.trail.length > 14) this.trail.shift();
     }
     for (let i = this.trail.length - 1; i >= 0; i--) {
@@ -828,6 +831,48 @@ export class EntityRenderer {
         rCtx.arc(sx, sy, 6.5, 0, Math.PI * 2);
         rCtx.stroke();
       }
+    }
+
+    // Promenade Bluff Staircase shortcuts (highlighted for Baby Harness)
+    const stairs = getPromenadeStairLocations();
+    const canUseStairs = GEAR_BY_ID[local.gearId]?.canClimbStairs ?? false;
+    for (let i = 0; i < stairs.length; i++) {
+      const st = stairs[i];
+      const topLocal = lngLatToLocal(st.topLng, st.topLat);
+      const botLocal = lngLatToLocal(st.bottomLng, st.bottomLat);
+      const pTop = projectToRadar(
+        topLocal.x - playerLocal.x,
+        topLocal.z - playerLocal.z,
+        bearingRad,
+        metersPerPixel,
+        cx - 6,
+        cy - 6,
+      );
+      const pBot = projectToRadar(
+        botLocal.x - playerLocal.x,
+        botLocal.z - playerLocal.z,
+        bearingRad,
+        metersPerPixel,
+        cx - 6,
+        cy - 6,
+      );
+      if (pTop.offRadar && pBot.offRadar) continue;
+      rCtx.save();
+      rCtx.strokeStyle = canUseStairs ? '#f3c969' : 'rgba(216, 165, 74, 0.55)';
+      rCtx.lineWidth = canUseStairs ? 2.6 : 1.8;
+      rCtx.setLineDash([2.5, 2]);
+      rCtx.beginPath();
+      rCtx.moveTo(cx + pTop.sx, cy + pTop.sy);
+      rCtx.lineTo(cx + pBot.sx, cy + pBot.sy);
+      rCtx.stroke();
+      rCtx.setLineDash([]);
+      rCtx.fillStyle = canUseStairs ? '#f3c969' : 'rgba(216, 165, 74, 0.65)';
+      for (const pt of [pTop, pBot]) {
+        if (!pt.offRadar) {
+          rCtx.fillRect(cx + pt.sx - 2, cy + pt.sy - 2, 4, 4);
+        }
+      }
+      rCtx.restore();
     }
 
     // Remote multiplayer parents (cyan blips)

@@ -66,12 +66,17 @@ export interface NeighborhoodDef {
   hotkey: string;
 }
 
+export type GearType = 'stroller' | 'jogger' | 'carrier' | 'wagon';
+
 export interface GearModel {
   id: GearId;
   name: string;
   shortName: string;
   tagline: string;
-  type: 'stroller' | 'carrier' | 'wagon';
+  type: GearType;
+  modeLabel: string;
+  perkSummary: string;
+  tradeoffSummary: string;
   msrp: string;
   neighborhoodTag: string;
   image: string;
@@ -84,6 +89,12 @@ export interface GearModel {
   suspension: number; // 0.5 - 1.0 (higher absorbs bumps better)
   calmFactor: number; // multiplier on angry baby gain (lower = calmer)
   socialBonus: number; // multiplier on venue social points
+  canClimbStairs: boolean; // harness/carrier can climb bluff stairs & breeze up walk-ups
+  jogCoffeeDrain: number; // espresso/sec drained while cruising forward (jogger)
+  cafeEnergyBonus: number; // multiplier on positive energy restored at venues
+  wakeDecayMult: number; // multiplier on wake window speed (lower = calmer longer)
+  hillDragMult: number; // multiplier on uphill slope slowdown
+  crowdSlip: boolean; // slips past sidewalk pedestrians without bump penalty
   speedStat: number; // 1-100 display bar
   comfortStat: number; // 1-100 display bar
   bougieStat: number; // 1-100 display bar
@@ -111,6 +122,7 @@ export interface Venue {
   lat: number;
   vibe: string;
   image: string;
+  hasStairs?: boolean; // classic Brooklyn walk-up stoop or stair entry
   actions: VenueAction[];
 }
 
