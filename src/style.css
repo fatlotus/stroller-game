@@ -291,7 +291,7 @@ kbd {
 
 .seg-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
 }
 
@@ -1163,7 +1163,7 @@ kbd {
 
 .fast-travel-bar {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 5px;
 }
 
@@ -2347,6 +2347,9 @@ kbd {
     grid-template-columns: 1fr;
   }
   .splash-gear-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .seg-grid {
     grid-template-columns: repeat(2, 1fr);
   }
   .hud-top-left {

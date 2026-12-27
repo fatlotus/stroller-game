@@ -10,7 +10,7 @@ const DOITT_ENDPOINT = 'https://data.cityofnewyork.us/resource/5zhs-2jue.geojson
 const PLUTO_ENDPOINT = 'https://data.cityofnewyork.us/resource/64uk-42ks.json';
 const TREES_ENDPOINT = 'https://data.cityofnewyork.us/resource/uvpi-gqnh.json';
 const TREES_OUT_FILE = 'trees_brooklyn.json';
-const MAX_TREES = 6000;
+const MAX_TREES = 8000;
 
 const NON_SOLID_CANOPY_BINS = new Set(['3423335']); // Pier 2 open-air shed canopy
 
@@ -49,6 +49,16 @@ const NEIGHBORHOOD_BOXES = [
       [-73.962, 40.706, -73.954, 40.714],  // South Williamsburg inland
     ],
   },
+  {
+    name: 'Fort Greene',
+    outFile: 'buildings_fg.json',
+    boxes: [
+      [-73.9815, 40.6845, -73.9730, 40.6905], // BAM, Lafayette, Fulton, DeKalb West, One Hanson / 300 Ashland edge
+      [-73.9735, 40.6845, -73.9665, 40.6905], // DeKalb Bistro Row, Greene Grape, Habana Outpost, Clermont/Vanderbilt
+      [-73.9815, 40.6900, -73.9730, 40.6955], // Fort Greene Park, St. Edwards St, Myrtle Ave West, Walt Whitman Lib
+      [-73.9735, 40.6900, -73.9665, 40.6955], // Washington Park, Willoughby Ave, Myrtle Ave East to Peck's
+    ],
+  },
 ];
 
 // Exclude phantom h=0m lot footprint over Domino Square ice rink plaza
@@ -78,13 +88,14 @@ const LANDMARK_OVERRIDES = {
   '3424711': { style: 'loft_brick', roofShape: 'flat' },    // 325 Kent (custom 3D)
 };
 
-// Slight edge expansions around Brooklyn Heights Promenade, BBP/DUMBO, Prospect Park West, and McCarren Park
+// Slight edge expansions around Brooklyn Heights Promenade, BBP/DUMBO, Prospect Park West, McCarren Park, and Fort Greene Park
 const TREE_EXTRA_BOXES = [
   [-74.000, 40.688, -73.998, 40.704], // Brooklyn Heights Promenade / BBP edge
   [-74.004, 40.691, -73.998, 40.704], // Brooklyn Bridge Park waterfront & uplands
   [-73.995, 40.703, -73.9835, 40.706], // DUMBO waterfront & Furman/Water/Plymouth
   [-73.971, 40.666, -73.964, 40.680], // Prospect Park West edge
   [-73.955, 40.717, -73.947, 40.725], // McCarren Park edge
+  [-73.9785, 40.6890, -73.9725, 40.6940], // Fort Greene Park perimeter
 ];
 
 function round5(n) {
@@ -636,11 +647,14 @@ async function bakeNeighborhood(nb) {
 }
 
 async function main() {
+  const treesOnly = process.argv.includes('--trees-only');
   const onlyArg = process.argv.find((a) => a.startsWith('--only='));
   const onlyName = onlyArg ? onlyArg.slice('--only='.length).trim().toLowerCase() : null;
-  const targets = onlyName
-    ? NEIGHBORHOOD_BOXES.filter((nb) => nb.name.toLowerCase() === onlyName || nb.outFile.toLowerCase().includes(onlyName))
-    : NEIGHBORHOOD_BOXES;
+  const targets = treesOnly
+    ? []
+    : onlyName
+      ? NEIGHBORHOOD_BOXES.filter((nb) => nb.name.toLowerCase() === onlyName || nb.outFile.toLowerCase().includes(onlyName))
+      : NEIGHBORHOOD_BOXES;
 
   await fs.mkdir(OUT_DIR, { recursive: true });
   const results = [];
@@ -652,7 +666,7 @@ async function main() {
       results.push({ name: nb.name, outFile: nb.outFile, error: err.message });
     }
   }
-  const treesResult = onlyName ? { skipped: true, reason: `--only=${onlyName}` } : await bakeTrees();
+  const treesResult = onlyName && !treesOnly ? { skipped: true, reason: `--only=${onlyName}` } : await bakeTrees();
   console.log('\n=== BAKE SUMMARY ===');
   console.log(JSON.stringify({ neighborhoods: results, trees: treesResult }, null, 2));
 }

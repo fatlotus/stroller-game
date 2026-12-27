@@ -216,7 +216,9 @@ export class BuildingStore {
     return this.loadedTiles.has(this.getTileKey(lng, lat));
   }
 
-  public async loadStaticZone(neighborhoodId: 'brooklyn-heights' | 'park-slope' | 'williamsburg'): Promise<void> {
+  public async loadStaticZone(
+    neighborhoodId: 'brooklyn-heights' | 'park-slope' | 'williamsburg' | 'fort-greene',
+  ): Promise<void> {
     if (this.loadedZones.has(neighborhoodId)) return;
     this.loadedZones.add(neighborhoodId);
 
@@ -224,6 +226,7 @@ export class BuildingStore {
       'brooklyn-heights': '/assets/buildings_bh.json',
       'park-slope': '/assets/buildings_ps.json',
       williamsburg: '/assets/buildings_wb.json',
+      'fort-greene': '/assets/buildings_fg.json',
     } as const;
     const url = fileMap[neighborhoodId];
     const zoneKey = `zone:${neighborhoodId}`;

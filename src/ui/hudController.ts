@@ -51,6 +51,10 @@ const RANDOM_HANDLES = [
   'SleepTrained_BK',
   'Pistachio_Croissant',
   'Organic_Cheddar',
+  'FortGreene_Hill',
+  'DeKalb_Cortado',
+  'Martyrs_Stroller',
+  'MissAda_Hummus',
 ];
 
 function pickRandomHandle(exclude?: string): string {

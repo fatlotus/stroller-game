@@ -27,7 +27,12 @@ interface SocketAttachment {
 }
 
 const HOTSPOT_DURATION_MS = 120_000;
-const NEIGHBORHOOD_IDS: NeighborhoodId[] = ['brooklyn-heights', 'park-slope', 'williamsburg'];
+const NEIGHBORHOOD_IDS: NeighborhoodId[] = [
+  'brooklyn-heights',
+  'park-slope',
+  'williamsburg',
+  'fort-greene',
+];
 const PLAYER_STALE_MS = 25_000;
 const MAX_FEED_ITEMS = 12;
 const MAX_LEADERBOARD = 20;
@@ -53,6 +58,15 @@ const DEFAULT_SEED_LEADERBOARD: LeaderboardEntry[] = [
     venuesVisited: 6,
     burpsLanded: 5,
     updatedAt: Date.now() - 1000 * 60 * 24,
+  },
+  {
+    name: 'Maya_DeKalb',
+    score: 2180,
+    gearId: 'thule',
+    neighborhood: 'fort-greene',
+    venuesVisited: 6,
+    burpsLanded: 5,
+    updatedAt: Date.now() - 1000 * 60 * 31,
   },
   {
     name: 'Miso_Wythe',
@@ -88,6 +102,7 @@ function createInitialHotspots(): Record<NeighborhoodId, HotspotState> {
     'brooklyn-heights': pickFirst('brooklyn-heights'),
     'park-slope': pickFirst('park-slope'),
     williamsburg: pickFirst('williamsburg'),
+    'fort-greene': pickFirst('fort-greene'),
   };
 }
 

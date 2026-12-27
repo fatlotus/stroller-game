@@ -41,6 +41,7 @@ import { Brooklyn3DLayer } from '../map/brooklyn3DLayer';
 import { resolveBqeCollision } from '../map/bqePromenade';
 import { BrooklynMap, type CameraMode, type GroundMode, type LookAngle } from '../map/brooklynMap';
 import { WATERFRONT_PIER_ZONES, getWaterfrontSubZone } from '../map/brooklynWaterfront';
+import { getFortGreeneSubZone } from '../map/fortGreenePark';
 import { MultiplayerClient } from '../network/multiplayerClient';
 import { TrackRecorder } from '../telemetry/trackRecorder';
 import { BuildingStore } from './buildingStore';
@@ -335,6 +336,10 @@ export class GameEngine {
     },
     williamsburg: {
       venueId: 'wb-devocion',
+      expiresAt: Date.now() + HOTSPOT_DURATION_MS,
+    },
+    'fort-greene': {
+      venueId: 'fg-bittersweet',
       expiresAt: Date.now() + HOTSPOT_DURATION_MS,
     },
   };
@@ -1682,6 +1687,7 @@ export class GameEngine {
     else if (code === 'Digit1') this.flyToNeighborhood('brooklyn-heights');
     else if (code === 'Digit2') this.flyToNeighborhood('park-slope');
     else if (code === 'Digit3') this.flyToNeighborhood('williamsburg');
+    else if (code === 'Digit4') this.flyToNeighborhood('fort-greene');
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
@@ -2553,7 +2559,11 @@ export class GameEngine {
       this.neighborhood === 'brooklyn-heights'
         ? getWaterfrontSubZone(this.lng, this.lat)
         : null;
-    const subZone = wfZone?.label ?? null;
+    const fgZone =
+      this.neighborhood === 'fort-greene'
+        ? getFortGreeneSubZone(this.lng, this.lat)
+        : null;
+    const subZone = wfZone?.label ?? fgZone ?? null;
     const onPierLabel = wfZone?.onPier ? wfZone.label : null;
 
     this.ui.onHudUpdate({

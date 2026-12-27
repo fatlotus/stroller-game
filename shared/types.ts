@@ -1,4 +1,4 @@
-export type NeighborhoodId = 'brooklyn-heights' | 'park-slope' | 'williamsburg';
+export type NeighborhoodId = 'brooklyn-heights' | 'park-slope' | 'williamsburg' | 'fort-greene';
 
 export type VenueCategory =
   | 'cafe'

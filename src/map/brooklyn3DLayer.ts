@@ -46,6 +46,17 @@ import {
   type GrandArmyProspectHandle,
 } from './grandArmyProspect';
 import {
+  FORT_GREENE_CUSTOM_BINS,
+  createFortGreenePark,
+  isFortGreeneParkClearZone,
+  type FortGreeneParkHandle,
+} from './fortGreenePark';
+import {
+  DOWNTOWN_BROOKLYN_CUSTOM_BINS,
+  createDowntownBrooklynSkyline,
+  type DowntownBrooklynSkylineHandle,
+} from './downtownBrooklynSkyline';
+import {
   FACADE_LAYER_INDEX,
   createFacadeMaterials,
   type FacadeMaterialSet,
@@ -818,6 +829,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private bridges: EastRiverBridgesHandle | null = null;
   private bridgeBounds: Array<{ obj: THREE.Object3D; bounds: THREE.Box3 }> = [];
   private skyline: ManhattanSkylineHandle | null = null;
+  private downtownSkyline: DowntownBrooklynSkylineHandle | null = null;
   private waterfront: BrooklynWaterfrontHandle | null = null;
   private waterfrontBounds: Array<{ obj: THREE.Object3D; bounds: THREE.Box3 }> = [];
   private bqe: BqePromenadeHandle | null = null;
@@ -827,6 +839,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private dominoElevSamples: [number, number, number] = [0, 0, 0];
   private grandArmyProspect: GrandArmyProspectHandle | null = null;
   private grandArmyElevSamples: [number, number, number] = [0, 0, 0];
+  private fortGreenePark: FortGreeneParkHandle | null = null;
+  private fortGreeneElevSamples: [number, number, number] = [0, 0, 0];
   private time = 0;
 
   // Preallocated scratch objects for zero-alloc frustum culling, tree matrices, and NPC/remote sync
@@ -1007,6 +1021,12 @@ if (uCanopyFadeOn > 0.5) {
       this.scene.add(this.skyline.group);
     }
 
+    // Add bespoke Downtown Brooklyn skyline (Brooklyn Tower, One Hanson Place, etc.)
+    if (!this.downtownSkyline) {
+      this.downtownSkyline = createDowntownBrooklynSkyline();
+      this.scene.add(this.downtownSkyline.group);
+    }
+
     // Add Triple-Cantilever BQE & Brooklyn Heights Promenade
     if (!this.bqe) {
       this.bqe = createBqePromenade();
@@ -1053,6 +1073,15 @@ if (uCanopyFadeOn > 0.5) {
       this.scene.add(this.grandArmyProspect.group);
     }
 
+    // Add bespoke Fort Greene Park (Prison Ship Martyrs' Monument, Visitors Center, Fort Playground, Tennis Courts, Greenmarket)
+    if (!this.fortGreenePark) {
+      this.fortGreeneElevSamples = this.readFortGreeneElevSamples();
+      this.fortGreenePark = createFortGreenePark((lng, lat) =>
+        this.elevationField?.getTerrainY(lng, lat) ?? 0,
+      );
+      this.scene.add(this.fortGreenePark.group);
+    }
+
     // Initial local parent+stroller
     this.ensureLocalEntity(this.localGearId);
   }
@@ -1092,6 +1121,10 @@ if (uCanopyFadeOn > 0.5) {
     this.domino = null;
     this.grandArmyProspect?.dispose();
     this.grandArmyProspect = null;
+    this.fortGreenePark?.dispose();
+    this.fortGreenePark = null;
+    this.downtownSkyline?.dispose();
+    this.downtownSkyline = null;
     this.venueHighlightCache.clear();
     this.materials?.dispose();
     this.materials = null;
@@ -1224,7 +1257,9 @@ if (uCanopyFadeOn > 0.5) {
       if (
         BESPOKE_WATERFRONT_BINS.has(b.id) ||
         DOMINO_CUSTOM_LANDMARK_BINS.has(b.id) ||
-        GRAND_ARMY_CUSTOM_BINS.has(b.id)
+        GRAND_ARMY_CUSTOM_BINS.has(b.id) ||
+        FORT_GREENE_CUSTOM_BINS.has(b.id) ||
+        DOWNTOWN_BROOKLYN_CUSTOM_BINS.has(b.id)
       ) {
         continue;
       }
@@ -2025,6 +2060,9 @@ if (uCanopyFadeOn > 0.5) {
     // 4. Re-ground Domino Park bespoke waterfront if DEM terrain settled
     this.checkRegroundDomino();
 
+    // 5. Re-ground Fort Greene Park if DEM terrain settled
+    this.checkRegroundFortGreene();
+
     this.map?.triggerRepaint();
   }
 
@@ -2097,6 +2135,42 @@ if (uCanopyFadeOn > 0.5) {
       this.elevationField?.getTerrainY(lng, lat) ?? 0,
     );
     this.scene.add(this.grandArmyProspect.group);
+    this.map?.triggerRepaint();
+  }
+
+  private static readonly FORT_GREENE_ELEV_POINTS: ReadonlyArray<readonly [number, number]> = [
+    [-73.975474, 40.691897], // Prison Ship Martyrs' Monument
+    [-73.97675, 40.69278],   // Fort Playground
+    [-73.97555, 40.69022],   // Tennis Courts
+  ];
+
+  private readFortGreeneElevSamples(): [number, number, number] {
+    const pts = Brooklyn3DLayer.FORT_GREENE_ELEV_POINTS;
+    return [
+      this.elevationField?.getTerrainY(pts[0][0], pts[0][1]) ?? 0,
+      this.elevationField?.getTerrainY(pts[1][0], pts[1][1]) ?? 0,
+      this.elevationField?.getTerrainY(pts[2][0], pts[2][1]) ?? 0,
+    ];
+  }
+
+  private checkRegroundFortGreene(): void {
+    if (!this.fortGreenePark || !this.elevationField) return;
+    const live = this.readFortGreeneElevSamples();
+    let drifted = false;
+    for (let i = 0; i < 3; i++) {
+      if (live[i] > 0.05 && Math.abs(live[i] - this.fortGreeneElevSamples[i]) > 0.35) {
+        drifted = true;
+        break;
+      }
+    }
+    if (!drifted) return;
+    this.scene.remove(this.fortGreenePark.group);
+    this.fortGreenePark.dispose();
+    this.fortGreeneElevSamples = live;
+    this.fortGreenePark = createFortGreenePark((lng, lat) =>
+      this.elevationField?.getTerrainY(lng, lat) ?? 0,
+    );
+    this.scene.add(this.fortGreenePark.group);
     this.map?.triggerRepaint();
   }
 
@@ -2521,6 +2595,15 @@ if (uCanopyFadeOn > 0.5) {
         count: 14,
         scaleBoost: 1.05,
       },
+      {
+        name: 'fort-greene-park',
+        minLat: 40.6898,
+        maxLat: 40.69325,
+        minLng: -73.97755,
+        maxLng: -73.97335,
+        count: 900,
+        scaleBoost: 1.32,
+      },
     ];
 
     let state = 133791;
@@ -2549,6 +2632,7 @@ if (uCanopyFadeOn > 0.5) {
         if (isWestOfWilliamsburgShoreline(lng, lat)) continue;
         if (isInsideDominoZone(lng, lat)) continue;
         if (isProspectParkClearZone(lng, lat)) continue;
+        if (isFortGreeneParkClearZone(lng, lat)) continue;
         if (this.buildingStore.isInsideAnyBuilding(lng, lat, 1.8)) continue;
 
         const pos = lngLatToLocal(lng, lat);
@@ -2935,6 +3019,20 @@ if (uCanopyFadeOn > 0.5) {
         this.cameraMode,
       );
     }
+
+    // 9. Fort Greene Park (Monument, Visitors Center, Playground, Tennis Courts, Greenmarket) + crowd
+    if (this.fortGreenePark && this.fortGreenePark.group.visible) {
+      if (this.npcFrameCounter % 30 === 0) {
+        this.checkRegroundFortGreene();
+      }
+      this.fortGreenePark.animate(
+        dt,
+        this.time,
+        this.lastPlayerLocal.x,
+        this.lastPlayerLocal.z,
+        this.cameraMode,
+      );
+    }
   }
 
   public render(_gl: WebGLRenderingContext, args: CustomRenderMethodInput): void {
@@ -2975,6 +3073,12 @@ if (uCanopyFadeOn > 0.5) {
       mode === 'third-person' ? 145 * 145 : mode === 'chase' ? 240 * 240 : 380 * 380;
     const remoteMaxDistSq = mode === 'third-person' ? 450 * 450 : 1200 * 1200;
     const landmarkDistSq = 4000 * 4000;
+    const bridgeDistSq = mode === 'third-person' ? 2400 * 2400 : 4000 * 4000;
+    const waterfrontDistSq = mode === 'third-person' ? 1400 * 1400 : 2400 * 2400;
+    const bqeDistSq = mode === 'third-person' ? 1500 * 1500 : 2500 * 2500;
+    const dominoDistSq = mode === 'third-person' ? 1600 * 1600 : 2600 * 2600;
+    const gapPlazaDistSq = mode === 'third-person' ? 1600 * 1600 : 2600 * 2600;
+    const fgPlazaDistSq = mode === 'third-person' ? 2000 * 2000 : 3000 * 3000;
     const cutawayDistSq = 38 * 38;
 
     // 1. Cull BuildingChunks + toggle Early-Z solid vs cutaway materials near player
@@ -3071,7 +3175,7 @@ if (uCanopyFadeOn > 0.5) {
     for (let i = 0; i < this.bridgeBounds.length; i++) {
       const entry = this.bridgeBounds[i];
       entry.obj.visible =
-        boxDistSqXZ(px, pz, entry.bounds) <= landmarkDistSq &&
+        boxDistSqXZ(px, pz, entry.bounds) <= bridgeDistSq &&
         this.tmpFrustum.intersectsBox(entry.bounds);
     }
 
@@ -3079,7 +3183,7 @@ if (uCanopyFadeOn > 0.5) {
     for (let i = 0; i < this.waterfrontBounds.length; i++) {
       const entry = this.waterfrontBounds[i];
       entry.obj.visible =
-        boxDistSqXZ(px, pz, entry.bounds) <= landmarkDistSq &&
+        boxDistSqXZ(px, pz, entry.bounds) <= waterfrontDistSq &&
         this.tmpFrustum.intersectsBox(entry.bounds);
     }
 
@@ -3090,7 +3194,7 @@ if (uCanopyFadeOn > 0.5) {
         for (let i = 0; i < this.bqeCorridorBounds.length; i++) {
           const entry = this.bqeCorridorBounds[i];
           const vis =
-            boxDistSqXZ(px, pz, entry.bounds) <= landmarkDistSq &&
+            boxDistSqXZ(px, pz, entry.bounds) <= bqeDistSq &&
             this.tmpFrustum.intersectsBox(entry.bounds);
           entry.object.visible = vis;
           if (vis) anyVisible = true;
@@ -3098,7 +3202,7 @@ if (uCanopyFadeOn > 0.5) {
         this.bqe.group.visible = anyVisible;
       } else if (this.bqeBounds) {
         this.bqe.group.visible =
-          boxDistSqXZ(px, pz, this.bqeBounds) <= landmarkDistSq &&
+          boxDistSqXZ(px, pz, this.bqeBounds) <= bqeDistSq &&
           this.tmpFrustum.intersectsBox(this.bqeBounds);
       }
     }
@@ -3106,7 +3210,7 @@ if (uCanopyFadeOn > 0.5) {
     // 8. Cull Domino Park Waterfront & Hero Buildings
     if (this.domino) {
       this.domino.group.visible =
-        boxDistSqXZ(px, pz, this.domino.bounds) <= landmarkDistSq &&
+        boxDistSqXZ(px, pz, this.domino.bounds) <= dominoDistSq &&
         this.tmpFrustum.intersectsBox(this.domino.bounds);
     }
 
@@ -3129,13 +3233,48 @@ if (uCanopyFadeOn > 0.5) {
             this.tmpFrustum.intersectsBox(sz.bounds);
         } else {
           vis =
-            boxDistSqXZ(px, pz, sz.bounds) <= landmarkDistSq &&
+            boxDistSqXZ(px, pz, sz.bounds) <= gapPlazaDistSq &&
             this.tmpFrustum.intersectsBox(sz.bounds);
         }
         sz.object.visible = vis;
         if (vis) anyGapVisible = true;
       }
       this.grandArmyProspect.group.visible = anyGapVisible;
+    }
+
+    // 10. Cull Downtown Brooklyn Skyline
+    if (this.downtownSkyline) {
+      this.downtownSkyline.group.visible =
+        boxDistSqXZ(px, pz, this.downtownSkyline.bounds) <= landmarkDistSq &&
+        this.tmpFrustum.intersectsBox(this.downtownSkyline.bounds);
+    }
+
+    // 11. Cull Fort Greene Park sub-zones (Monument/Visitors, Playgrounds/Tennis/Market, Crowd)
+    if (this.fortGreenePark) {
+      let anyFgVisible = false;
+      const lawnDistSq = mode === 'third-person' ? 900 * 900 : 1800 * 1800;
+      const crowdDistSq = mode === 'third-person' ? 550 * 550 : 1000 * 1000;
+      for (let i = 0; i < this.fortGreenePark.subZones.length; i++) {
+        const sz = this.fortGreenePark.subZones[i];
+        let vis = false;
+        if (sz.kind === 'crowd') {
+          vis =
+            mode !== 'overhead' &&
+            boxDistSqXZ(px, pz, sz.bounds) <= crowdDistSq &&
+            this.tmpFrustum.intersectsBox(sz.bounds);
+        } else if (sz.kind === 'lawn') {
+          vis =
+            boxDistSqXZ(px, pz, sz.bounds) <= lawnDistSq &&
+            this.tmpFrustum.intersectsBox(sz.bounds);
+        } else {
+          vis =
+            boxDistSqXZ(px, pz, sz.bounds) <= fgPlazaDistSq &&
+            this.tmpFrustum.intersectsBox(sz.bounds);
+        }
+        sz.object.visible = vis;
+        if (vis) anyFgVisible = true;
+      }
+      this.fortGreenePark.group.visible = anyFgVisible;
     }
 
     this.renderer.resetState();
