@@ -861,7 +861,41 @@ function buildGreenmarketAndParkLife(
     }
   }
 
-  // Sunlit picnic blankets & umbrellas on the south & east slopes overlooking DoBro
+  // Helper: articulated seated parkgoer (legs, torso, head — no floating boxes!)
+  const SKIN_TONES = ['#e8be9c', '#c9936e', '#8d5b3c', '#f0cfb2'];
+  const SHIRT_TONES = ['#3f5a75', '#b85c48', '#d99b38', '#528060', '#7c5d87', '#cf6e58'];
+  const pushSeatedPerson = (
+    x: number,
+    y: number,
+    z: number,
+    angle: number,
+    shirtHex: string,
+    skinHex: string,
+  ) => {
+    const pUx = Math.cos(angle);
+    const pUz = Math.sin(angle);
+    const pVx = -pUz;
+    const pVz = pUx;
+    // Seated legs extended forward (+v)
+    pushBox(playAcc, x + pVx * 0.16, y + 0.12, z + pVz * 0.16, 0.22, 0.11, 0.28, pUx, pUz, pVx, pVz, '#2c3a47');
+    // Torso
+    pushBox(playAcc, x, y + 0.44, z, 0.20, 0.26, 0.14, pUx, pUz, pVx, pVz, shirtHex);
+    // Head
+    pushBox(playAcc, x, y + 0.84, z, 0.14, 0.15, 0.14, pUx, pUz, pVx, pVz, skinHex);
+  };
+
+  // Helper: parked stroller beside a picnic blanket
+  const pushParkedStroller = (x: number, y: number, z: number, angle: number) => {
+    const sUx = Math.cos(angle);
+    const sUz = Math.sin(angle);
+    const sVx = -sUz;
+    const sVz = sUx;
+    pushBox(metalAcc, x, y + 0.36, z, 0.28, 0.20, 0.42, sUx, sUz, sVx, sVz, '#2f353b');
+    pushBox(playAcc, x - sVx * 0.08, y + 0.64, z - sVz * 0.08, 0.30, 0.22, 0.30, sUx, sUz, sVx, sVz, '#557363');
+    pushBox(metalAcc, x + sVx * 0.42, y + 0.90, z + sVz * 0.42, 0.26, 0.04, 0.05, sUx, sUz, sVx, sVz, '#1f2326');
+  };
+
+  // Sunlit picnic blankets with seated figures, baskets & parked strollers on the slopes
   const blankets: ReadonlyArray<readonly [number, number, string]> = [
     [-73.97565, 40.69125, '#d96b52'],
     [-73.97530, 40.69112, '#e5b94c'],
@@ -870,13 +904,47 @@ function buildGreenmarketAndParkLife(
     [-73.97455, 40.69105, '#c9788b'],
     [-73.97625, 40.69168, '#ebe0c8'],
   ];
-  for (const [blng, blat, hex] of blankets) {
+  for (let i = 0; i < blankets.length; i++) {
+    const [blng, blat, hex] = blankets[i];
     const p = lngLatToLocal(blng, blat);
-    const y = getTerrainY(blng, blat);
-    pushBox(playAcc, p.x, y + 0.08, p.z, 1.45, 0.04, 1.15, ux, uz, vx, vz, hex);
-    // Seated parkgoers
-    pushBox(playAcc, p.x - 0.5, y + 0.48, p.z, 0.24, 0.36, 0.24, ux, uz, vx, vz, '#3f5a75');
-    pushBox(playAcc, p.x + 0.45, y + 0.46, p.z + 0.2, 0.24, 0.34, 0.24, ux, uz, vx, vz, '#b85c48');
+    const centerY = getTerrainY(blng, blat);
+    const dLng = 1.6 / 84410;
+    const dLat = 1.3 / 111132;
+    const minCornerY = Math.min(
+      centerY,
+      getTerrainY(blng - dLng, blat - dLat),
+      getTerrainY(blng + dLng, blat - dLat),
+      getTerrainY(blng + dLng, blat + dLat),
+      getTerrainY(blng - dLng, blat + dLat),
+    );
+    // Subtle turf-colored cushion plinth anchored below lowest corner so slopes never leave floating edges
+    const plinthBot = minCornerY - 0.3;
+    const plinthTop = centerY + 0.03;
+    const plinthMid = (plinthBot + plinthTop) * 0.5;
+    const plinthHalfH = Math.max(0.08, (plinthTop - plinthBot) * 0.5);
+    pushBox(playAcc, p.x, plinthMid, p.z, 1.56, plinthHalfH, 1.26, ux, uz, vx, vz, '#4f7546');
+    // Two-layer striped picnic blanket
+    pushBox(playAcc, p.x, centerY + 0.05, p.z, 1.48, 0.03, 1.18, ux, uz, vx, vz, hex);
+    pushBox(playAcc, p.x, centerY + 0.07, p.z, 1.05, 0.025, 0.84, ux, uz, vx, vz, '#f7f3eb');
+    // Wicker picnic basket in the center
+    pushBox(playAcc, p.x, centerY + 0.22, p.z, 0.26, 0.14, 0.19, ux, uz, vx, vz, i % 2 === 0 ? '#b8864b' : '#4a8ec2');
+    // 2 to 3 proper seated figures (with legs, torso, and head) around the blanket
+    const peopleCount = i % 2 === 0 ? 3 : 2;
+    for (let k = 0; k < peopleCount; k++) {
+      const a = (k / peopleCount) * Math.PI * 2 + i * 0.55;
+      pushSeatedPerson(
+        p.x + Math.cos(a) * 0.72,
+        centerY + 0.07,
+        p.z + Math.sin(a) * 0.62,
+        a + Math.PI,
+        SHIRT_TONES[(i * 2 + k) % SHIRT_TONES.length],
+        SKIN_TONES[(i + k) % SKIN_TONES.length],
+      );
+    }
+    // Occasional parked stroller beside the picnic blanket
+    if (i % 2 === 0) {
+      pushParkedStroller(p.x + ux * 2.15, centerY, p.z + uz * 2.15, i * 0.7 + 0.4);
+    }
   }
 
   // Classic Victorian black-iron lamp posts along Monument Plaza & summit paths
@@ -912,11 +980,23 @@ function buildPathSpline(
   coords: ReadonlyArray<readonly [number, number]>,
   getTerrainY: (lng: number, lat: number) => number,
 ): PathSpline {
+  // Subdivide every edge to <= 10m segments and re-sample DEM height at every vertex
+  // so walkers and strollers hug Fort Greene Park's steep hillside with zero floating.
   const pts: Pt3[] = [];
   for (let i = 0; i < coords.length; i++) {
-    const [lng, lat] = coords[i];
-    const p = lngLatToLocal(lng, lat);
-    pts.push({ x: p.x, y: getTerrainY(lng, lat), z: p.z });
+    const [aLng, aLat] = coords[i];
+    const [bLng, bLat] = coords[(i + 1) % coords.length];
+    const aLocal = lngLatToLocal(aLng, aLat);
+    const bLocal = lngLatToLocal(bLng, bLat);
+    const segDistM = Math.hypot(bLocal.x - aLocal.x, bLocal.z - aLocal.z);
+    const subSteps = Math.max(1, Math.ceil(segDistM / 10));
+    for (let s = 0; s < subSteps; s++) {
+      const t = s / subSteps;
+      const lng = aLng + (bLng - aLng) * t;
+      const lat = aLat + (bLat - aLat) * t;
+      const p = lngLatToLocal(lng, lat);
+      pts.push({ x: p.x, y: getTerrainY(lng, lat), z: p.z });
+    }
   }
   const cumLen: number[] = [0];
   let total = 0;
@@ -1029,23 +1109,54 @@ export function createFortGreenePark(
   lawnGroup.add(splashInst);
   disposables.push(dropGeo, dropMat, splashInst);
 
-  // Instanced Park Crowd (18 walkers/joggers + 12 stroller parents)
+  // Instanced Park Crowd (18 articulated walkers/joggers + 12 stroller parents + ground shadows)
+  const buildWalkerGeometry = (withStroller: boolean): THREE.BufferGeometry => {
+    const acc = makeAccum();
+    // Legs
+    pushBox(acc, -0.11, 0.38, 0.04, 0.085, 0.38, 0.10, 1, 0, 0, 1, '#313d4d');
+    pushBox(acc, 0.11, 0.38, -0.04, 0.085, 0.38, 0.10, 1, 0, 0, 1, '#313d4d');
+    // Torso (white base tinted by instanceColor)
+    pushBox(acc, 0, 1.06, 0, 0.22, 0.34, 0.15, 1, 0, 0, 1, '#ffffff');
+    // Head
+    pushBox(acc, 0, 1.56, 0, 0.15, 0.16, 0.15, 1, 0, 0, 1, '#e8be9c');
+    if (withStroller) {
+      // Stroller pushed in front (+Z)
+      pushBox(acc, 0, 0.42, 0.82, 0.28, 0.22, 0.42, 1, 0, 0, 1, '#2d333b');
+      pushBox(acc, 0, 0.72, 0.88, 0.30, 0.22, 0.30, 1, 0, 0, 1, '#587867');
+      pushBox(acc, 0, 0.94, 0.44, 0.26, 0.04, 0.05, 1, 0, 0, 1, '#1e2226');
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(acc.norm, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
+    return geo;
+  };
+
   const WALKER_COUNT = 18;
   const STROLLER_COUNT = 12;
-  const walkerGeo = new THREE.BoxGeometry(0.46, 1.55, 0.34);
-  walkerGeo.translate(0, 0.78, 0);
-  const walkerMat = new THREE.MeshLambertMaterial({ color: '#ffffff' });
-  const walkerInst = new THREE.InstancedMesh(walkerGeo, walkerMat, WALKER_COUNT);
+  const TOTAL_SHADOWS = WALKER_COUNT + STROLLER_COUNT;
+  const crowdMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const walkerGeo = buildWalkerGeometry(false);
+  const walkerInst = new THREE.InstancedMesh(walkerGeo, crowdMat, WALKER_COUNT);
   walkerInst.frustumCulled = false;
 
-  const strollerGeo = new THREE.BoxGeometry(0.58, 1.05, 0.96);
-  strollerGeo.translate(0, 0.52, 0);
-  const strollerMat = new THREE.MeshLambertMaterial({ color: '#ffffff' });
-  const strollerInst = new THREE.InstancedMesh(strollerGeo, strollerMat, STROLLER_COUNT);
+  const strollerGeo = buildWalkerGeometry(true);
+  const strollerInst = new THREE.InstancedMesh(strollerGeo, crowdMat, STROLLER_COUNT);
   strollerInst.frustumCulled = false;
 
-  crowdGroup.add(walkerInst, strollerInst);
-  disposables.push(walkerGeo, walkerMat, walkerInst, strollerGeo, strollerMat, strollerInst);
+  const shadowGeo = new THREE.CircleGeometry(0.52, 8);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    color: '#0d1117',
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+  });
+  const shadowInst = new THREE.InstancedMesh(shadowGeo, shadowMat, TOTAL_SHADOWS);
+  shadowInst.frustumCulled = false;
+
+  crowdGroup.add(walkerInst, strollerInst, shadowInst);
+  disposables.push(crowdMat, walkerGeo, walkerInst, strollerGeo, strollerInst, shadowGeo, shadowMat, shadowInst);
 
   const splines = [
     buildPathSpline(FG_PERIMETER_LOOP, getTerrainY),
@@ -1181,17 +1292,26 @@ export function createFortGreenePark(
   const _pos = new THREE.Vector3();
 
   const updateCrowd = (dt: number, time: number, stepOnly: boolean) => {
+    let shadowIdx = 0;
     for (let i = 0; i < walkers.length; i++) {
       const w = walkers[i];
       w.dist += w.speed * w.dir * dt;
       if (stepOnly) continue;
       const h = samplePathSpline(splines[w.splineIdx], w.dist, w.lateral, _pos);
-      const bob = Math.abs(Math.sin(time * (w.speed > 2.5 ? 10.5 : 5.8) + w.phase)) * 0.06;
+      const isJogger = w.speed > 2.5;
+      const freq = isJogger ? 10.5 : 5.8;
+      const bob = Math.abs(Math.sin(time * freq + w.phase)) * (isJogger ? 0.08 : 0.05);
       _dummy.position.set(_pos.x, _pos.y + bob, _pos.z);
-      _dummy.rotation.set(0, w.dir > 0 ? h : h + Math.PI, 0);
+      _dummy.rotation.set(0, w.dir > 0 ? h : h + Math.PI, Math.sin(time * freq + w.phase) * 0.04);
       _dummy.scale.set(1, 1, 1);
       _dummy.updateMatrix();
       walkerInst.setMatrixAt(i, _dummy.matrix);
+
+      _dummy.position.set(_pos.x, _pos.y + 0.06, _pos.z);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.set(0.85, 1, 0.85);
+      _dummy.updateMatrix();
+      shadowInst.setMatrixAt(shadowIdx++, _dummy.matrix);
     }
     for (let i = 0; i < strollers.length; i++) {
       const s = strollers[i];
@@ -1204,10 +1324,17 @@ export function createFortGreenePark(
       _dummy.scale.set(1, 1, 1);
       _dummy.updateMatrix();
       strollerInst.setMatrixAt(i, _dummy.matrix);
+
+      _dummy.position.set(_pos.x, _pos.y + 0.06, _pos.z);
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.scale.set(1.05, 1, 1.45);
+      _dummy.updateMatrix();
+      shadowInst.setMatrixAt(shadowIdx++, _dummy.matrix);
     }
     if (!stepOnly) {
       walkerInst.instanceMatrix.needsUpdate = true;
       strollerInst.instanceMatrix.needsUpdate = true;
+      shadowInst.instanceMatrix.needsUpdate = true;
     }
   };
 

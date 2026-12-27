@@ -57,6 +57,12 @@ import {
   type DowntownBrooklynSkylineHandle,
 } from './downtownBrooklynSkyline';
 import {
+  BROOKLYN_PLAYGROUND_ELEV_POINTS,
+  createBrooklynPlaygrounds,
+  isBrooklynPlaygroundClearZone,
+  type BrooklynPlaygroundsHandle,
+} from './brooklynPlaygrounds';
+import {
   FACADE_LAYER_INDEX,
   createFacadeMaterials,
   type FacadeMaterialSet,
@@ -841,6 +847,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private grandArmyElevSamples: [number, number, number] = [0, 0, 0];
   private fortGreenePark: FortGreeneParkHandle | null = null;
   private fortGreeneElevSamples: [number, number, number] = [0, 0, 0];
+  private playgrounds: BrooklynPlaygroundsHandle | null = null;
+  private playgroundElevSamples: number[] = [];
   private time = 0;
 
   // Preallocated scratch objects for zero-alloc frustum culling, tree matrices, and NPC/remote sync
@@ -1082,6 +1090,15 @@ if (uCanopyFadeOn > 0.5) {
       this.scene.add(this.fortGreenePark.group);
     }
 
+    // Add reusable 3D playgrounds across all 4 Brooklyn neighborhoods
+    if (!this.playgrounds) {
+      this.playgroundElevSamples = this.readPlaygroundElevSamples();
+      this.playgrounds = createBrooklynPlaygrounds((lng, lat) =>
+        this.elevationField?.getTerrainY(lng, lat) ?? 0,
+      );
+      this.scene.add(this.playgrounds.group);
+    }
+
     // Initial local parent+stroller
     this.ensureLocalEntity(this.localGearId);
   }
@@ -1123,6 +1140,8 @@ if (uCanopyFadeOn > 0.5) {
     this.grandArmyProspect = null;
     this.fortGreenePark?.dispose();
     this.fortGreenePark = null;
+    this.playgrounds?.dispose();
+    this.playgrounds = null;
     this.downtownSkyline?.dispose();
     this.downtownSkyline = null;
     this.venueHighlightCache.clear();
@@ -2063,6 +2082,9 @@ if (uCanopyFadeOn > 0.5) {
     // 5. Re-ground Fort Greene Park if DEM terrain settled
     this.checkRegroundFortGreene();
 
+    // 6. Re-ground Brooklyn neighborhood playgrounds if DEM terrain settled
+    this.checkRegroundPlaygrounds();
+
     this.map?.triggerRepaint();
   }
 
@@ -2171,6 +2193,33 @@ if (uCanopyFadeOn > 0.5) {
       this.elevationField?.getTerrainY(lng, lat) ?? 0,
     );
     this.scene.add(this.fortGreenePark.group);
+    this.map?.triggerRepaint();
+  }
+
+  private readPlaygroundElevSamples(): number[] {
+    return BROOKLYN_PLAYGROUND_ELEV_POINTS.map(
+      ([lng, lat]) => this.elevationField?.getTerrainY(lng, lat) ?? 0,
+    );
+  }
+
+  private checkRegroundPlaygrounds(): void {
+    if (!this.playgrounds || !this.elevationField) return;
+    const live = this.readPlaygroundElevSamples();
+    let drifted = false;
+    for (let i = 0; i < live.length; i++) {
+      if (live[i] > 0.05 && Math.abs(live[i] - (this.playgroundElevSamples[i] ?? 0)) > 0.35) {
+        drifted = true;
+        break;
+      }
+    }
+    if (!drifted) return;
+    this.scene.remove(this.playgrounds.group);
+    this.playgrounds.dispose();
+    this.playgroundElevSamples = live;
+    this.playgrounds = createBrooklynPlaygrounds((lng, lat) =>
+      this.elevationField?.getTerrainY(lng, lat) ?? 0,
+    );
+    this.scene.add(this.playgrounds.group);
     this.map?.triggerRepaint();
   }
 
@@ -2633,6 +2682,7 @@ if (uCanopyFadeOn > 0.5) {
         if (isInsideDominoZone(lng, lat)) continue;
         if (isProspectParkClearZone(lng, lat)) continue;
         if (isFortGreeneParkClearZone(lng, lat)) continue;
+        if (isBrooklynPlaygroundClearZone(lng, lat)) continue;
         if (this.buildingStore.isInsideAnyBuilding(lng, lat, 1.8)) continue;
 
         const pos = lngLatToLocal(lng, lat);
@@ -3033,6 +3083,20 @@ if (uCanopyFadeOn > 0.5) {
         this.cameraMode,
       );
     }
+
+    // 10. Reusable Brooklyn playgrounds (shared splash pad spray jets + terrain reground)
+    if (this.playgrounds && this.playgrounds.group.visible) {
+      if (this.npcFrameCounter % 30 === 0) {
+        this.checkRegroundPlaygrounds();
+      }
+      this.playgrounds.animate(
+        dt,
+        this.time,
+        this.lastPlayerLocal.x,
+        this.lastPlayerLocal.z,
+        this.cameraMode,
+      );
+    }
   }
 
   public render(_gl: WebGLRenderingContext, args: CustomRenderMethodInput): void {
@@ -3275,6 +3339,21 @@ if (uCanopyFadeOn > 0.5) {
         if (vis) anyFgVisible = true;
       }
       this.fortGreenePark.group.visible = anyFgVisible;
+    }
+
+    // 12. Cull Brooklyn Playgrounds individually per neighborhood
+    if (this.playgrounds) {
+      let anyPgVisible = false;
+      const pgDistSq = mode === 'third-person' ? 800 * 800 : 1300 * 1300;
+      for (let i = 0; i < this.playgrounds.zones.length; i++) {
+        const z = this.playgrounds.zones[i];
+        const vis =
+          boxDistSqXZ(px, pz, z.bounds) <= pgDistSq &&
+          this.tmpFrustum.intersectsBox(z.bounds);
+        z.object.visible = vis;
+        if (vis) anyPgVisible = true;
+      }
+      this.playgrounds.group.visible = anyPgVisible;
     }
 
     this.renderer.resetState();

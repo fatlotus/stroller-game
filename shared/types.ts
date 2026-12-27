@@ -5,6 +5,7 @@ export type VenueCategory =
   | 'library'
   | 'gallery'
   | 'restaurant'
+  | 'playground'
   | 'grocery'
   | 'post_office'
   | 'barber'

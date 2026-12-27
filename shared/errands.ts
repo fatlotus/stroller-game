@@ -60,6 +60,11 @@ const TASK_LABELS_BY_CATEGORY: Record<VenueCategory, string[]> = {
     'Grab takeout dinner',
     'Pick up fresh pasta for tonight',
   ],
+  playground: [
+    'Burn toddler energy at the swings',
+    'Hit the playground slides & sandbox',
+    'Meet the parent group at the playground',
+  ],
 };
 
 function pickRandom<T>(arr: readonly T[]): T {
@@ -147,8 +152,8 @@ export function generateErrandList(
     }
     const bonusPool: VenueCategory[] =
       listNumber % 2 === 0
-        ? [coreCats[3], 'library', 'cafe']
-        : [coreCats[3], coreCats[4], 'restaurant', 'library'];
+        ? [coreCats[3], 'playground', 'library', 'cafe']
+        : [coreCats[3], coreCats[4], 'playground', 'restaurant', 'library'];
     for (const cat of shuffle(bonusPool)) {
       if (chosenVenues.length >= 4) break;
       const v = pickByCategory(cat);

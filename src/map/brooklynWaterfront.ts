@@ -1858,6 +1858,8 @@ export function createBrooklynWaterfront(): BrooklynWaterfrontHandle {
     addFrameBox(-73.99502, 40.70372, -118, 5.5, 2.4, 'Fulton Ferry terminal');
     addFrameBox(-73.99413, 40.70349, 87.9, 4.75, 3.8, 'Fireboat House');
     addFrameBox(-73.99476, 40.70383, -117.6, 19.0, 11.5, 'The River Café');
+    // Main Street Pirate Ship hull (blue safety pad & beacon south of hull stay walkable!)
+    addFrameBox(-73.99005, 40.70435, 12, 6.4, 2.6, 'Main Street Pirate Ship');
   }
 
   const buildPierZoneGroup = (
