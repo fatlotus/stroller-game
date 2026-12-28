@@ -126,8 +126,8 @@ export const BROOKLYN_PLAYGROUND_SPECS: ReadonlyArray<PlaygroundSpec> = [
   {
     id: 'wb-mccarren-playground',
     name: 'McCarren Park Playground (Abate)',
-    lng: -73.95165,
-    lat: 40.71965,
+    lng: -73.95005,
+    lat: 40.72125,
     angleDeg: -22,
     variant: 'fort',
     halfU: 15.0,

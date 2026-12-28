@@ -4250,9 +4250,9 @@ export const VENUES: Venue[] = [
     name: 'McCarren Park Playground (Abate)',
     category: 'playground',
     neighborhood: 'williamsburg',
-    address: 'Lorimer St & Bedford Ave, Williamsburg',
-    lng: -73.95165,
-    lat: 40.71965,
+    address: 'Lorimer St & Driggs Ave, Williamsburg',
+    lng: -73.95005,
+    lat: 40.72125,
     vibe: 'Spacious Williamsburg playground hub beside the lawns of McCarren Park with fort towers, swings, and splash jets.',
     image: '/assets/venue_playground.jpg',
     actions: [
