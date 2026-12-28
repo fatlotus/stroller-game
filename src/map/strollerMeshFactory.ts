@@ -647,7 +647,32 @@ const _npcGeo = {
   coffeeLid: null as THREE.CylinderGeometry | null,
   coffeeStraw: null as THREE.CylinderGeometry | null,
   headband: null as THREE.CylinderGeometry | null,
+  pedArm: null as THREE.BufferGeometry | null,
+  joggerArm: null as THREE.BufferGeometry | null,
 };
+
+function getNpcPedArmGeo(): THREE.BufferGeometry {
+  if (!_npcGeo.pedArm) {
+    const g = new THREE.BoxGeometry(0.11, 0.5, 0.11);
+    g.translate(0, -0.22, 0);
+    _npcGeo.pedArm = markShared(g);
+  }
+  return _npcGeo.pedArm;
+}
+
+function getNpcJoggerArmGeo(): THREE.BufferGeometry {
+  if (!_npcGeo.joggerArm) {
+    const upper = new THREE.BoxGeometry(0.105, 0.28, 0.105);
+    const forearm = new THREE.BoxGeometry(0.095, 0.26, 0.095);
+    _npcGeo.joggerArm = markShared(
+      mergeColoredParts([
+        { geo: upper, color: '#ffffff', pos: [0, -0.13, 0], disposeGeo: true },
+        { geo: forearm, color: '#ffffff', pos: [0, -0.27, -0.11], rot: [1.15, 0, 0], disposeGeo: true },
+      ]),
+    );
+  }
+  return _npcGeo.joggerArm;
+}
 
 let _leashLineMat: THREE.LineBasicMaterial | null = null;
 const _npcMergedMat = markShared(new THREE.MeshLambertMaterial({ vertexColors: true }));
@@ -727,16 +752,19 @@ function getNpcBodyGeometry(kind: NpcKind, color: string): THREE.BufferGeometry 
   const rightArmMat = makeTransformMatrix(0.26, 1.28, personZ, rightArmRotX);
   const armOffsetMat = makeTransformMatrix(0, -0.22, 0);
 
-  parts.push({
-    geo: armGeo,
-    color: coatColor,
-    matrix: leftArmMat.clone().multiply(armOffsetMat),
-  });
-  parts.push({
-    geo: armGeo,
-    color: coatColor,
-    matrix: rightArmMat.clone().multiply(armOffsetMat),
-  });
+  const hasArticulatedArms = kind === 'jogger' || kind === 'pedestrian';
+  if (!hasArticulatedArms) {
+    parts.push({
+      geo: armGeo,
+      color: coatColor,
+      matrix: leftArmMat.clone().multiply(armOffsetMat),
+    });
+    parts.push({
+      geo: armGeo,
+      color: coatColor,
+      matrix: rightArmMat.clone().multiply(armOffsetMat),
+    });
+  }
 
   const addCanvasTote = (side: -1 | 1) => {
     const toteColor = toteColors[(seed >> 1) % toteColors.length];
@@ -965,6 +993,25 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
 
   person.add(leftLeg, rightLeg);
 
+  let leftArm: THREE.Group | null = null;
+  let rightArm: THREE.Group | null = null;
+  if (kind === 'jogger' || kind === 'pedestrian') {
+    const armGeo = kind === 'jogger' ? getNpcJoggerArmGeo() : getNpcPedArmGeo();
+    const armMat = lambertMat(color);
+    leftArm = new THREE.Group();
+    leftArm.position.set(-0.26, 1.28, 0);
+    leftArm.add(new THREE.Mesh(armGeo, armMat));
+
+    rightArm = new THREE.Group();
+    rightArm.position.set(0.26, 1.28, 0);
+    rightArm.add(new THREE.Mesh(armGeo, armMat));
+
+    person.add(leftArm, rightArm);
+    if (kind === 'jogger') {
+      person.rotation.x = -0.10;
+    }
+  }
+
   // Single merged draw call for torso, head, hair, posed arms, accessories, and props
   const bodyMesh = new THREE.Mesh(getNpcBodyGeometry(kind, color), _npcMergedMat);
   const isPropNpc = kind === 'dogwalker' || kind === 'bike' || kind === 'stroller_parent';
@@ -996,6 +1043,14 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
       const swing = Math.sin(phase) * (kind === 'jogger' ? 0.65 : kind === 'bike' ? 0.2 : 0.4);
       leftLeg.rotation.x = swing;
       rightLeg.rotation.x = -swing;
+
+      if (leftArm && rightArm) {
+        const armAmp = kind === 'jogger' ? 0.72 : 0.45;
+        const armBias = kind === 'jogger' ? 0.38 : 0;
+        // Opposite phase to legs (positive rx swings downward arm forward toward -Z)
+        leftArm.rotation.x = -swing * armAmp + armBias;
+        rightArm.rotation.x = swing * armAmp + armBias;
+      }
 
       if (kind === 'jogger') {
         person.position.y = Math.abs(Math.sin(phase)) * 0.06;

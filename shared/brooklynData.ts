@@ -77,7 +77,7 @@ export const NEIGHBORHOODS: NeighborhoodDef[] = [
       { id: 'wb-bedford-n4', label: 'Bedford Ave & N 4th St', lng: -73.95852, lat: 40.7165, bearing: 25 },
       { id: 'wb-domino', label: 'Domino Park & River St', lng: -73.96759, lat: 40.71469, bearing: 20 },
       { id: 'wb-north-wythe', label: 'Wythe Ave & N 10th St', lng: -73.95863, lat: 40.72124, bearing: 205 },
-      { id: 'wb-mccarren', label: 'McCarren Park & Union Ave', lng: -73.9525, lat: 40.72, bearing: -40 },
+      { id: 'wb-mccarren', label: 'McCarren Park & Union Ave', lng: -73.9525, lat: 40.72, bearing: 82 },
       { id: 'wb-broadway', label: 'Southside Broadway & Berry', lng: -73.96379, lat: 40.71027, bearing: 65 },
     ],
   },

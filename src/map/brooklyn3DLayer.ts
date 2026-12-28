@@ -52,6 +52,11 @@ import {
   type FortGreeneParkHandle,
 } from './fortGreenePark';
 import {
+  createMcCarrenPark,
+  isMcCarrenParkClearZone,
+  type McCarrenParkHandle,
+} from './mccarrenPark';
+import {
   DOWNTOWN_BROOKLYN_CUSTOM_BINS,
   createDowntownBrooklynSkyline,
   type DowntownBrooklynSkylineHandle,
@@ -849,6 +854,8 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private fortGreeneElevSamples: [number, number, number] = [0, 0, 0];
   private playgrounds: BrooklynPlaygroundsHandle | null = null;
   private playgroundElevSamples: number[] = [];
+  private mccarrenPark: McCarrenParkHandle | null = null;
+  private mccarrenElevSamples: [number, number, number] = [0, 0, 0];
   private time = 0;
 
   // Preallocated scratch objects for zero-alloc frustum culling, tree matrices, and NPC/remote sync
@@ -1099,6 +1106,15 @@ if (uCanopyFadeOn > 0.5) {
       this.scene.add(this.playgrounds.group);
     }
 
+    // Add bespoke McCarren Park (400m Running Track, Turf Soccer Field, Bleachers, Calisthenics, Market, Articulated Crowd)
+    if (!this.mccarrenPark) {
+      this.mccarrenElevSamples = this.readMcCarrenElevSamples();
+      this.mccarrenPark = createMcCarrenPark((lng, lat) =>
+        this.elevationField?.getTerrainY(lng, lat) ?? 0,
+      );
+      this.scene.add(this.mccarrenPark.group);
+    }
+
     // Initial local parent+stroller
     this.ensureLocalEntity(this.localGearId);
   }
@@ -1142,6 +1158,8 @@ if (uCanopyFadeOn > 0.5) {
     this.fortGreenePark = null;
     this.playgrounds?.dispose();
     this.playgrounds = null;
+    this.mccarrenPark?.dispose();
+    this.mccarrenPark = null;
     this.downtownSkyline?.dispose();
     this.downtownSkyline = null;
     this.venueHighlightCache.clear();
@@ -2098,6 +2116,9 @@ if (uCanopyFadeOn > 0.5) {
     // 6. Re-ground Brooklyn neighborhood playgrounds if DEM terrain settled
     this.checkRegroundPlaygrounds();
 
+    // 7. Re-ground McCarren Park if DEM terrain settled
+    this.checkRegroundMcCarren();
+
     this.map?.triggerRepaint();
   }
 
@@ -2233,6 +2254,42 @@ if (uCanopyFadeOn > 0.5) {
       this.elevationField?.getTerrainY(lng, lat) ?? 0,
     );
     this.scene.add(this.playgrounds.group);
+    this.map?.triggerRepaint();
+  }
+
+  private static readonly MCCARREN_ELEV_POINTS: ReadonlyArray<readonly [number, number]> = [
+    [-73.951356, 40.720045], // Track Center
+    [-73.95248, 40.72038],   // Farmers Market / Union Ave
+    [-73.95085, 40.71985],   // East Bleachers / Lorimer St
+  ];
+
+  private readMcCarrenElevSamples(): [number, number, number] {
+    const pts = Brooklyn3DLayer.MCCARREN_ELEV_POINTS;
+    return [
+      this.elevationField?.getTerrainY(pts[0][0], pts[0][1]) ?? 0,
+      this.elevationField?.getTerrainY(pts[1][0], pts[1][1]) ?? 0,
+      this.elevationField?.getTerrainY(pts[2][0], pts[2][1]) ?? 0,
+    ];
+  }
+
+  private checkRegroundMcCarren(): void {
+    if (!this.mccarrenPark || !this.elevationField) return;
+    const live = this.readMcCarrenElevSamples();
+    let drifted = false;
+    for (let i = 0; i < 3; i++) {
+      if (live[i] > 0.05 && Math.abs(live[i] - this.mccarrenElevSamples[i]) > 0.35) {
+        drifted = true;
+        break;
+      }
+    }
+    if (!drifted) return;
+    this.scene.remove(this.mccarrenPark.group);
+    this.mccarrenPark.dispose();
+    this.mccarrenElevSamples = live;
+    this.mccarrenPark = createMcCarrenPark((lng, lat) =>
+      this.elevationField?.getTerrainY(lng, lat) ?? 0,
+    );
+    this.scene.add(this.mccarrenPark.group);
     this.map?.triggerRepaint();
   }
 
@@ -2696,6 +2753,7 @@ if (uCanopyFadeOn > 0.5) {
         if (isProspectParkClearZone(lng, lat)) continue;
         if (isFortGreeneParkClearZone(lng, lat)) continue;
         if (isBrooklynPlaygroundClearZone(lng, lat)) continue;
+        if (isMcCarrenParkClearZone(lng, lat)) continue;
         if (this.buildingStore.isInsideAnyBuilding(lng, lat, 1.8)) continue;
 
         const pos = lngLatToLocal(lng, lat);
@@ -3110,6 +3168,20 @@ if (uCanopyFadeOn > 0.5) {
         this.cameraMode,
       );
     }
+
+    // 11. McCarren Park (400m Track, Turf Soccer Field, Bleachers, Market) + articulated crowd
+    if (this.mccarrenPark && this.mccarrenPark.group.visible) {
+      if (this.npcFrameCounter % 30 === 0) {
+        this.checkRegroundMcCarren();
+      }
+      this.mccarrenPark.animate(
+        dt,
+        this.time,
+        this.lastPlayerLocal.x,
+        this.lastPlayerLocal.z,
+        this.cameraMode,
+      );
+    }
   }
 
   public render(_gl: WebGLRenderingContext, args: CustomRenderMethodInput): void {
@@ -3367,6 +3439,35 @@ if (uCanopyFadeOn > 0.5) {
         if (vis) anyPgVisible = true;
       }
       this.playgrounds.group.visible = anyPgVisible;
+    }
+
+    // 13. Cull McCarren Park sub-zones (Track/Infield, Bleachers/Market/Lawn, Articulated Crowd)
+    if (this.mccarrenPark) {
+      let anyMcVisible = false;
+      const mcTrackDistSq = mode === 'third-person' ? 1600 * 1600 : 2600 * 2600;
+      const lawnDistSq = mode === 'third-person' ? 900 * 900 : 1800 * 1800;
+      const crowdDistSq = mode === 'third-person' ? 550 * 550 : 1000 * 1000;
+      for (let i = 0; i < this.mccarrenPark.subZones.length; i++) {
+        const sz = this.mccarrenPark.subZones[i];
+        let vis = false;
+        if (sz.kind === 'crowd') {
+          vis =
+            mode !== 'overhead' &&
+            boxDistSqXZ(px, pz, sz.bounds) <= crowdDistSq &&
+            this.tmpFrustum.intersectsBox(sz.bounds);
+        } else if (sz.kind === 'lawn') {
+          vis =
+            boxDistSqXZ(px, pz, sz.bounds) <= lawnDistSq &&
+            this.tmpFrustum.intersectsBox(sz.bounds);
+        } else {
+          vis =
+            boxDistSqXZ(px, pz, sz.bounds) <= mcTrackDistSq &&
+            this.tmpFrustum.intersectsBox(sz.bounds);
+        }
+        sz.object.visible = vis;
+        if (vis) anyMcVisible = true;
+      }
+      this.mccarrenPark.group.visible = anyMcVisible;
     }
 
     this.renderer.resetState();

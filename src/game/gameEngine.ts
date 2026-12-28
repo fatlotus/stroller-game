@@ -42,6 +42,7 @@ import { resolveBqeCollision } from '../map/bqePromenade';
 import { BrooklynMap, type CameraMode, type GroundMode, type LookAngle } from '../map/brooklynMap';
 import { WATERFRONT_PIER_ZONES, getWaterfrontSubZone } from '../map/brooklynWaterfront';
 import { getFortGreeneSubZone } from '../map/fortGreenePark';
+import { getMcCarrenSubZone } from '../map/mccarrenPark';
 import { MultiplayerClient } from '../network/multiplayerClient';
 import { TrackRecorder } from '../telemetry/trackRecorder';
 import { BuildingStore } from './buildingStore';
@@ -2930,7 +2931,11 @@ export class GameEngine {
       this.neighborhood === 'fort-greene'
         ? getFortGreeneSubZone(this.lng, this.lat)
         : null;
-    const subZone = wfZone?.label ?? fgZone ?? null;
+    const mcZone =
+      this.neighborhood === 'williamsburg'
+        ? getMcCarrenSubZone(this.lng, this.lat)
+        : null;
+    const subZone = wfZone?.label ?? fgZone ?? mcZone ?? null;
     const onPierLabel = wfZone?.onPier ? wfZone.label : null;
 
     this.ui.onHudUpdate({
