@@ -122,6 +122,8 @@ export class HudController {
   private wakeBarFill = el('wake-bar-fill');
   private energyPct = el('energy-pct');
   private energyBarFill = el('energy-bar-fill');
+  private diaperStatusPill = el('diaper-status-pill');
+  private diaperBarFill = el('diaper-bar-fill');
   private radarGearName = el('radar-gear-name');
   private elevChip = el('elev-chip');
   private radarSpeed = el('radar-speed');
@@ -134,6 +136,11 @@ export class HudController {
   private burpTimer = el('burp-timer');
   private meltdownWarning = el('meltdown-warning');
   private meltdownTimer = el('meltdown-timer');
+  private diaperWarning = el('diaper-warning');
+  private diaperWarningTitle = el('diaper-warning-title');
+  private diaperWarningTimer = el('diaper-warning-timer');
+  private diaperWarningArrow = el('diaper-warning-arrow');
+  private diaperWarningTarget = el('diaper-warning-target');
   private mpFeed = el('mp-feed');
   private toastLayer = el('toast-layer');
   private cinematicBanner = el('cinematic-banner');
@@ -159,6 +166,7 @@ export class HudController {
 
   private venueModal = el('venue-modal');
   private venueModalImg = el<HTMLImageElement>('venue-modal-img');
+  private venueModalChanging = el('venue-modal-changing');
   private venueModalHotspot = el('venue-modal-hotspot');
   private venueActionsList = el('venue-actions-list');
   private gearModal = el('gear-modal');
@@ -166,6 +174,9 @@ export class HudController {
   private pauseOverlay = el('pause-overlay');
   private resumeGameBtn = el<HTMLButtonElement>('resume-game-btn');
   private gameOverModal = el('gameover-modal');
+  private gameOverCard = document.querySelector('#gameover-modal .gameover-card') as HTMLElement;
+  private goEyebrow = el('gameover-eyebrow');
+  private goTitle = el('gameover-title');
   private goSubtitle = el('gameover-subtitle');
   private goRunScore = el('go-run-score');
   private goHighScore = el('go-high-score');
@@ -564,6 +575,7 @@ export class HudController {
     this.venueModalImg.src = venue.image;
     el('venue-modal-cat').textContent = meta.label.toUpperCase();
     el('venue-modal-cat').style.background = meta.color;
+    this.venueModalChanging.classList.toggle('hidden', !venue.hasChangingTable);
     el('venue-modal-errand').classList.toggle('hidden', !activeErrand);
     this.setToggle('vmHotspotHide', this.venueModalHotspot, 'hidden', !isHotSpot);
     const pdPill = el('venue-modal-playdate');
@@ -605,11 +617,17 @@ export class HudController {
     const list = this.venueActionsList;
     list.innerHTML = '';
     const isHotSpot = this.isVenueHotSpot(venue.id, hotSpotVenueId);
+    const diaperStatus = this.engine?.getDiaperStatus() ?? 'clean';
+    const diaperTimer = this.engine?.getDiaperTimer() ?? null;
+    const diaperEmergency = diaperStatus !== 'clean';
+    const isClutch = diaperEmergency && (diaperTimer ?? 99) <= 15;
 
     for (const action of venue.actions) {
-      const cdSec = this.engine?.getActionCooldownRemainingSec(venue.id, action.id) ?? 0;
+      const isDiaper = Boolean(action.isDiaperChange);
+      const rawCdSec = this.engine?.getActionCooldownRemainingSec(venue.id, action.id) ?? 0;
+      const cdSec = isDiaper && diaperEmergency ? 0 : rawCdSec;
       const onCooldown = cdSec > 0;
-      const locked = !onCooldown && angryStars > action.maxStarsAllowed;
+      const locked = !onCooldown && !(isDiaper && diaperEmergency) && angryStars > action.maxStarsAllowed;
       const completesErrand = Boolean(activeErrand && !action.isCare);
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -617,6 +635,8 @@ export class HudController {
         'venue-action-btn',
         onCooldown ? 'on-cooldown' : '',
         completesErrand && !onCooldown ? 'errand-action' : '',
+        isDiaper ? 'diaper-action' : '',
+        isDiaper && diaperEmergency ? 'diaper-urgent' : '',
       ]
         .filter(Boolean)
         .join(' ');
@@ -624,7 +644,9 @@ export class HudController {
 
       const subtitle = onCooldown
         ? 'On cooldown — explore another Brooklyn spot!'
-        : action.subtitle;
+        : isDiaper && !diaperEmergency
+          ? 'Baby is clean — do a quick preventive check to stay ahead.'
+          : action.subtitle;
       const badgeClass = onCooldown
         ? 'va-cooldown'
         : locked
@@ -636,24 +658,35 @@ export class HudController {
         ? `COOLDOWN ${formatMmSs(cdSec)}`
         : locked
           ? `REQUIRES ≤ ${action.maxStarsAllowed}★`
-          : action.angryDelta < 0
-            ? `${action.angryDelta.toFixed(1)}★ CALM`
-            : `+${action.angryDelta.toFixed(1)}★ RISK`;
-      const previewPts = this.computeActionPreviewPoints(
-        action.socialPoints,
-        isHotSpot,
-        Boolean(venue.hasStairs),
-        Boolean(action.isCare),
-      );
+          : isDiaper && !diaperEmergency
+            ? '-0.3★ FRESH'
+            : action.angryDelta < 0
+              ? `${action.angryDelta.toFixed(1)}★ CALM`
+              : `+${action.angryDelta.toFixed(1)}★ RISK`;
+      const previewPts = isDiaper
+        ? diaperEmergency
+          ? this.computeActionPreviewPoints(isClutch ? 350 : action.socialPoints, isHotSpot, false, true)
+          : Math.round(60 * (GEAR_BY_ID[this.latestGearId]?.socialBonus ?? 1))
+        : this.computeActionPreviewPoints(
+            action.socialPoints,
+            isHotSpot,
+            Boolean(venue.hasStairs),
+            Boolean(action.isCare),
+          );
 
       const errandTag =
         completesErrand && !onCooldown
           ? `<span class="va-errand-tag">✓ COMPLETES ERRAND (+${activeErrand!.rewardPts})</span>`
           : '';
+      const diaperTag = isDiaper
+        ? diaperEmergency
+          ? `<span class="va-diaper-tag">CHANGING TABLE · ${Math.ceil(diaperTimer ?? 0)}s LEFT</span>`
+          : `<span class="va-diaper-tag clean">CHANGING TABLE</span>`
+        : '';
 
       btn.innerHTML = `
         <div class="va-left">
-          <strong>${action.label} ${errandTag}</strong>
+          <strong>${action.label} ${errandTag}${diaperTag}</strong>
           <small>${subtitle}</small>
         </div>
         <div class="va-right">
@@ -679,18 +712,26 @@ export class HudController {
     const list = this.venueActionsList;
     const isHotSpot = this.isVenueHotSpot(venue.id, hotSpotVenueId);
     const activeErrand = this.engine?.getActiveErrandForVenue(venue.id) ?? null;
+    const diaperStatus = this.engine?.getDiaperStatus() ?? 'clean';
+    const diaperTimer = this.engine?.getDiaperTimer() ?? null;
+    const diaperEmergency = diaperStatus !== 'clean';
+    const isClutch = diaperEmergency && (diaperTimer ?? 99) <= 15;
     for (const action of venue.actions) {
       const btn = list.querySelector<HTMLButtonElement>(`[data-action-id="${action.id}"]`);
       if (!btn) continue;
-      const cdSec = this.engine?.getActionCooldownRemainingSec(venue.id, action.id) ?? 0;
+      const isDiaper = Boolean(action.isDiaperChange);
+      const rawCdSec = this.engine?.getActionCooldownRemainingSec(venue.id, action.id) ?? 0;
+      const cdSec = isDiaper && diaperEmergency ? 0 : rawCdSec;
       const onCooldown = cdSec > 0;
-      const locked = !onCooldown && angryStars > action.maxStarsAllowed;
+      const locked = !onCooldown && !(isDiaper && diaperEmergency) && angryStars > action.maxStarsAllowed;
       const completesErrand = Boolean(activeErrand && !action.isCare);
 
       btn.className = [
         'venue-action-btn',
         onCooldown ? 'on-cooldown' : '',
         completesErrand && !onCooldown ? 'errand-action' : '',
+        isDiaper ? 'diaper-action' : '',
+        isDiaper && diaperEmergency ? 'diaper-urgent' : '',
       ]
         .filter(Boolean)
         .join(' ');
@@ -700,11 +741,30 @@ export class HudController {
       if (small) {
         small.textContent = onCooldown
           ? 'On cooldown — explore another Brooklyn spot!'
-          : action.subtitle;
+          : isDiaper && !diaperEmergency
+            ? 'Baby is clean — do a quick preventive check to stay ahead.'
+            : action.subtitle;
       }
       const pts = btn.querySelector('.va-pts');
       if (pts) {
-        pts.textContent = `+${this.computeActionPreviewPoints(action.socialPoints, isHotSpot, Boolean(venue.hasStairs), Boolean(action.isCare))} PTS`;
+        const previewPts = isDiaper
+          ? diaperEmergency
+            ? this.computeActionPreviewPoints(isClutch ? 350 : action.socialPoints, isHotSpot, false, true)
+            : Math.round(60 * (GEAR_BY_ID[this.latestGearId]?.socialBonus ?? 1))
+          : this.computeActionPreviewPoints(
+              action.socialPoints,
+              isHotSpot,
+              Boolean(venue.hasStairs),
+              Boolean(action.isCare),
+            );
+        pts.textContent = `+${previewPts} PTS`;
+      }
+      const tag = btn.querySelector('.va-diaper-tag');
+      if (tag && isDiaper) {
+        tag.className = diaperEmergency ? 'va-diaper-tag' : 'va-diaper-tag clean';
+        tag.textContent = diaperEmergency
+          ? `CHANGING TABLE · ${Math.ceil(diaperTimer ?? 0)}s LEFT`
+          : 'CHANGING TABLE';
       }
       const badge = btn.querySelector('.va-right > span:last-child');
       if (badge) {
@@ -719,9 +779,11 @@ export class HudController {
           ? `COOLDOWN ${formatMmSs(cdSec)}`
           : locked
             ? `REQUIRES ≤ ${action.maxStarsAllowed}★`
-            : action.angryDelta < 0
-              ? `${action.angryDelta.toFixed(1)}★ CALM`
-              : `+${action.angryDelta.toFixed(1)}★ RISK`;
+            : isDiaper && !diaperEmergency
+              ? '-0.3★ FRESH'
+              : action.angryDelta < 0
+                ? `${action.angryDelta.toFixed(1)}★ CALM`
+                : `+${action.angryDelta.toFixed(1)}★ RISK`;
       }
     }
   }
@@ -862,6 +924,8 @@ export class HudController {
     this.setTransform('angryBar', this.angryBarFill, `scaleX(${angryRatio.toFixed(3)})`);
 
     this.setToggle('pauseHide', this.pauseOverlay, 'hidden', !snap.paused || snap.gameOver);
+    const diaperUrgent = snap.diaperStatus === 'urgent';
+    const diaperNeeded = snap.diaperStatus !== 'clean';
     this.setClass(
       'vignette',
       this.alertVignette,
@@ -869,17 +933,41 @@ export class HudController {
         ? ''
         : snap.angryStars >= 4
           ? 'level-4'
-          : snap.angryStars >= 3
+          : snap.angryStars >= 3 || diaperUrgent
             ? 'level-3'
             : '',
     );
-    this.setToggle('radarAlert', this.radarFrame, 'alert', snap.angryStars >= 3);
+    this.setToggle('radarAlert', this.radarFrame, 'alert', snap.angryStars >= 3 || diaperUrgent);
 
     if (snap.meltdownTimer !== null && !snap.paused && !snap.gameOver) {
       this.setToggle('mdHide', this.meltdownWarning, 'hidden', false);
       this.setText('mdTimer', this.meltdownTimer, String(Math.ceil(snap.meltdownTimer)));
     } else {
       this.setToggle('mdHide', this.meltdownWarning, 'hidden', true);
+    }
+
+    if (diaperNeeded && snap.diaperTimer !== null && !snap.paused && !snap.gameOver) {
+      this.setToggle('dwHide', this.diaperWarning, 'hidden', false);
+      this.setToggle('dwUrgent', this.diaperWarning, 'urgent', diaperUrgent);
+      this.setText(
+        'dwTitle',
+        this.diaperWarningTitle,
+        diaperUrgent ? 'CODE BROWN IMMINENT' : 'DIAPER CHANGE NEEDED',
+      );
+      this.setText('dwTimer', this.diaperWarningTimer, String(Math.ceil(snap.diaperTimer)));
+      this.setTransform(
+        'dwArrow',
+        this.diaperWarningArrow,
+        `rotate(${(snap.nearestChangingArrowDeg - 90).toFixed(1)}deg)`,
+      );
+      const targetName = snap.nearestChangingVenueName ?? 'Changing Table';
+      this.setText(
+        'dwTarget',
+        this.diaperWarningTarget,
+        `${targetName} · ${Math.round(snap.nearestChangingDistM)}m`,
+      );
+    } else {
+      this.setToggle('dwHide', this.diaperWarning, 'hidden', true);
     }
 
     this.setText('score', this.scoreReadout, snap.score.toLocaleString());
@@ -907,6 +995,23 @@ export class HudController {
       'energyBarCls',
       this.energyBarFill,
       `thin-bar-fill ${snap.outOfCoffee ? 'empty' : snap.jogging ? 'draining' : 'sage'}`,
+    );
+
+    const diaperSec = Math.ceil(snap.diaperTimer ?? 0);
+    const diaperLabel =
+      snap.diaperStatus === 'clean'
+        ? 'CLEAN'
+        : snap.diaperStatus === 'urgent'
+          ? `BLOWOUT ${diaperSec}s`
+          : `CHANGE ${diaperSec}s`;
+    this.setText('diaperPill', this.diaperStatusPill, diaperLabel);
+    this.setClass('diaperPillCls', this.diaperStatusPill, `diaper-pill ${snap.diaperStatus}`);
+    const diaperRatio = Math.max(0, Math.min(1, snap.diaperProgress));
+    this.setTransform('diaperBar', this.diaperBarFill, `scaleX(${diaperRatio.toFixed(3)})`);
+    this.setClass(
+      'diaperBarCls',
+      this.diaperBarFill,
+      `thin-bar-fill ${snap.diaperStatus === 'urgent' ? 'danger' : snap.diaperStatus === 'needed' ? 'gold' : 'sky'}`,
     );
 
     this.setText('radarGear', this.radarGearName, GEAR_BY_ID[snap.gearId].shortName);
@@ -999,6 +1104,8 @@ export class HudController {
           ? ' • STAIRS (+20%)'
           : ' • STAIRS'
         : '';
+      const hasTable = Boolean(snap.nearestVenue.hasChangingTable);
+      const tableTag = hasTable ? ' • CHANGING TABLE' : '';
       const hotSuffix = this.isVenueHotSpot(snap.nearestVenue.id, snap.hotSpot.venueId)
         ? ' (2× HOT SPOT)'
         : '';
@@ -1010,11 +1117,13 @@ export class HudController {
       this.setText(
         'vpMeta',
         this.venuePromptMeta,
-        activeErrand
-          ? `★ ERRAND: ${activeErrand.taskLabel}${stairTag} • Press E${hotSuffix}`
-          : snap.venueCooldownSec > 0
-            ? `${cat}${stairTag} • Visited recently (${formatMmSs(snap.venueCooldownSec)})${hotSuffix}`
-            : `${cat}${stairTag} • Press E to enter${hotSuffix}`,
+        diaperNeeded && hasTable
+          ? `★ CHANGING TABLE • Press E to Change Diaper!${hotSuffix}`
+          : activeErrand
+            ? `★ ERRAND: ${activeErrand.taskLabel}${stairTag}${tableTag} • Press E${hotSuffix}`
+            : snap.venueCooldownSec > 0
+              ? `${cat}${stairTag}${tableTag} • Visited recently (${formatMmSs(snap.venueCooldownSec)})${hotSuffix}`
+              : `${cat}${stairTag}${tableTag} • Press E to enter${hotSuffix}`,
       );
       this.setToggle('vpHide', this.venuePrompt, 'hidden', false);
     } else {
@@ -1267,9 +1376,17 @@ export class HudController {
     this.cinematicBanner.classList.add('hidden');
     this.pauseOverlay.classList.add('hidden');
     this.meltdownWarning.classList.add('hidden');
+    this.diaperWarning.classList.add('hidden');
     this.burpCallout.classList.add('hidden');
     this.venuePrompt.classList.add('hidden');
     this.closeModals();
+
+    const isBlowout = summary.reason === 'diaper';
+    this.gameOverCard.classList.toggle('is-blowout', isBlowout);
+    this.goEyebrow.textContent = isBlowout
+      ? 'CODE BROWN · DIAPER BLOWOUT · RUN OVER'
+      : '4★ BABY MELTDOWN · RUN OVER';
+    this.goTitle.textContent = isBlowout ? 'BLOWOUT!' : 'MELTDOWN';
 
     const hoodName = NEIGHBORHOOD_BY_ID[summary.neighborhood]?.name ?? summary.neighborhood;
     const gearName = GEAR_BY_ID[summary.gearId]?.name ?? summary.gearId;
@@ -1310,8 +1427,11 @@ export class HudController {
     this.goStatLists.textContent = `${summary.listsCleared} ${summary.listsCleared === 1 ? 'list' : 'lists'} cleared`;
     this.goStatVenues.textContent = String(summary.venuesVisited);
     this.goStatPlaydates.textContent = `${summary.playdatesHad} ${summary.playdatesHad === 1 ? 'playdate' : 'playdates'}`;
-    this.goStatCare.textContent = String(summary.feedsCompleted + summary.burpsLanded);
-    this.goStatCareDetail.textContent = `${summary.feedsCompleted} ${summary.feedsCompleted === 1 ? 'feed' : 'feeds'} · ${summary.burpsLanded} ${summary.burpsLanded === 1 ? 'burp' : 'burps'}`;
+    const diapersCount = summary.diapersChanged ?? 0;
+    this.goStatCare.textContent = String(
+      summary.feedsCompleted + summary.burpsLanded + diapersCount,
+    );
+    this.goStatCareDetail.textContent = `${summary.feedsCompleted} ${summary.feedsCompleted === 1 ? 'feed' : 'feeds'} · ${summary.burpsLanded} ${summary.burpsLanded === 1 ? 'burp' : 'burps'} · ${diapersCount} ${diapersCount === 1 ? 'change' : 'changes'}`;
     this.goStatNaps.textContent = String(summary.napsAchieved);
     this.goStatDistance.textContent =
       summary.distanceMeters >= 1000

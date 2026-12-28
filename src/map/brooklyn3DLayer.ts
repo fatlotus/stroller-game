@@ -1,6 +1,10 @@
 import maplibregl, { type CustomLayerInterface, type CustomRenderMethodInput } from 'maplibre-gl';
 import * as THREE from 'three';
-import { VENUES, VENUE_CATEGORY_META } from '../../shared/brooklynData';
+import {
+  CHANGING_TABLE_VENUE_IDS,
+  VENUES,
+  VENUE_CATEGORY_META,
+} from '../../shared/brooklynData';
 import type {
   BakedTreeTuple,
   BuildingStyle,
@@ -865,7 +869,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private tmpTreeDummy = new THREE.Object3D();
   private tmpRemoteIds = new Set<string>();
   private tmpNpcLocal: Point2D = { x: 0, z: 0 };
-  private venueHighlightCache = new Map<string, 'normal' | 'hotspot' | 'errand'>();
+  private venueHighlightCache = new Map<string, 'normal' | 'hotspot' | 'errand' | 'diaper'>();
   private lastCssW = 0;
   private lastCssH = 0;
   private modalPaused = false;
@@ -889,6 +893,7 @@ export class Brooklyn3DLayer implements CustomLayerInterface {
   private lastCutawayOn = false;
   private hotSpotVenueSet = new Set<string>();
   private errandVenueSet = new Set<string>();
+  private diaperNeeded = false;
   private npcFrameCounter = 0;
   private parkTreeCheckCounter = 0;
   private pendingTileChunks: PendingBuildingChunk[] = [];
@@ -2810,8 +2815,10 @@ if (uCanopyFadeOn > 0.5) {
     cutawayOn = false,
     cameraMode?: 'third-person' | 'chase' | 'overhead',
     errandVenueIds?: ReadonlySet<string> | null,
+    diaperNeeded = false,
   ): void {
     this.time += dt;
+    this.diaperNeeded = diaperNeeded;
     if (cameraMode) {
       this.cameraMode = cameraMode;
     }
@@ -3058,13 +3065,16 @@ if (uCanopyFadeOn > 0.5) {
       }
     }
 
-    // 4. Venue Beacons animation + Hot Spot / Errand highlight (only update highlight when state changes)
+    // 4. Venue Beacons animation + Hot Spot / Errand / Diaper highlight (only update highlight when state changes)
     for (const [id, handle] of this.venueBeacons.entries()) {
-      const nextState: 'normal' | 'hotspot' | 'errand' = this.errandVenueSet.has(id)
-        ? 'errand'
-        : this.hotSpotVenueSet.has(id)
-          ? 'hotspot'
-          : 'normal';
+      const nextState: 'normal' | 'hotspot' | 'errand' | 'diaper' =
+        this.diaperNeeded && CHANGING_TABLE_VENUE_IDS.has(id)
+          ? 'diaper'
+          : this.errandVenueSet.has(id)
+            ? 'errand'
+            : this.hotSpotVenueSet.has(id)
+              ? 'hotspot'
+              : 'normal';
       if (this.venueHighlightCache.get(id) !== nextState) {
         this.venueHighlightCache.set(id, nextState);
         handle.setHighlight(nextState);
@@ -3280,7 +3290,10 @@ if (uCanopyFadeOn > 0.5) {
       const pos = handle.group.position;
       const dx = pos.x - px;
       const dz = pos.z - pz;
-      const isHighlighted = this.hotSpotVenueSet.has(id) || this.errandVenueSet.has(id);
+      const isHighlighted =
+        this.hotSpotVenueSet.has(id) ||
+        this.errandVenueSet.has(id) ||
+        (this.diaperNeeded && CHANGING_TABLE_VENUE_IDS.has(id));
       const maxSq = isHighlighted ? beaconHotSq : beaconNormalSq;
       const visible =
         dx * dx + dz * dz <= maxSq &&

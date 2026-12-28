@@ -1,6 +1,7 @@
-import type { GearId, LeaderboardEntry, NeighborhoodId } from '../../shared/types';
+import type { GameOverReason, GearId, LeaderboardEntry, NeighborhoodId } from '../../shared/types';
 
 export interface GameOverSummary {
+  reason: GameOverReason;
   playerName: string;
   neighborhood: NeighborhoodId;
   gearId: GearId;
@@ -13,6 +14,7 @@ export interface GameOverSummary {
   listsCleared: number;
   feedsCompleted: number;
   burpsLanded: number;
+  diapersChanged: number;
   napsAchieved: number;
   playdatesHad: number;
   distanceMeters: number;

@@ -129,4 +129,21 @@ export class SoundEngine {
     this.tone(783.99, 0.24, 'triangle', 0.09, 783.99, 0.2);
     this.tone(1046.5, 0.52, 'sine', 0.1, 1046.5, 0.3);
   }
+
+  public diaperAlert(urgent: boolean): void {
+    if (urgent) {
+      this.tone(520, 0.12, 'sawtooth', 0.065, 390, 0);
+      this.tone(620, 0.12, 'sawtooth', 0.065, 440, 0.14);
+      this.tone(520, 0.14, 'sawtooth', 0.065, 350, 0.28);
+    } else {
+      this.tone(392, 0.16, 'triangle', 0.07, 329.63, 0);
+      this.tone(440, 0.2, 'triangle', 0.07, 349.23, 0.14);
+    }
+  }
+
+  public diaperChanged(): void {
+    this.tone(587.33, 0.12, 'sine', 0.07, 659.25, 0);
+    this.tone(783.99, 0.14, 'triangle', 0.07, 783.99, 0.09);
+    this.tone(987.77, 0.28, 'sine', 0.08, 1046.5, 0.18);
+  }
 }

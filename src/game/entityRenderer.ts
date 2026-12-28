@@ -47,6 +47,8 @@ export interface LocalRenderState {
   hotSpotVenueIds?: ReadonlySet<string> | string[];
   errandVenueIds?: ReadonlySet<string> | string[];
   trackedErrandVenueId?: string | null;
+  diaperNeeded?: boolean;
+  nearestChangingVenueId?: string | null;
   nearestVenueId: string | null;
   inVenueId: string | null;
   pointerSteer?: PointerSteerIndicator | null;
@@ -186,7 +188,7 @@ export class EntityRenderer {
       Boolean(local.pointerSteer?.active);
     const overlayKey = isAnimatedOverlay
       ? ''
-      : `${w}x${h}|${Math.round(local.lng * 1e5)},${Math.round(local.lat * 1e5)}|${Math.round(camCenter.lng * 1e6)},${Math.round(camCenter.lat * 1e6)}|${bearingDeg.toFixed(2)},${pitchDeg.toFixed(2)},${zoom.toFixed(3)}|${mapEngine.cameraMode}|${fastProject ? 1 : 0}:${fastProjectReady ? 1 : 0}|${mapEngine.isFlying() ? 1 : 0}|${local.nearestVenueId ?? ''}|${hsKey}|${errKey}|${remoteKey}`;
+      : `${w}x${h}|${Math.round(local.lng * 1e5)},${Math.round(local.lat * 1e5)}|${Math.round(camCenter.lng * 1e6)},${Math.round(camCenter.lat * 1e6)}|${bearingDeg.toFixed(2)},${pitchDeg.toFixed(2)},${zoom.toFixed(3)}|${mapEngine.cameraMode}|${fastProject ? 1 : 0}:${fastProjectReady ? 1 : 0}|${mapEngine.isFlying() ? 1 : 0}|${local.nearestVenueId ?? ''}|${hsKey}|${errKey}|${local.diaperNeeded ? 1 : 0}:${local.nearestChangingVenueId ?? ''}|${remoteKey}`;
 
     if (isAnimatedOverlay || overlayKey !== this.lastOverlayKey) {
       this.lastOverlayKey = overlayKey;
@@ -219,6 +221,7 @@ export class EntityRenderer {
             venue: Venue;
             isHotSpot: boolean;
             isErrand: boolean;
+            isDiaperTarget: boolean;
             isNearest: boolean;
             labelText: string;
           }
@@ -244,10 +247,17 @@ export class EntityRenderer {
         const isHotSpot = hotSpotIds.has(venue.id);
         const isErrand = errandIds.has(venue.id);
         const isTrackedErrand = venue.id === local.trackedErrandVenueId;
+        const isChanging = Boolean(venue.hasChangingTable);
+        const isDiaperTarget = Boolean(local.diaperNeeded && isChanging);
+        const isNearestChanging = Boolean(
+          local.diaperNeeded && venue.id === local.nearestChangingVenueId,
+        );
         const isNearest = venue.id === local.nearestVenueId;
 
-        if (isTrackedErrand || isActiveHotSpot) {
+        if (isNearestChanging || isTrackedErrand || isActiveHotSpot) {
           if (!isNearest && dist > 1200) continue;
+        } else if (isDiaperTarget) {
+          if (!isNearest && dist > 450) continue;
         } else if (isErrand) {
           if (!isNearest && dist > 520) continue;
         } else if (!isNearest && dist > 155) {
@@ -261,19 +271,25 @@ export class EntityRenderer {
 
         const distM = Math.round(dist);
         let labelText: string;
-        if (isErrand && isHotSpot) {
+        if (isDiaperTarget) {
+          labelText = isNearest
+            ? `CHANGING · ${venue.name}`
+            : `CHANGING · ${venue.name} · ${distM}m`;
+        } else if (isErrand && isHotSpot) {
           labelText = `★ ERRAND · 2X ${venue.name} · ${distM}m`;
         } else if (isErrand) {
           labelText = `★ ERRAND · ${venue.name} · ${distM}m`;
         } else if (isHotSpot) {
           labelText = `2X ${venue.name} · ${distM}m`;
         } else if (isNearest) {
-          labelText = `${venue.name}`;
+          labelText = isChanging ? `${venue.name} · CT` : `${venue.name}`;
         } else {
-          labelText = `${venue.name} · ${distM}m`;
+          labelText = isChanging
+            ? `${venue.name} · CT · ${distM}m`
+            : `${venue.name} · ${distM}m`;
         }
         ctx.font =
-          isHotSpot || isErrand || isNearest
+          isDiaperTarget || isHotSpot || isErrand || isNearest
             ? '700 11px "Inter", sans-serif'
             : '600 10px "Inter", sans-serif';
         const pillW = ctx.measureText(labelText).width + 16;
@@ -284,9 +300,9 @@ export class EntityRenderer {
           kind: 'venue',
           priority: isNearest
             ? 0
-            : isTrackedErrand
+            : isNearestChanging || isTrackedErrand
               ? 1
-              : isActiveHotSpot || isErrand
+              : isDiaperTarget || isActiveHotSpot || isErrand
                 ? 2
                 : isHotSpot
                   ? 3
@@ -300,6 +316,7 @@ export class EntityRenderer {
           venue,
           isHotSpot,
           isErrand,
+          isDiaperTarget,
           isNearest,
           labelText,
         });
@@ -394,6 +411,7 @@ export class EntityRenderer {
             y,
             c.isHotSpot,
             c.isErrand,
+            c.isDiaperTarget,
             c.isNearest,
             c.labelText,
             c.pillW,
@@ -491,6 +509,7 @@ export class EntityRenderer {
     y: number,
     isHotSpot: boolean,
     isErrand: boolean,
+    isDiaperTarget: boolean,
     isNearest: boolean,
     labelText: string,
     pillW: number,
@@ -499,11 +518,14 @@ export class EntityRenderer {
     const meta = VENUE_CATEGORY_META[venue.category];
     ctx.save();
     ctx.font =
-      isHotSpot || isErrand || isNearest
+      isDiaperTarget || isHotSpot || isErrand || isNearest
         ? '700 11px "Inter", sans-serif'
         : '600 10px "Inter", sans-serif';
 
-    if (isErrand) {
+    if (isDiaperTarget) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.94)';
+      ctx.strokeStyle = '#071722';
+    } else if (isErrand) {
       ctx.fillStyle = 'rgba(26, 179, 120, 0.94)';
       ctx.strokeStyle = '#0e1713';
     } else if (isHotSpot) {
@@ -518,7 +540,7 @@ export class EntityRenderer {
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = isErrand ? '#0b1812' : isHotSpot ? '#16120e' : '#f6f0e4';
+    ctx.fillStyle = isDiaperTarget ? '#071722' : isErrand ? '#0b1812' : isHotSpot ? '#16120e' : '#f6f0e4';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(labelText, x, y + 0.5);
@@ -750,6 +772,7 @@ export class EntityRenderer {
     const pulse = (Math.sin(this.time * 6) + 1) * 0.5;
     let offRadarHotSpot: { x: number; y: number; angle: number } | null = null;
     let offRadarErrand: { x: number; y: number; angle: number } | null = null;
+    let offRadarChanging: { x: number; y: number; angle: number } | null = null;
 
     for (const { venue, pos } of this.venueLocals) {
       const proj = projectToRadar(
@@ -776,6 +799,13 @@ export class EntityRenderer {
             angle: Math.atan2(proj.sy, proj.sx),
           };
         }
+        if (local.diaperNeeded && venue.id === local.nearestChangingVenueId) {
+          offRadarChanging = {
+            x: cx + proj.clampedX,
+            y: cy + proj.clampedY,
+            angle: Math.atan2(proj.sy, proj.sx),
+          };
+        }
         continue;
       }
 
@@ -784,10 +814,28 @@ export class EntityRenderer {
       const isHotSpot = hotSpotIds.has(venue.id);
       const isErrand = errandIds.has(venue.id);
       const isTrackedErrand = venue.id === local.trackedErrandVenueId;
+      const isChanging = Boolean(venue.hasChangingTable);
+      const isDiaperTarget = Boolean(local.diaperNeeded && isChanging);
+      const isNearestChanging = Boolean(
+        local.diaperNeeded && venue.id === local.nearestChangingVenueId,
+      );
       const isNearest = venue.id === local.nearestVenueId;
       const meta = VENUE_CATEGORY_META[venue.category];
 
-      if (isErrand) {
+      if (isDiaperTarget) {
+        const haloR = isNearestChanging ? 8 + pulse * 3.5 : 6.2 + pulse * 1.8;
+        rCtx.fillStyle = `rgba(56, 189, 248, ${(isNearestChanging ? 0.36 + pulse * 0.44 : 0.24 + pulse * 0.2).toFixed(2)})`;
+        rCtx.beginPath();
+        rCtx.arc(sx, sy, haloR, 0, Math.PI * 2);
+        rCtx.fill();
+
+        const sq = isNearestChanging ? 4.8 : 3.8;
+        rCtx.fillStyle = '#38bdf8';
+        rCtx.strokeStyle = '#071722';
+        rCtx.lineWidth = 1.2;
+        rCtx.fillRect(sx - sq, sy - sq, sq * 2, sq * 2);
+        rCtx.strokeRect(sx - sq, sy - sq, sq * 2, sq * 2);
+      } else if (isErrand) {
         const haloR = isTrackedErrand ? 7.5 + pulse * 3 : 6;
         rCtx.fillStyle = `rgba(69, 217, 156, ${(isTrackedErrand ? 0.34 + pulse * 0.42 : 0.26).toFixed(2)})`;
         rCtx.beginPath();
@@ -822,6 +870,15 @@ export class EntityRenderer {
         rCtx.arc(sx, sy, isHotSpot ? 4.5 : 3.4, 0, Math.PI * 2);
         rCtx.fill();
         rCtx.stroke();
+
+        // Subtle sky-cyan outer ring indicating a changing table when clean
+        if (isChanging) {
+          rCtx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+          rCtx.lineWidth = 1.1;
+          rCtx.beginPath();
+          rCtx.arc(sx, sy, isHotSpot ? 6.2 : 5.0, 0, Math.PI * 2);
+          rCtx.stroke();
+        }
       }
 
       if (isNearest) {
@@ -939,6 +996,29 @@ export class EntityRenderer {
       rCtx.lineTo(-4, -4.5);
       rCtx.lineTo(-2, 0);
       rCtx.lineTo(-4, 4.5);
+      rCtx.closePath();
+      rCtx.fill();
+      rCtx.stroke();
+      rCtx.restore();
+    }
+
+    // Nearest Changing Table edge chevron when off-radar during diaper alert (sky-cyan)
+    if (offRadarChanging) {
+      rCtx.save();
+      rCtx.translate(offRadarChanging.x, offRadarChanging.y);
+      rCtx.rotate(offRadarChanging.angle);
+      rCtx.fillStyle = `rgba(56, 189, 248, ${0.36 + pulse * 0.44})`;
+      rCtx.beginPath();
+      rCtx.arc(0, 0, 8 + pulse * 2.8, 0, Math.PI * 2);
+      rCtx.fill();
+      rCtx.fillStyle = '#38bdf8';
+      rCtx.strokeStyle = '#071722';
+      rCtx.lineWidth = 1.2;
+      rCtx.beginPath();
+      rCtx.moveTo(7, 0);
+      rCtx.lineTo(-4, -4.8);
+      rCtx.lineTo(-2, 0);
+      rCtx.lineTo(-4, 4.8);
       rCtx.closePath();
       rCtx.fill();
       rCtx.stroke();

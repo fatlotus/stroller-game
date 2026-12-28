@@ -4846,6 +4846,83 @@ for (const v of VENUES) {
   }
 }
 
+export const CHANGING_TABLE_VENUE_IDS: ReadonlySet<string> = new Set([
+  // Brooklyn Heights (12/38)
+  'bh-library',
+  'bh-cbh-gallery',
+  'bh-vineapple',
+  'bh-colonie',
+  'bh-trader-joes',
+  'bh-empire-stores',
+  'bh-1hotel',
+  'bh-st-anns',
+  'bh-pier1',
+  'bh-pier2',
+  'bh-fornino-pier6',
+  'bh-heights-casino',
+  // Park Slope (13/33)
+  'ps-library',
+  'ps-central-lib',
+  'ps-museum-plaza',
+  'ps-botanic',
+  'ps-picnic-house',
+  'ps-carousel',
+  'ps-ymca',
+  'ps-old-stone',
+  'ps-pasta-louise',
+  'ps-sip-play',
+  'ps-miriam',
+  'ps-food-coop',
+  'ps-bandshell',
+  // Williamsburg (11/30)
+  'wb-whole-foods',
+  'wb-library',
+  'wb-mcnally',
+  'wb-sunday',
+  'wb-lilia',
+  'wb-william-vale',
+  'wb-wythe-terrace',
+  'wb-equinox',
+  'wb-padel-haus',
+  'wb-vital',
+  'wb-domino',
+  // Fort Greene (10/33)
+  'fg-walt-whitman-lib',
+  'fg-visitors-center',
+  'fg-bam',
+  'fg-center-for-fiction',
+  'fg-crunch',
+  'fg-miss-ada',
+  'fg-evelina',
+  'fg-habana-outpost',
+  'fg-walters',
+  'fg-baba-cool',
+]);
+
+export const DIAPER_CHANGE_ACTION: Venue['actions'][number] = {
+  id: 'change-diaper',
+  label: 'Change Diaper',
+  subtitle: 'Fold-down changing table in the restroom. Fresh diaper & instant baby relief.',
+  socialPoints: 260,
+  energyDelta: 0,
+  angryDelta: -1.1,
+  maxStarsAllowed: 4,
+  durationSec: 2,
+  isCare: true,
+  isDiaperChange: true,
+};
+
+for (const v of VENUES) {
+  if (CHANGING_TABLE_VENUE_IDS.has(v.id)) {
+    v.hasChangingTable = true;
+    if (!v.actions.some((a) => a.isDiaperChange)) {
+      v.actions.push({ ...DIAPER_CHANGE_ACTION });
+    }
+  }
+}
+
+export const CHANGING_TABLE_VENUES: Venue[] = VENUES.filter((v) => v.hasChangingTable);
+
 export const VENUE_BY_ID: Record<string, Venue> = VENUES.reduce(
   (acc, v) => {
     acc[v.id] = v;

@@ -1061,7 +1061,7 @@ export function createNpcMesh(kind: NpcKind, color: string): AnimatedEntity {
   };
 }
 
-export type BeaconHighlight = 'normal' | 'hotspot' | 'errand';
+export type BeaconHighlight = 'normal' | 'hotspot' | 'errand' | 'diaper';
 
 export interface VenueBeaconHandle {
   group: THREE.Group;
@@ -1079,12 +1079,34 @@ interface BeaconMaterialBundle {
 
 const _beaconMatCache = new Map<string, BeaconMaterialBundle>();
 function getBeaconMaterials(color: string, mode: BeaconHighlight): BeaconMaterialBundle {
-  const key = mode === 'hotspot' ? '__hotspot__' : mode === 'errand' ? '__errand__' : color;
+  const key =
+    mode === 'hotspot'
+      ? '__hotspot__'
+      : mode === 'errand'
+        ? '__errand__'
+        : mode === 'diaper'
+          ? '__diaper__'
+          : color;
   let bundle = _beaconMatCache.get(key);
   if (!bundle) {
-    const col = mode === 'hotspot' ? '#f3c969' : mode === 'errand' ? '#45d99c' : color;
-    const emissive = mode === 'hotspot' ? '#e5a93c' : mode === 'errand' ? '#25b87d' : color;
-    const beamOpacity = mode === 'errand' ? 0.2 : mode === 'hotspot' ? 0.16 : 0.09;
+    const col =
+      mode === 'hotspot'
+        ? '#f3c969'
+        : mode === 'errand'
+          ? '#45d99c'
+          : mode === 'diaper'
+            ? '#38bdf8'
+            : color;
+    const emissive =
+      mode === 'hotspot'
+        ? '#e5a93c'
+        : mode === 'errand'
+          ? '#25b87d'
+          : mode === 'diaper'
+            ? '#0ea5e9'
+            : color;
+    const beamOpacity =
+      mode === 'diaper' ? 0.22 : mode === 'errand' ? 0.2 : mode === 'hotspot' ? 0.16 : 0.09;
     bundle = {
       disc: basicMat(col, mode === 'normal' ? 0.3 : 0.38),
       ring: basicMat(col, mode === 'normal' ? 0.8 : 0.92),
@@ -1116,6 +1138,7 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
   const baseMats = getBeaconMaterials(color, 'normal');
   const hotMats = getBeaconMaterials(color, 'hotspot');
   const errandMats = getBeaconMaterials(color, 'errand');
+  const diaperMats = getBeaconMaterials(color, 'diaper');
   let currentMode: BeaconHighlight = isHotSpot ? 'hotspot' : 'normal';
   const initMats = isHotSpot ? hotMats : baseMats;
 
@@ -1161,7 +1184,14 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
   const applyMode = (mode: BeaconHighlight) => {
     if (mode === currentMode) return;
     currentMode = mode;
-    const mats = mode === 'errand' ? errandMats : mode === 'hotspot' ? hotMats : baseMats;
+    const mats =
+      mode === 'diaper'
+        ? diaperMats
+        : mode === 'errand'
+          ? errandMats
+          : mode === 'hotspot'
+            ? hotMats
+            : baseMats;
     disc.material = mats.disc;
     ring.material = mats.ring;
     beam.material = mats.beam;
@@ -1174,9 +1204,10 @@ export function createVenueBeaconMesh(color: string, isHotSpot: boolean): VenueB
     setHotSpot: (hot: boolean) => applyMode(hot ? 'hotspot' : 'normal'),
     setHighlight: applyMode,
     animate: (time: number) => {
-      gem.rotation.y = time * (currentMode === 'errand' ? 2.4 : 1.9);
-      gem.position.y = 4.6 + Math.sin(time * 2.8) * (currentMode === 'errand' ? 0.5 : 0.4);
-      const s = 1 + Math.sin(time * 3.2) * (currentMode !== 'normal' ? 0.15 : 0.06);
+      const highlighted = currentMode === 'errand' || currentMode === 'diaper';
+      gem.rotation.y = time * (currentMode === 'diaper' ? 2.8 : highlighted ? 2.4 : 1.9);
+      gem.position.y = 4.6 + Math.sin(time * (currentMode === 'diaper' ? 3.5 : 2.8)) * (highlighted ? 0.55 : 0.4);
+      const s = 1 + Math.sin(time * (currentMode === 'diaper' ? 4.4 : 3.2)) * (currentMode !== 'normal' ? 0.16 : 0.06);
       ring.scale.set(s, s, 1);
     },
   };

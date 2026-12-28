@@ -129,6 +129,9 @@ export type TrackEventKind =
   | 'burp_start'
   | 'burp_done'
   | 'nap_achieved'
+  | 'diaper_needed'
+  | 'diaper_changed'
+  | 'diaper_blowout'
   | 'meltdown'
   | 'fast_travel'
   | 'gear_change'
@@ -146,6 +149,9 @@ export const ALLOWED_EVENT_KINDS: ReadonlySet<TrackEventKind> = new Set<TrackEve
   'burp_start',
   'burp_done',
   'nap_achieved',
+  'diaper_needed',
+  'diaper_changed',
+  'diaper_blowout',
   'meltdown',
   'fast_travel',
   'gear_change',

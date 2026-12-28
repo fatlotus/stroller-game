@@ -54,6 +54,10 @@ export type BakedTreeTuple = [number, number, number, number]; // [lng, lat, sca
 
 export type WakePhase = 'fresh' | 'hungry' | 'witching' | 'nap';
 
+export type DiaperStatus = 'clean' | 'needed' | 'urgent';
+
+export type GameOverReason = 'meltdown' | 'diaper';
+
 export interface NeighborhoodSpawnPoint {
   id: string;
   label: string;
@@ -121,6 +125,7 @@ export interface VenueAction {
   maxStarsAllowed: number; // 0..4
   durationSec: number;
   isCare?: boolean;
+  isDiaperChange?: boolean;
 }
 
 export interface Venue {
@@ -134,6 +139,7 @@ export interface Venue {
   vibe: string;
   image: string;
   hasStairs?: boolean; // classic Brooklyn walk-up stoop or stair entry
+  hasChangingTable?: boolean; // real-life venue with restroom changing table
   actions: VenueAction[];
 }
 

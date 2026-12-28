@@ -1,5 +1,6 @@
 import {
   BROOKLYN_BOUNDS,
+  CHANGING_TABLE_VENUES,
   METERS_PER_DEG_LAT,
   METERS_PER_DEG_LNG,
   NEIGHBORHOOD_BY_ID,
@@ -16,9 +17,11 @@ import {
 } from '../../shared/errands';
 import { GEAR_BY_ID } from '../../shared/gear';
 import type {
+  DiaperStatus,
   ErrandItem,
   ErrandListState,
   FeedEvent,
+  GameOverReason,
   GearId,
   HotspotState,
   LeaderboardEntry,
@@ -119,6 +122,14 @@ export interface HudSnapshot {
   nearestVenue: Venue | null;
   burpReadyTimer: number;
   meltdownTimer: number | null;
+  diaperStatus: DiaperStatus;
+  diaperTimer: number | null;
+  diaperMaxSec: number;
+  diaperProgress: number; // 0..1
+  nearestChangingVenueName: string | null;
+  nearestChangingDistM: number;
+  nearestChangingArrowDeg: number;
+  diapersChanged: number;
   show3D: boolean;
   cameraMode: CameraMode;
   lookAngle: LookAngle;
@@ -161,6 +172,15 @@ const SOCIAL_COOLDOWN_MS = 45_000;
 const CARE_COOLDOWN_MS = 15_000;
 const CARE_MINIGAME_COOLDOWN_MS = 20_000;
 const BURP_FAIL_COOLDOWN_MS = 10_000;
+const DIAPER_FIRST_MIN_SEC = 45;
+const DIAPER_FIRST_MAX_SEC = 60;
+const DIAPER_NEXT_MIN_SEC = 55;
+const DIAPER_NEXT_MAX_SEC = 75;
+const DIAPER_TIME_LIMIT_SEC = 60;
+const DIAPER_URGENT_SEC = 18;
+const DIAPER_PREVENTIVE_PTS = 60;
+const DIAPER_CLUTCH_PTS = 350;
+const DIAPER_CLUTCH_SEC = 15;
 const NPC_COLORS = ['#c48a5a', '#5d8a66', '#d95d39', '#d6c3a5', '#7b8fa1', '#a66d5e'];
 
 // Piecewise-linear East River western bulkhead boundary [lat, minLng] (sorted ascending by lat).
@@ -321,6 +341,13 @@ export class GameEngine {
   private burpReadyTimer = 0;
   private napTimer = 0;
   private meltdownCountdown: number | null = null;
+  private diaperStatus: DiaperStatus = 'clean';
+  private diaperCooldownTimer = 50;
+  private diaperTimer: number | null = null;
+  private diapersChanged = 0;
+  private nearestChangingVenue: Venue | null = null;
+  private nearestChangingDistM = 0;
+  private nearestChangingArrowDeg = 0;
 
   // Mini-games
   private activeMinigame: 'none' | 'feed' | 'burp' = 'none';
@@ -413,6 +440,8 @@ export class GameEngine {
     hotSpotVenueIds: this.hotSpotIdSet,
     errandVenueIds: this.errandVenueIdSet,
     trackedErrandVenueId: null,
+    diaperNeeded: false,
+    nearestChangingVenueId: null,
     nearestVenueId: null,
     inVenueId: null,
     pointerSteer: null,
@@ -872,6 +901,12 @@ export class GameEngine {
     this.burpReadyTimer = 0;
     this.napTimer = 0;
     this.meltdownCountdown = null;
+    this.diaperStatus = 'clean';
+    this.diaperCooldownTimer =
+      DIAPER_FIRST_MIN_SEC + Math.random() * (DIAPER_FIRST_MAX_SEC - DIAPER_FIRST_MIN_SEC);
+    this.diaperTimer = null;
+    this.diapersChanged = 0;
+    this.updateNearestChangingVenue();
 
     this.activeMinigame = 'none';
     this.feedHolding = false;
@@ -925,6 +960,11 @@ export class GameEngine {
       ...this.layer3D.getPerfStats(),
       frameMs: Math.round(this.avgFrameMs * 10) / 10,
       fps: Math.round(1000 / Math.max(1, this.avgFrameMs)),
+      diaperStatus: this.diaperStatus,
+      diaperTimer: this.diaperTimer !== null ? Math.round(this.diaperTimer * 10) / 10 : null,
+      diaperCooldownTimer: Math.round(this.diaperCooldownTimer * 10) / 10,
+      nearestChangingDistM: this.nearestChangingDistM,
+      nearestChangingVenue: this.nearestChangingVenue?.id ?? null,
     });
     this.lastTs = performance.now();
     this.mp.connect(this.playerName, this.gearId, this.neighborhood, this.lng, this.lat, this.heading);
@@ -1232,6 +1272,38 @@ export class GameEngine {
     return remMs > 0 ? Math.ceil(remMs / 1000) : 0;
   }
 
+  public getDiaperStatus(): DiaperStatus {
+    return this.diaperStatus;
+  }
+
+  public getDiaperTimer(): number | null {
+    return this.diaperTimer;
+  }
+
+  private updateNearestChangingVenue(): void {
+    let best: Venue | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < CHANGING_TABLE_VENUES.length; i++) {
+      const v = CHANGING_TABLE_VENUES[i];
+      const d = distanceMeters(this.lng, this.lat, v.lng, v.lat);
+      if (d < bestDist) {
+        bestDist = d;
+        best = v;
+      }
+    }
+    this.nearestChangingVenue = best;
+    this.nearestChangingDistM = best ? Math.round(bestDist) : 0;
+    if (best) {
+      const dEast = (best.lng - this.lng) * METERS_PER_DEG_LNG;
+      const dNorth = (best.lat - this.lat) * METERS_PER_DEG_LAT;
+      const targetBearingRad = Math.atan2(dEast, dNorth);
+      const relRad = targetBearingRad - this.heading;
+      this.nearestChangingArrowDeg = ((relRad * 180) / Math.PI + 360) % 360;
+    } else {
+      this.nearestChangingArrowDeg = 0;
+    }
+  }
+
   public toggleCam(): CameraMode {
     const mode = this.map.cycleCameraMode();
     if (mode === 'overhead') {
@@ -1480,6 +1552,76 @@ export class GameEngine {
   }
 
   public executeVenueAction(venue: Venue, action: VenueAction): { ok: boolean; reason?: string } {
+    if (action.isDiaperChange) {
+      const isEmergency = this.diaperStatus !== 'clean';
+      if (!isEmergency) {
+        const cdSec = this.getActionCooldownRemainingSec(venue.id, action.id);
+        if (cdSec > 0) {
+          return {
+            ok: false,
+            reason: `On cooldown (${formatMmSs(cdSec)}) — baby is clean for now!`,
+          };
+        }
+      }
+
+      const gear = GEAR_BY_ID[this.gearId];
+      const isHotSpot = this.isHotSpotVenue(venue.id);
+
+      if (this.lastVenueCategory !== venue.category) {
+        this.combo = Math.min(3.0, +(this.combo + 0.25).toFixed(2));
+      }
+      this.peakCombo = Math.max(this.peakCombo, this.combo);
+      this.lastVenueCategory = venue.category;
+      this.comboTimer = 45;
+
+      const isClutch = isEmergency && (this.diaperTimer ?? 99) <= DIAPER_CLUTCH_SEC;
+      const basePts = isEmergency
+        ? isClutch
+          ? DIAPER_CLUTCH_PTS
+          : action.socialPoints
+        : DIAPER_PREVENTIVE_PTS;
+      const earned = Math.round(
+        basePts * gear.socialBonus * (isEmergency ? this.combo * (isHotSpot ? 2 : 1) : 1),
+      );
+      this.addScore(earned);
+      this.venuesVisited += 1;
+      this.diapersChanged += 1;
+
+      if (isEmergency) {
+        this.diaperStatus = 'clean';
+        this.diaperTimer = null;
+        this.diaperCooldownTimer =
+          DIAPER_NEXT_MIN_SEC + Math.random() * (DIAPER_NEXT_MAX_SEC - DIAPER_NEXT_MIN_SEC);
+        this.adjustAngry(action.angryDelta);
+      } else {
+        this.diaperCooldownTimer = 60 + Math.random() * 15;
+        this.adjustAngry(-0.3);
+      }
+
+      this.actionCooldowns.set(`${venue.id}:${action.id}`, Date.now() + CARE_COOLDOWN_MS);
+      this.sound.diaperChanged();
+      this.recorder.recordEvent('diaper_changed', this.lng, this.lat, {
+        venueId: venue.id,
+        actionId: action.id,
+        ok: true,
+        kind: isEmergency ? (isClutch ? 'clutch' : 'needed') : 'preventive',
+      });
+
+      const toastMsg = isEmergency
+        ? `${isClutch ? 'CLUTCH DIAPER SAVE!' : 'Fresh Diaper!'} +${earned} pts · Baby Soothed${isHotSpot ? ' · 2× HOT SPOT' : ''}`
+        : `Fresh Diaper Check! Baby stays clean longer. +${earned} pts`;
+      this.ui.onToast(toastMsg, 'sage');
+      this.mp.sendActionEvent(
+        'care',
+        `${this.playerName} changed a diaper at ${venue.name}${isClutch ? ' (CLUTCH!)' : ''} (+${earned})`,
+        venue.id,
+      );
+
+      this.submitScoreSnapshot();
+      this.pushHud();
+      return { ok: true };
+    }
+
     const cdSec = this.getActionCooldownRemainingSec(venue.id, action.id);
     if (cdSec > 0) {
       return {
@@ -1684,6 +1826,9 @@ export class GameEngine {
     this.adjustAngry(-0.95);
     this.fedInWindow = true;
     this.burpReadyTimer = 18;
+    if (this.diaperStatus === 'clean') {
+      this.diaperCooldownTimer = Math.max(15, this.diaperCooldownTimer - 8);
+    }
     this.statusText = 'Baby fed!';
     this.sound.feedCoo();
     this.recorder.recordEvent('feed_done', this.lng, this.lat, { ok: true });
@@ -1749,7 +1894,7 @@ export class GameEngine {
     this.mp.sendActionEvent('care', `${this.playerName} achieved GOLDEN NAP (+400)!`);
   }
 
-  private triggerMeltdown(): void {
+  private triggerGameOver(reason: GameOverReason = 'meltdown'): void {
     if (this.gameOver) return;
     this.gameOver = true;
     this.tabPaused = false;
@@ -1779,14 +1924,18 @@ export class GameEngine {
     this.speed = 0;
     this.isJogging = false;
     this.meltdownCountdown = null;
-    this.statusText = '4★ Meltdown';
+    this.diaperTimer = null;
+    const isBlowout = reason === 'diaper';
+    this.statusText = isBlowout ? 'Diaper Blowout' : '4★ Meltdown';
 
     this.sound.meltdownBoom();
-    this.recorder.recordEvent('meltdown', this.lng, this.lat);
+    this.recorder.recordEvent(isBlowout ? 'diaper_blowout' : 'meltdown', this.lng, this.lat);
     this.recorder.stop('manual');
     this.mp.sendActionEvent(
       'meltdown',
-      `${this.playerName} ended their stroll with a 4★ MELTDOWN (${this.score.toLocaleString()} pts)!`,
+      isBlowout
+        ? `${this.playerName} suffered a DIAPER BLOWOUT (${this.score.toLocaleString()} pts)!`
+        : `${this.playerName} ended their stroll with a 4★ MELTDOWN (${this.score.toLocaleString()} pts)!`,
     );
     this.mp.sendState(this.buildStatePayload(), false, true);
     this.syncMapPause();
@@ -1802,6 +1951,7 @@ export class GameEngine {
     this.savePersonalBest(personalBest);
 
     const summary: GameOverSummary = {
+      reason,
       playerName: this.playerName,
       neighborhood: this.neighborhood,
       gearId: this.gearId,
@@ -1814,6 +1964,7 @@ export class GameEngine {
       listsCleared: this.errandList.listsCleared,
       feedsCompleted: this.feedsCompleted,
       burpsLanded: this.burpsLanded,
+      diapersChanged: this.diapersChanged,
       napsAchieved: this.napsAchieved,
       playdatesHad: this.playdatesHad,
       distanceMeters: Math.round(this.distanceWalkedM),
@@ -2173,6 +2324,7 @@ export class GameEngine {
         this.map.isCameraOccluded();
 
       const trackedErrandVenueId = this.getTrackedErrandItem()?.venueId ?? null;
+      const diaperNeeded = this.diaperStatus !== 'clean';
       this.layer3D.syncFrame(
         dt,
         syncPlayer,
@@ -2183,6 +2335,7 @@ export class GameEngine {
         cutawayActive,
         this.map.cameraMode,
         this.errandVenueIdSet,
+        diaperNeeded,
       );
 
       const localRender = this.localRenderScratch;
@@ -2200,6 +2353,8 @@ export class GameEngine {
       localRender.hotSpotVenueIds = this.hotSpotIdSet;
       localRender.errandVenueIds = this.errandVenueIdSet;
       localRender.trackedErrandVenueId = trackedErrandVenueId;
+      localRender.diaperNeeded = diaperNeeded;
+      localRender.nearestChangingVenueId = diaperNeeded ? (this.nearestChangingVenue?.id ?? null) : null;
       localRender.nearestVenueId = this.nearestVenue?.id ?? null;
       localRender.inVenueId = this.inVenueId;
       localRender.pointerSteer = this.pointerSteerVisual.active ? this.pointerSteerVisual : null;
@@ -2743,6 +2898,47 @@ export class GameEngine {
     }
 
     const gear = GEAR_BY_ID[this.gearId];
+    const careOrModalPaused = this.activeMinigame !== 'none' || this.modalOpen;
+
+    if (!careOrModalPaused) {
+      if (this.diaperStatus === 'clean') {
+        const pace = this.wakePhase === 'nap' ? 0.35 : 1.0;
+        this.diaperCooldownTimer -= dt * pace;
+        if (this.diaperCooldownTimer <= 0) {
+          this.diaperStatus = 'needed';
+          this.diaperTimer = DIAPER_TIME_LIMIT_SEC;
+          this.updateNearestChangingVenue();
+          this.sound.diaperAlert(false);
+          this.recorder.recordEvent('diaper_needed', this.lng, this.lat, {
+            venueId: this.nearestChangingVenue?.id,
+          });
+          const hint = this.nearestChangingVenue
+            ? `Head to ${this.nearestChangingVenue.name} (${this.nearestChangingDistM}m)!`
+            : 'Find a Changing Table!';
+          this.ui.onToast(`DIAPER CHANGE NEEDED! ${hint}`, 'danger');
+          this.pushHud();
+        }
+      } else {
+        this.diaperTimer = Math.max(0, (this.diaperTimer ?? DIAPER_TIME_LIMIT_SEC) - dt);
+        if (this.diaperStatus === 'needed' && this.diaperTimer <= DIAPER_URGENT_SEC) {
+          this.diaperStatus = 'urgent';
+          this.sound.diaperAlert(true);
+          this.ui.onToast(
+            `CODE BROWN IN ${Math.ceil(this.diaperTimer)}s! Get to a Changing Table NOW!`,
+            'danger',
+          );
+        }
+        if (this.wakePhase !== 'nap') {
+          this.adjustAngry(
+            dt * (this.diaperStatus === 'urgent' ? 0.035 : 0.015) * gear.calmFactor,
+          );
+        }
+        if (this.diaperTimer <= 0) {
+          this.triggerGameOver('diaper');
+          return;
+        }
+      }
+    }
 
     if (this.wakePhase === 'nap') {
       this.napTimer -= dt;
@@ -2754,7 +2950,6 @@ export class GameEngine {
       return;
     }
 
-    const careOrModalPaused = this.activeMinigame !== 'none' || this.modalOpen;
     if (!careOrModalPaused) {
       this.wakeElapsed += dt * gear.wakeDecayMult;
     }
@@ -2780,7 +2975,7 @@ export class GameEngine {
     if (!careOrModalPaused && this.meltdownCountdown !== null) {
       this.meltdownCountdown -= dt;
       if (this.meltdownCountdown <= 0) {
-        this.triggerMeltdown();
+        this.triggerGameOver('meltdown');
       }
     }
   }
@@ -3007,6 +3202,11 @@ export class GameEngine {
         : null;
     const subZone = wfZone?.label ?? fgZone ?? mcZone ?? null;
     const onPierLabel = wfZone?.onPier ? wfZone.label : null;
+    this.updateNearestChangingVenue();
+    const diaperProgress =
+      this.diaperStatus === 'clean'
+        ? 1
+        : Math.max(0, Math.min(1, (this.diaperTimer ?? 0) / DIAPER_TIME_LIMIT_SEC));
 
     this.ui.onHudUpdate({
       name: this.playerName,
@@ -3042,6 +3242,14 @@ export class GameEngine {
       nearestVenue: this.nearestVenue,
       burpReadyTimer: this.burpReadyTimer,
       meltdownTimer: this.meltdownCountdown,
+      diaperStatus: this.diaperStatus,
+      diaperTimer: this.diaperTimer,
+      diaperMaxSec: DIAPER_TIME_LIMIT_SEC,
+      diaperProgress,
+      nearestChangingVenueName: this.nearestChangingVenue?.name ?? null,
+      nearestChangingDistM: this.nearestChangingDistM,
+      nearestChangingArrowDeg: this.nearestChangingArrowDeg,
+      diapersChanged: this.diapersChanged,
       show3D: this.map.show3DBuildings,
       cameraMode: this.map.cameraMode,
       lookAngle: this.map.lookAngle,

@@ -190,6 +190,13 @@
               </div>
               <div class="thin-bar"><div id="energy-bar-fill" class="thin-bar-fill sage"></div></div>
             </div>
+            <div class="meter-row">
+              <div class="meter-label-line">
+                <span class="meter-title">DIAPER</span>
+                <span id="diaper-status-pill" class="diaper-pill clean">CLEAN</span>
+              </div>
+              <div class="thin-bar"><div id="diaper-bar-fill" class="thin-bar-fill sky"></div></div>
+            </div>
           </div>
 
           <div class="hud-actions-bar">
@@ -323,10 +330,19 @@
         <!-- Center Toast / Floating Callout -->
         <div id="toast-layer" class="toast-layer" aria-live="polite"></div>
 
-        <!-- Meltdown Warning Bar (4 Stars) -->
-        <div id="meltdown-warning" class="meltdown-warning hidden">
-          <span>4&#9733; MELTDOWN IN <strong id="meltdown-timer">20</strong>s</span>
-          <small>PRESS <kbd>F</kbd> TO FEED OR <kbd>B</kbd> TO BURP NOW</small>
+        <!-- Meltdown & Diaper Warning Stack -->
+        <div class="warning-stack">
+          <div id="meltdown-warning" class="meltdown-warning hidden">
+            <span>4&#9733; MELTDOWN IN <strong id="meltdown-timer">20</strong>s</span>
+            <small>PRESS <kbd>F</kbd> TO FEED OR <kbd>B</kbd> TO BURP NOW</small>
+          </div>
+          <div id="diaper-warning" class="diaper-warning hidden">
+            <span><span id="diaper-warning-title">DIAPER CHANGE NEEDED</span> &mdash; <strong id="diaper-warning-timer">60</strong>s</span>
+            <small class="diaper-warning-sub">
+              <span id="diaper-warning-arrow" class="diaper-arrow" aria-hidden="true">&#10148;</span>
+              <span id="diaper-warning-target">Brooklyn Heights Library &middot; 180m</span>
+            </small>
+          </div>
         </div>
 
         <!-- Fullscreen Cinematic Banner (NAP ACHIEVED! / LIST COMPLETE! / MELTDOWN) -->
@@ -345,6 +361,7 @@
               <div class="venue-hero-info">
                 <div class="venue-tags-row">
                   <span id="venue-modal-cat" class="cat-pill">CAFE</span>
+                  <span id="venue-modal-changing" class="changing-pill hidden">CHANGING TABLE</span>
                   <span id="venue-modal-errand" class="errand-pill hidden">&#9733; TO-DO ERRAND</span>
                   <span id="venue-modal-hotspot" class="hotspot-pill hidden">2&times; HOT SPOT</span>
                   <span id="venue-modal-playdate" class="playdate-pill hidden">PARENT NEARBY</span>
@@ -407,11 +424,11 @@
           </div>
         </div>
 
-        <!-- 4-Star Meltdown Game Over Modal -->
+        <!-- 4-Star Meltdown / Blowout Game Over Modal -->
         <div id="gameover-modal" class="modal-overlay gameover-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
           <div class="modal-card gameover-card">
             <div class="gameover-header">
-              <span class="hud-eyebrow gameover-eyebrow">4&#9733; BABY MELTDOWN &middot; RUN OVER</span>
+              <span id="gameover-eyebrow" class="hud-eyebrow gameover-eyebrow">4&#9733; BABY MELTDOWN &middot; RUN OVER</span>
               <h2 id="gameover-title">MELTDOWN</h2>
               <p id="gameover-subtitle" class="gameover-subtitle">Brooklyn Heights &middot; Vista V3</p>
             </div>
