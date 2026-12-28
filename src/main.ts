@@ -32,6 +32,7 @@ function ensureEngine(neighborhood: NeighborhoodId): GameEngine {
         hud.openVenueModal(venue, latestHotSpotVenueId, latestAngryStars, latestNearbyRemote),
       onCloseModals: () => hud.closeModals(),
       onLeaderboard: (entries) => hud.renderLeaderboard(entries),
+      onGameOver: (summary) => hud.showGameOver(summary),
     });
     hud.attachEngine(engine);
   }

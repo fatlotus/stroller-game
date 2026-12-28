@@ -24,6 +24,15 @@ export class SoundEngine {
     return this.muted;
   }
 
+  public setPaused(paused: boolean): void {
+    if (!this.ctx) return;
+    if (paused) {
+      this.ctx.suspend().catch(() => {});
+    } else if (!this.muted) {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
   private tone(
     freq: number,
     duration: number,

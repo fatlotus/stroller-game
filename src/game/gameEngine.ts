@@ -53,6 +53,9 @@ import {
   type LocalRenderState,
   type PointerSteerIndicator,
 } from './entityRenderer';
+import type { GameOverSummary } from '../ui/gameOverStats';
+
+export type { GameOverSummary };
 
 export interface ReplaySnapshot {
   trackId: string;
@@ -117,6 +120,8 @@ export interface HudSnapshot {
   burpCooldownSec: number;
   venueCooldownSec: number;
   muted: boolean;
+  paused: boolean;
+  gameOver: boolean;
   inVenueId: string | null;
   nearbyRemoteAtVenue: string | null;
   activeMinigame: 'none' | 'feed' | 'burp';
@@ -139,6 +144,7 @@ export interface GameUiCallbacks {
   onOpenVenue: (venue: Venue) => void;
   onCloseModals: () => void;
   onLeaderboard: (entries: LeaderboardEntry[]) => void;
+  onGameOver: (summary: GameOverSummary) => void;
 }
 
 const VENUE_TRIGGER_METERS = 52;
@@ -251,6 +257,10 @@ export class GameEngine {
   private avgFrameMs = 16.7;
   private lastHudPush = 0;
   private running = false;
+  private tabPaused = false;
+  private pausedAtMs = 0;
+  private gameOver = false;
+  private personalBestScore = GameEngine.loadPersonalBest();
   private idleRegroundCount = 0;
   private lastIdleRegroundAt = 0;
   private flyStartedAt = 0;
@@ -279,6 +289,12 @@ export class GameEngine {
   private score = 0;
   private venuesVisited = 0;
   private burpsLanded = 0;
+  private feedsCompleted = 0;
+  private napsAchieved = 0;
+  private playdatesHad = 0;
+  private peakCombo = 1.0;
+  private distanceWalkedM = 0;
+  private runDurationSec = 0;
   private combo = 1.0;
   private comboTimer = 0;
   private lastVenueCategory: VenueCategory | null = null;
@@ -319,6 +335,7 @@ export class GameEngine {
   private burpHits = 0;
   private burpFinished = false;
   private burpCloseTimer: number | null = null;
+  private burpFinishPendingOnResume = false;
   private burpFeedback = 'Tap SPACE when the needle hits green!';
 
   // Multiplayer & World
@@ -411,6 +428,28 @@ export class GameEngine {
   private errandList: ErrandListState;
   private recentErrandVenues = new Set<string>();
   private nextListTimer: number | null = null;
+  private nextListDueAt = 0;
+  private nextListRemainingMs = 0;
+
+  private static readonly PERSONAL_BEST_KEY = 'gts_personal_best_v1';
+
+  private static loadPersonalBest(): number {
+    try {
+      const raw = window.localStorage.getItem(GameEngine.PERSONAL_BEST_KEY);
+      const val = raw ? Number(raw) : 0;
+      return Number.isFinite(val) && val > 0 ? Math.round(val) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private savePersonalBest(score: number): void {
+    try {
+      window.localStorage.setItem(GameEngine.PERSONAL_BEST_KEY, String(Math.max(0, Math.round(score))));
+    } catch {
+      // Ignore storage errors (private mode / quota)
+    }
+  }
 
   // Input state
   private keys = new Set<string>();
@@ -542,6 +581,8 @@ export class GameEngine {
         this.ui.onLeaderboard(leaderboard);
       },
       onPlaydateBonus: (partnerName, _venueId, bonus) => {
+        if (!this.running || this.gameOver) return;
+        this.playdatesHad += 1;
         this.addScore(bonus);
         this.ui.onToast(`PLAYDATE BONUS with ${partnerName}! +${bonus}`, 'sage');
         this.sound.perfectBurp();
@@ -686,6 +727,162 @@ export class GameEngine {
     return spot;
   }
 
+  private syncMapPause(): void {
+    const paused = this.modalOpen || this.tabPaused || this.gameOver;
+    this.map.setModalPaused(paused);
+    this.layer3D.setModalPaused(paused);
+  }
+
+  private clearAllInputs(): void {
+    this.keys.clear();
+    this.touchDirs.clear();
+    this.activePointers.clear();
+    this.clearPointerSteer();
+    this.feedHolding = false;
+  }
+
+  public isPausedOrGameOver(): boolean {
+    return this.tabPaused || this.gameOver;
+  }
+
+  public resumeFromPause(): void {
+    if (this.running && !this.gameOver && !this.replayMode && !document.hidden) {
+      this.setTabPaused(false);
+    }
+  }
+
+  private setTabPaused(paused: boolean): void {
+    if (paused === this.tabPaused) return;
+    if (paused) {
+      this.tabPaused = true;
+      this.pausedAtMs = Date.now();
+      this.clearAllInputs();
+      this.speed = 0;
+      this.isJogging = false;
+      if (this.rafId !== null) {
+        window.cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+      if (this.nextListTimer !== null) {
+        window.clearTimeout(this.nextListTimer);
+        this.nextListRemainingMs = Math.max(50, this.nextListDueAt - Date.now());
+        this.nextListTimer = null;
+      }
+      if (this.burpCloseTimer !== null) {
+        window.clearTimeout(this.burpCloseTimer);
+        this.burpCloseTimer = null;
+        this.burpFinishPendingOnResume = true;
+      }
+      this.recorder.pause();
+      this.sound.setPaused(true);
+      this.syncMapPause();
+      this.pushHud();
+    } else {
+      this.tabPaused = false;
+      const pausedDeltaMs = this.pausedAtMs > 0 ? Math.max(0, Date.now() - this.pausedAtMs) : 0;
+      this.pausedAtMs = 0;
+      if (pausedDeltaMs > 0) {
+        if (this.feedCooldownUntil > 0) {
+          this.feedCooldownUntil += pausedDeltaMs;
+        }
+        if (this.burpCooldownUntil > 0) {
+          this.burpCooldownUntil += pausedDeltaMs;
+        }
+        for (const [key, expiresAt] of this.actionCooldowns.entries()) {
+          this.actionCooldowns.set(key, expiresAt + pausedDeltaMs);
+        }
+      }
+      this.recorder.resume();
+      this.sound.setPaused(false);
+      this.syncMapPause();
+      if (this.nextListRemainingMs > 0) {
+        const rem = this.nextListRemainingMs;
+        this.nextListRemainingMs = 0;
+        this.scheduleNextErrandList(rem);
+      }
+      if (this.burpFinishPendingOnResume) {
+        this.burpFinishPendingOnResume = false;
+        if (this.activeMinigame === 'burp' && this.burpFinished) {
+          this.burpCloseTimer = window.setTimeout(() => this.finishBurpMinigame(), 350);
+        }
+      }
+      this.lastTs = performance.now();
+      this.mp.sendState(this.buildStatePayload(), false, true);
+      this.pushHud();
+      if (this.running && !this.gameOver && this.rafId === null) {
+        this.rafId = window.requestAnimationFrame(this.loop);
+      }
+    }
+  }
+
+  private resetRunState(neighborhood: NeighborhoodId): void {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.burpCloseTimer !== null) {
+      window.clearTimeout(this.burpCloseTimer);
+      this.burpCloseTimer = null;
+    }
+    if (this.nextListTimer !== null) {
+      window.clearTimeout(this.nextListTimer);
+      this.nextListTimer = null;
+    }
+    this.gameOver = false;
+    this.tabPaused = false;
+    this.pausedAtMs = 0;
+    this.modalOpen = false;
+    this.burpFinishPendingOnResume = false;
+    this.nextListRemainingMs = 0;
+    this.nextListDueAt = 0;
+
+    this.score = 0;
+    this.venuesVisited = 0;
+    this.burpsLanded = 0;
+    this.feedsCompleted = 0;
+    this.napsAchieved = 0;
+    this.playdatesHad = 0;
+    this.peakCombo = 1.0;
+    this.distanceWalkedM = 0;
+    this.runDurationSec = 0;
+    this.combo = 1.0;
+    this.comboTimer = 0;
+    this.lastVenueCategory = null;
+    this.statusText = 'Cruising';
+    this.inVenueId = null;
+
+    this.angryLevel = 0;
+    this.lastReportedStar = 0;
+    this.energy = 100;
+    this.isJogging = false;
+    this.outOfCoffee = false;
+    this.lastCoffeeBonkToastAt = 0;
+    this.wakePhase = 'fresh';
+    this.wakeElapsed = 0;
+    this.fedInWindow = false;
+    this.burpReadyTimer = 0;
+    this.napTimer = 0;
+    this.meltdownCountdown = null;
+
+    this.activeMinigame = 'none';
+    this.feedHolding = false;
+    this.burpFinished = false;
+    this.actionCooldowns.clear();
+    this.feedCooldownUntil = 0;
+    this.burpCooldownUntil = 0;
+    this.lastBumpAt = 0;
+    this.lastWallToastAt = 0;
+    this.nearestVenue = null;
+    this.clearAllInputs();
+
+    this.errandList = generateErrandList(neighborhood, 1, 0, 0);
+    this.recentErrandVenues.clear();
+    this.syncErrandVenueIdSet();
+
+    this.sound.setPaused(false);
+    this.syncMapPause();
+  }
+
   public start(name: string, neighborhood: NeighborhoodId, gearId: GearId): void {
     if (this.replayMode) {
       this.exitReplayMode();
@@ -696,6 +893,8 @@ export class GameEngine {
     const matchesInitial = this.initialSpawnPoint !== null && neighborhood === this.neighborhood;
     this.neighborhood = neighborhood;
 
+    this.resetRunState(neighborhood);
+
     const hood = NEIGHBORHOOD_BY_ID[neighborhood];
     const spawnSpot =
       matchesInitial && this.initialSpawnPoint
@@ -704,9 +903,6 @@ export class GameEngine {
     this.initialSpawnPoint = null;
     this.teleportToStreetNear(neighborhood, spawnSpot.lng, spawnSpot.lat, undefined, true, spawnSpot.bearing);
 
-    this.errandList = generateErrandList(neighborhood, 1, 0, 0);
-    this.recentErrandVenues.clear();
-    this.syncErrandVenueIdSet();
     this.pickNearestTrackedErrand();
 
     this.running = true;
@@ -729,7 +925,77 @@ export class GameEngine {
       : `Rolled out at ${spawnSpot.label} (${hood.shortName}) on ${GEAR_BY_ID[gearId].shortName}!`;
     this.ui.onToast(rollMsg, 'gold');
 
-    this.loop(this.lastTs);
+    if (document.hidden) {
+      this.setTabPaused(true);
+    } else {
+      this.loop(this.lastTs);
+    }
+  }
+
+  public restartRun(): void {
+    if (this.replayMode) {
+      this.exitReplayMode();
+    }
+    this.sound.unlock();
+    this.resetRunState(this.neighborhood);
+
+    const spawnSpot = this.pickNeighborhoodSpawn(this.neighborhood);
+    this.teleportToStreetNear(
+      this.neighborhood,
+      spawnSpot.lng,
+      spawnSpot.lat,
+      undefined,
+      false,
+      spawnSpot.bearing,
+    );
+    this.pickNearestTrackedErrand();
+
+    this.running = true;
+    this.recorder.start(this.neighborhood, this.gearId);
+    this.recorder.recordEvent('spawn', this.lng, this.lat, {
+      neighborhood: this.neighborhood,
+      gearId: this.gearId,
+    });
+    this.sound.venueChime();
+    this.mp.sendState(this.buildStatePayload(), false, true);
+    this.mp.sendActionEvent('join', `${this.playerName} started a fresh stroll!`);
+    this.ui.onToast(`Fresh run at ${spawnSpot.label} — score reset to 0!`, 'gold');
+
+    this.lastTs = performance.now();
+    this.pushHud();
+    if (document.hidden) {
+      this.setTabPaused(true);
+    } else {
+      this.rafId = window.requestAnimationFrame(this.loop);
+    }
+  }
+
+  public returnToSplash(): void {
+    this.running = false;
+    this.gameOver = false;
+    this.tabPaused = false;
+    this.pausedAtMs = 0;
+    this.modalOpen = false;
+    this.burpFinishPendingOnResume = false;
+    this.nextListRemainingMs = 0;
+    this.nextListDueAt = 0;
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.burpCloseTimer !== null) {
+      window.clearTimeout(this.burpCloseTimer);
+      this.burpCloseTimer = null;
+    }
+    if (this.nextListTimer !== null) {
+      window.clearTimeout(this.nextListTimer);
+      this.nextListTimer = null;
+    }
+    this.recorder.stop('manual');
+    this.mp.disconnect();
+    this.clearAllInputs();
+    this.sound.setPaused(false);
+    this.syncMapPause();
   }
 
   public setModalOpen(open: boolean): void {
@@ -741,8 +1007,7 @@ export class GameEngine {
         this.cancelMinigame();
       }
     }
-    this.map.setModalPaused(open);
-    this.layer3D.setModalPaused(open);
+    this.syncMapPause();
     if (!open) {
       this.inVenueId = null;
       if (prevVenueId !== null) {
@@ -1106,28 +1371,7 @@ export class GameEngine {
         venue.id,
       );
 
-      if (this.nextListTimer !== null) {
-        window.clearTimeout(this.nextListTimer);
-      }
-      this.nextListTimer = window.setTimeout(() => {
-        this.nextListTimer = null;
-        const nextNum = this.errandList.listNumber + 1;
-        this.errandList = generateErrandList(
-          this.neighborhood,
-          nextNum,
-          this.errandList.listsCleared,
-          this.errandList.totalErrandsDone,
-          this.recentErrandVenues,
-        );
-        this.syncErrandVenueIdSet();
-        this.pickNearestTrackedErrand();
-        this.sound.venueChime();
-        this.ui.onToast(
-          `NEW LIST #${nextNum}: ${this.errandList.listTitle} (${NEIGHBORHOOD_BY_ID[this.neighborhood].shortName})`,
-          'gold',
-        );
-        this.pushHud();
-      }, 3100);
+      this.scheduleNextErrandList(3100);
     } else {
       if (this.errandList.trackedItemId === item.id) {
         this.pickNearestTrackedErrand();
@@ -1145,6 +1389,34 @@ export class GameEngine {
     }
 
     return { item, listCleared };
+  }
+
+  private scheduleNextErrandList(delayMs: number): void {
+    if (this.nextListTimer !== null) {
+      window.clearTimeout(this.nextListTimer);
+    }
+    this.nextListDueAt = Date.now() + delayMs;
+    this.nextListTimer = window.setTimeout(() => {
+      this.nextListTimer = null;
+      this.nextListDueAt = 0;
+      if (!this.running || this.gameOver || this.tabPaused) return;
+      const nextNum = this.errandList.listNumber + 1;
+      this.errandList = generateErrandList(
+        this.neighborhood,
+        nextNum,
+        this.errandList.listsCleared,
+        this.errandList.totalErrandsDone,
+        this.recentErrandVenues,
+      );
+      this.syncErrandVenueIdSet();
+      this.pickNearestTrackedErrand();
+      this.sound.venueChime();
+      this.ui.onToast(
+        `NEW LIST #${nextNum}: ${this.errandList.listTitle} (${NEIGHBORHOOD_BY_ID[this.neighborhood].shortName})`,
+        'gold',
+      );
+      this.pushHud();
+    }, delayMs);
   }
 
   public openNearestVenue(): void {
@@ -1187,6 +1459,7 @@ export class GameEngine {
     if (this.lastVenueCategory !== venue.category) {
       this.combo = Math.min(3.0, +(this.combo + 0.25).toFixed(2));
     }
+    this.peakCombo = Math.max(this.peakCombo, this.combo);
     this.lastVenueCategory = venue.category;
     this.comboTimer = 45;
 
@@ -1358,6 +1631,7 @@ export class GameEngine {
   private finishFeedMinigame(): void {
     this.activeMinigame = 'none';
     this.feedHolding = false;
+    this.feedsCompleted += 1;
     this.feedCooldownUntil = Date.now() + CARE_MINIGAME_COOLDOWN_MS;
     const isHungry = this.wakePhase === 'hungry' || this.wakePhase === 'witching';
     const pts = Math.round((isHungry ? 280 : 140) * GEAR_BY_ID[this.gearId].socialBonus);
@@ -1422,6 +1696,7 @@ export class GameEngine {
     this.angryLevel = 0;
     this.lastReportedStar = 0;
     this.meltdownCountdown = null;
+    this.napsAchieved += 1;
     this.addScore(400);
     this.sound.napAchieved();
     this.recorder.recordEvent('nap_achieved', this.lng, this.lat);
@@ -1430,57 +1705,122 @@ export class GameEngine {
   }
 
   private triggerMeltdown(): void {
-    this.clearPointerSteer();
+    if (this.gameOver) return;
+    this.gameOver = true;
+    this.tabPaused = false;
+    this.pausedAtMs = 0;
+
+    this.clearAllInputs();
     this.cancelMinigame();
     this.ui.onCloseModals();
 
-    const spawnSpot = this.pickNeighborhoodSpawn(this.neighborhood);
+    if (this.nextListTimer !== null) {
+      window.clearTimeout(this.nextListTimer);
+      this.nextListTimer = null;
+    }
+    if (this.burpCloseTimer !== null) {
+      window.clearTimeout(this.burpCloseTimer);
+      this.burpCloseTimer = null;
+    }
+    this.nextListRemainingMs = 0;
+    this.nextListDueAt = 0;
+    this.burpFinishPendingOnResume = false;
+
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+
+    this.speed = 0;
+    this.isJogging = false;
+    this.meltdownCountdown = null;
+    this.statusText = '4★ Meltdown';
+
     this.sound.meltdownBoom();
     this.recorder.recordEvent('meltdown', this.lng, this.lat);
-    this.ui.onBanner('MELTDOWN', `RESPAWNING AT ${spawnSpot.label.toUpperCase()}`, 'meltdown');
-    this.mp.sendActionEvent('meltdown', `${this.playerName} hit 4★ BABY MELTDOWN!`);
-
-    this.combo = 1.0;
-    this.comboTimer = 0;
-    this.angryLevel = 0.2;
-    this.lastReportedStar = 0;
-    this.meltdownCountdown = null;
-    this.wakePhase = 'fresh';
-    this.wakeElapsed = 0;
-    this.fedInWindow = false;
-    this.burpReadyTimer = 0;
-    this.speed = 0;
-
-    const spawn = this.buildingStore.findOpenStreetSpawn(
-      spawnSpot.lng,
-      spawnSpot.lat,
-      this.getGearRadius(),
+    this.recorder.stop('manual');
+    this.mp.sendActionEvent(
+      'meltdown',
+      `${this.playerName} ended their stroll with a 4★ MELTDOWN (${this.score.toLocaleString()} pts)!`,
     );
-    this.lng = spawn.lng;
-    this.lat = spawn.lat;
-    this.heading = spawn.heading ?? (spawnSpot.bearing * Math.PI) / 180;
-    const now = performance.now();
-    this.flyStartedAt = now;
-    this.idleRegroundCount = 0;
-    this.lastIdleRegroundAt = 0;
-    this.pendingTeleportAnchor = {
-      lng: spawnSpot.lng,
-      lat: spawnSpot.lat,
-      setAt: now,
-      retargetCount: 0,
+    this.mp.sendState(this.buildStatePayload(), false, true);
+    this.syncMapPause();
+
+    const selfLower = this.playerName.trim().toLowerCase();
+    const existingServer = this.leaderboard.find(
+      (e) => e.name.trim().toLowerCase() === selfLower,
+    );
+    const prevBest = Math.max(this.personalBestScore, existingServer?.score ?? 0);
+    const isNewPersonalBest = this.score > 0 && this.score > prevBest;
+    const personalBest = Math.max(prevBest, this.score);
+    this.personalBestScore = personalBest;
+    this.savePersonalBest(personalBest);
+
+    const summary: GameOverSummary = {
+      playerName: this.playerName,
+      neighborhood: this.neighborhood,
+      gearId: this.gearId,
+      score: this.score,
+      personalBest,
+      isNewPersonalBest,
+      runDurationSec: Math.round(this.runDurationSec),
+      venuesVisited: this.venuesVisited,
+      errandsDone: this.errandList.totalErrandsDone,
+      listsCleared: this.errandList.listsCleared,
+      feedsCompleted: this.feedsCompleted,
+      burpsLanded: this.burpsLanded,
+      napsAchieved: this.napsAchieved,
+      playdatesHad: this.playdatesHad,
+      distanceMeters: Math.round(this.distanceWalkedM),
+      peakCombo: this.peakCombo,
+      leaderboard: [...this.leaderboard],
+      leaderboardSynced: false,
     };
-    this.map.flyToNeighborhood(
-      this.neighborhood,
-      this.lng,
-      this.lat,
-      () => {
-        this.idleRegroundCount = 0;
-        this.lastIdleRegroundAt = 0;
-      },
-      (this.heading * 180) / Math.PI,
-    );
-    this.submitScoreSnapshot();
+
     this.pushHud();
+    this.ui.onGameOver(summary);
+
+    const handleFreshBoard = (fresh: LeaderboardEntry[] | null) => {
+      if (!this.gameOver) return;
+      if (fresh) {
+        this.leaderboard = fresh;
+        this.ui.onLeaderboard(fresh);
+        const syncedServer = fresh.find((e) => e.name.trim().toLowerCase() === selfLower);
+        const syncedBest = Math.max(personalBest, syncedServer?.score ?? 0);
+        if (syncedBest > this.personalBestScore) {
+          this.personalBestScore = syncedBest;
+          this.savePersonalBest(syncedBest);
+        }
+        this.ui.onGameOver({
+          ...summary,
+          personalBest: syncedBest,
+          leaderboard: fresh,
+          leaderboardSynced: true,
+        });
+      } else {
+        this.ui.onGameOver({
+          ...summary,
+          leaderboardSynced: true,
+        });
+      }
+    };
+
+    if (this.score > 0) {
+      this.submitScoreSnapshot();
+      void this.mp
+        .submitScoreAndFetchLeaderboard({
+          name: this.playerName,
+          score: this.score,
+          gearId: this.gearId,
+          neighborhood: this.neighborhood,
+          venuesVisited: this.venuesVisited,
+          burpsLanded: this.burpsLanded,
+          errandsDone: this.errandList.totalErrandsDone,
+        })
+        .then(handleFreshBoard);
+    } else {
+      void this.mp.fetchLeaderboard().then(handleFreshBoard);
+    }
   }
 
   private addScore(pts: number): void {
@@ -1538,6 +1878,8 @@ export class GameEngine {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
+    window.addEventListener('focus', this.handleWindowFocus);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.mapContainer.addEventListener('pointerdown', this.handlePointerDown);
     this.mapContainer.addEventListener('pointermove', this.handlePointerMove);
     this.mapContainer.addEventListener('pointerup', this.handlePointerUp);
@@ -1560,20 +1902,43 @@ export class GameEngine {
   };
 
   private handleWindowBlur = (): void => {
-    this.keys.clear();
-    this.touchDirs.clear();
-    this.activePointers.clear();
-    this.clearPointerSteer();
+    this.clearAllInputs();
+    if (this.running && !this.gameOver && !this.replayMode) {
+      this.setTabPaused(true);
+    }
+  };
+
+  private handleWindowFocus = (): void => {
+    if (this.running && !this.gameOver && !this.replayMode && !document.hidden) {
+      this.setTabPaused(false);
+    }
+  };
+
+  private handleVisibilityChange = (): void => {
+    if (!this.running || this.gameOver || this.replayMode) return;
+    if (document.hidden) {
+      this.setTabPaused(true);
+    } else if (document.hasFocus()) {
+      this.setTabPaused(false);
+    }
   };
 
   private handleContextMenu = (e: MouseEvent): void => {
-    if (this.running && !this.modalOpen) {
+    if (this.running && !this.modalOpen && !this.tabPaused && !this.gameOver) {
       e.preventDefault();
     }
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
-    if (!this.running || this.modalOpen || this.activeMinigame !== 'none') return;
+    if (
+      !this.running ||
+      this.modalOpen ||
+      this.tabPaused ||
+      this.gameOver ||
+      this.activeMinigame !== 'none'
+    ) {
+      return;
+    }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const target = e.target;
     if (
@@ -1635,7 +2000,7 @@ export class GameEngine {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-    if (!this.running) return;
+    if (!this.running || this.tabPaused || this.gameOver) return;
 
     const code = e.code;
     if (
@@ -1698,7 +2063,7 @@ export class GameEngine {
   };
 
   private loop = (ts: number): void => {
-    if (!this.running) return;
+    if (!this.running || this.tabPaused || this.gameOver) return;
     const rawDelta = ts - this.lastTs;
     if (rawDelta > 0) {
       const clampedMs = Math.min(2000, rawDelta);
@@ -1706,6 +2071,7 @@ export class GameEngine {
     }
     const dt = Math.min(0.05, Math.max(0.001, rawDelta / 1000));
     this.lastTs = ts;
+    this.runDurationSec += dt;
 
     this.updatePhysics(dt);
     this.updateWakeLoop(dt);
@@ -2199,6 +2565,7 @@ export class GameEngine {
         this.recorder.recordEvent('wall_bump', resolvedLng, resolvedLat, { kind: 'water' });
       }
 
+      this.distanceWalkedM += distanceMeters(this.lng, this.lat, resolvedLng, resolvedLat);
       this.lng = resolvedLng;
       this.lat = resolvedLat;
 
@@ -2608,6 +2975,8 @@ export class GameEngine {
         ? this.getVenueCooldownRemainingSec(this.nearestVenue.id)
         : 0,
       muted: this.sound.muted,
+      paused: this.tabPaused,
+      gameOver: this.gameOver,
       inVenueId: this.inVenueId,
       nearbyRemoteAtVenue,
       activeMinigame: this.activeMinigame,
@@ -3015,6 +3384,8 @@ export class GameEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
+    window.removeEventListener('focus', this.handleWindowFocus);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.mapContainer.removeEventListener('pointerdown', this.handlePointerDown);
     this.mapContainer.removeEventListener('pointermove', this.handlePointerMove);
     this.mapContainer.removeEventListener('pointerup', this.handlePointerUp);

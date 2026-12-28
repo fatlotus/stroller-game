@@ -58,6 +58,7 @@ export class MultiplayerClient {
     lat: number,
     heading: number,
   ): void {
+    this.disconnect();
     this.closedByClient = false;
     this.name = name;
     this.gearId = gearId;
@@ -82,6 +83,7 @@ export class MultiplayerClient {
       this.ws = ws;
 
       ws.addEventListener('open', () => {
+        if (this.ws !== ws) return;
         this.retryDelay = 1200;
         this.callbacks.onStatus(true);
         this.send({
@@ -96,6 +98,7 @@ export class MultiplayerClient {
       });
 
       ws.addEventListener('message', (evt) => {
+        if (this.ws !== ws) return;
         let msg: ServerMessage;
         try {
           msg = JSON.parse(String(evt.data)) as ServerMessage;
@@ -132,12 +135,14 @@ export class MultiplayerClient {
       });
 
       ws.addEventListener('close', () => {
+        if (this.ws !== ws) return;
         this.callbacks.onStatus(false);
         this.ws = null;
         this.scheduleReconnect();
       });
 
       ws.addEventListener('error', () => {
+        if (this.ws !== ws) return;
         this.callbacks.onStatus(false);
       });
     } catch {
@@ -185,6 +190,23 @@ export class MultiplayerClient {
 
   public submitScore(entry: Omit<LeaderboardEntry, 'updatedAt'>): void {
     this.send({ type: 'score_submit', entry });
+  }
+
+  public async submitScoreAndFetchLeaderboard(
+    entry: Omit<LeaderboardEntry, 'updatedAt'>,
+  ): Promise<LeaderboardEntry[] | null> {
+    try {
+      const res = await fetch(`/api/score?room=${encodeURIComponent(this.room)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(entry),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { leaderboard?: LeaderboardEntry[] };
+      return data.leaderboard ?? null;
+    } catch {
+      return null;
+    }
   }
 
   public async fetchLeaderboard(): Promise<LeaderboardEntry[] | null> {

@@ -16,6 +16,7 @@ import type {
   Venue,
 } from '../../shared/types';
 import type { GameEngine, HudSnapshot } from '../game/gameEngine';
+import { computeRelativeStanding, type GameOverSummary } from './gameOverStats';
 
 const STAR_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.4l2.85 5.77 6.37.93-4.61 4.49 1.09 6.35L12 16.94 6.3 19.94l1.09-6.35-4.61-4.49 6.37-.93L12 2.4z"/></svg>`;
 
@@ -162,6 +163,34 @@ export class HudController {
   private venueActionsList = el('venue-actions-list');
   private gearModal = el('gear-modal');
   private leaderboardModal = el('leaderboard-modal');
+  private pauseOverlay = el('pause-overlay');
+  private resumeGameBtn = el<HTMLButtonElement>('resume-game-btn');
+  private gameOverModal = el('gameover-modal');
+  private goSubtitle = el('gameover-subtitle');
+  private goRunScore = el('go-run-score');
+  private goHighScore = el('go-high-score');
+  private goBestBadge = el('go-best-badge');
+  private goRankPill = el('go-rank-pill');
+  private goPercentilePill = el('go-percentile-pill');
+  private goStandingCallout = el('go-standing-callout');
+  private goRelBarFill = el('go-rel-bar-fill');
+  private goRelAvgMark = el('go-rel-avg-mark');
+  private goRelAvgLabel = el('go-rel-avg-label');
+  private goRelLeaderLabel = el('go-rel-leader-label');
+  private goStatTime = el('go-stat-time');
+  private goStatErrands = el('go-stat-errands');
+  private goStatLists = el('go-stat-lists');
+  private goStatVenues = el('go-stat-venues');
+  private goStatPlaydates = el('go-stat-playdates');
+  private goStatCare = el('go-stat-care');
+  private goStatCareDetail = el('go-stat-care-detail');
+  private goStatNaps = el('go-stat-naps');
+  private goStatDistance = el('go-stat-distance');
+  private goStatCombo = el('go-stat-combo');
+  private goSyncStatus = el('go-sync-status');
+  private goLeaderboardRows = el('go-leaderboard-rows');
+  private playAgainBtn = el<HTMLButtonElement>('play-again-btn');
+  private gameOverSplashBtn = el<HTMLButtonElement>('gameover-splash-btn');
 
   private label3D = el('label-3d');
   private labelCam = el('label-cam');
@@ -317,6 +346,8 @@ export class HudController {
       this.latestPlayerName = handle;
       this.latestGearId = this.selectedGear;
       this.splashScreen.classList.add('hidden');
+      this.gameOverModal.classList.add('hidden');
+      this.pauseOverlay.classList.add('hidden');
       this.hudRoot.classList.remove('hidden');
       this.onStartGame(handle, this.selectedNeighborhood, this.selectedGear);
     };
@@ -342,6 +373,7 @@ export class HudController {
       }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (!this.splashScreen.classList.contains('hidden') || this.hudRoot.classList.contains('hidden')) return;
+      if (this.engine?.isPausedOrGameOver()) return;
       if (e.repeat) return;
       if (e.code === 'KeyG') this.toggleGearModal();
       else if (e.code === 'KeyL') this.toggleLeaderboardModal();
@@ -415,6 +447,28 @@ export class HudController {
       overlay.addEventListener('click', (e) => {
         if (e.target === overlay) this.closeModals();
       });
+    });
+
+    this.resumeGameBtn.addEventListener('click', () => {
+      this.engine?.resumeFromPause();
+    });
+    this.pauseOverlay.addEventListener('click', (e) => {
+      if (e.target === this.pauseOverlay) {
+        this.engine?.resumeFromPause();
+      }
+    });
+
+    this.playAgainBtn.addEventListener('click', () => {
+      this.gameOverModal.classList.add('hidden');
+      this.engine?.restartRun();
+    });
+    this.gameOverSplashBtn.addEventListener('click', () => {
+      this.gameOverModal.classList.add('hidden');
+      this.pauseOverlay.classList.add('hidden');
+      this.closeModals();
+      this.hudRoot.classList.add('hidden');
+      this.splashScreen.classList.remove('hidden');
+      this.engine?.returnToSplash();
     });
 
     // Touch D-Pad
@@ -807,14 +861,21 @@ export class HudController {
     const angryRatio = Math.max(0, Math.min(1, snap.angryLevel / 4));
     this.setTransform('angryBar', this.angryBarFill, `scaleX(${angryRatio.toFixed(3)})`);
 
+    this.setToggle('pauseHide', this.pauseOverlay, 'hidden', !snap.paused || snap.gameOver);
     this.setClass(
       'vignette',
       this.alertVignette,
-      snap.angryStars >= 4 ? 'level-4' : snap.angryStars >= 3 ? 'level-3' : '',
+      snap.gameOver
+        ? ''
+        : snap.angryStars >= 4
+          ? 'level-4'
+          : snap.angryStars >= 3
+            ? 'level-3'
+            : '',
     );
     this.setToggle('radarAlert', this.radarFrame, 'alert', snap.angryStars >= 3);
 
-    if (snap.meltdownTimer !== null) {
+    if (snap.meltdownTimer !== null && !snap.paused && !snap.gameOver) {
       this.setToggle('mdHide', this.meltdownWarning, 'hidden', false);
       this.setText('mdTimer', this.meltdownTimer, String(Math.ceil(snap.meltdownTimer)));
     } else {
@@ -915,7 +976,7 @@ export class HudController {
     }
 
     // Burp combo callout
-    if (snap.burpReadyTimer > 0 && snap.activeMinigame === 'none') {
+    if (snap.burpReadyTimer > 0 && snap.activeMinigame === 'none' && !snap.paused && !snap.gameOver) {
       this.setToggle('burpCallHide', this.burpCallout, 'hidden', false);
       this.setText('burpCallTimer', this.burpTimer, `${Math.ceil(snap.burpReadyTimer)}s`);
     } else {
@@ -924,6 +985,8 @@ export class HudController {
 
     // Venue prompt
     const showPrompt =
+      !snap.paused &&
+      !snap.gameOver &&
       snap.nearestVenue &&
       snap.activeMinigame === 'none' &&
       this.venueModal.classList.contains('hidden') &&
@@ -1153,6 +1216,102 @@ export class HudController {
       this.cinematicBanner.classList.add('hidden');
       this.bannerTimer = null;
     }, 2800);
+  }
+
+  public showGameOver(summary: GameOverSummary): void {
+    if (this.bannerTimer !== null) {
+      window.clearTimeout(this.bannerTimer);
+      this.bannerTimer = null;
+    }
+    this.cinematicBanner.classList.add('hidden');
+    this.pauseOverlay.classList.add('hidden');
+    this.meltdownWarning.classList.add('hidden');
+    this.burpCallout.classList.add('hidden');
+    this.venuePrompt.classList.add('hidden');
+    this.closeModals();
+
+    const hoodName = NEIGHBORHOOD_BY_ID[summary.neighborhood]?.name ?? summary.neighborhood;
+    const gearName = GEAR_BY_ID[summary.gearId]?.name ?? summary.gearId;
+    this.goSubtitle.textContent = `${hoodName} · ${gearName}`;
+    this.goRunScore.textContent = summary.score.toLocaleString();
+    this.goHighScore.textContent = summary.personalBest.toLocaleString();
+    this.goBestBadge.classList.toggle('hidden', !summary.isNewPersonalBest);
+
+    const standing = computeRelativeStanding(summary);
+    this.goRankPill.textContent = `RANK #${standing.rank} OF ${standing.totalPlayers}`;
+    this.goPercentilePill.textContent = `TOP ${standing.topPercent}%`;
+
+    if (standing.rank === 1 && summary.personalBest > 0) {
+      this.goStandingCallout.textContent = `#1 in Brooklyn — leading ${standing.othersCount} other ${standing.othersCount === 1 ? 'parent' : 'parents'}!`;
+    } else if (standing.nextAhead) {
+      this.goStandingCallout.textContent = `${standing.nextAhead.pointsNeeded.toLocaleString()} pts to pass #${standing.nextAhead.rank} ${standing.nextAhead.name} · Outscored ${standing.beatenCount} of ${standing.othersCount} ${standing.othersCount === 1 ? 'player' : 'players'}`;
+    } else {
+      this.goStandingCallout.textContent =
+        'Complete errands and care for baby to climb the Brooklyn board!';
+    }
+
+    this.goRelBarFill.style.width = `${standing.selfPctOfLeader}%`;
+    if (standing.avgPctOfLeader === null) {
+      this.goRelAvgMark.classList.add('hidden');
+      this.goRelAvgLabel.textContent = 'AVG OTHER: —';
+    } else {
+      this.goRelAvgMark.classList.remove('hidden');
+      this.goRelAvgMark.style.left = `${standing.avgPctOfLeader}%`;
+      this.goRelAvgLabel.textContent = `AVG OTHER: ${standing.averageOtherScore?.toLocaleString() ?? '—'}`;
+    }
+    this.goRelLeaderLabel.textContent =
+      standing.leaderScore > 0
+        ? `#1 ${standing.leaderName}: ${standing.leaderScore.toLocaleString()}`
+        : 'LEADER: —';
+
+    this.goStatTime.textContent = formatMmSs(summary.runDurationSec);
+    this.goStatErrands.textContent = String(summary.errandsDone);
+    this.goStatLists.textContent = `${summary.listsCleared} ${summary.listsCleared === 1 ? 'list' : 'lists'} cleared`;
+    this.goStatVenues.textContent = String(summary.venuesVisited);
+    this.goStatPlaydates.textContent = `${summary.playdatesHad} ${summary.playdatesHad === 1 ? 'playdate' : 'playdates'}`;
+    this.goStatCare.textContent = String(summary.feedsCompleted + summary.burpsLanded);
+    this.goStatCareDetail.textContent = `${summary.feedsCompleted} ${summary.feedsCompleted === 1 ? 'feed' : 'feeds'} · ${summary.burpsLanded} ${summary.burpsLanded === 1 ? 'burp' : 'burps'}`;
+    this.goStatNaps.textContent = String(summary.napsAchieved);
+    this.goStatDistance.textContent =
+      summary.distanceMeters >= 1000
+        ? `${(summary.distanceMeters / 1000).toFixed(2)} km`
+        : `${summary.distanceMeters}m`;
+    this.goStatCombo.textContent = `Peak ×${summary.peakCombo.toFixed(2)}`;
+    this.goSyncStatus.textContent = summary.leaderboardSynced ? 'LIVE STANDINGS' : 'Syncing…';
+
+    this.goLeaderboardRows.innerHTML = '';
+    for (const rowItem of standing.visibleRows) {
+      if (rowItem.kind === 'ellipsis') {
+        const gap = document.createElement('div');
+        gap.className = 'go-lb-ellipsis';
+        gap.textContent = '• • •';
+        this.goLeaderboardRows.appendChild(gap);
+        continue;
+      }
+      const { rank, entry, isSelf } = rowItem;
+      const row = document.createElement('div');
+      row.className = isSelf ? 'lb-row is-self' : 'lb-row';
+      const entryGear = GEAR_BY_ID[entry.gearId]?.shortName ?? entry.gearId;
+      const entryHood = NEIGHBORHOOD_BY_ID[entry.neighborhood]?.shortName ?? entry.neighborhood;
+      const spotUnit = entry.venuesVisited === 1 ? 'spot' : 'spots';
+      const burpUnit = entry.burpsLanded === 1 ? 'burp' : 'burps';
+      const errandUnit = entry.errandsDone === 1 ? 'errand' : 'errands';
+      const errandPart =
+        entry.errandsDone && entry.errandsDone > 0 ? `${entry.errandsDone} ${errandUnit} &bull; ` : '';
+      const youBadge = isSelf ? '<span class="lb-you-badge">YOU</span>' : '';
+      row.innerHTML = `
+        <span class="lb-rank">#${rank}</span>
+        <div class="lb-name">
+          <strong>${escapeHtml(entry.name)}${youBadge}</strong>
+          <small>${escapeHtml(entryGear)} &bull; ${escapeHtml(entryHood)}</small>
+        </div>
+        <span class="lb-meta">${errandPart}${entry.venuesVisited} ${spotUnit} &bull; ${entry.burpsLanded} ${burpUnit}</span>
+        <span class="lb-score">${entry.score.toLocaleString()}</span>
+      `;
+      this.goLeaderboardRows.appendChild(row);
+    }
+
+    this.gameOverModal.classList.remove('hidden');
   }
 
   public getLastOpenVenue(): Venue | null {

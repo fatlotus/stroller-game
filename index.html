@@ -392,6 +392,114 @@
             <div id="leaderboard-rows" class="lb-rows"></div>
           </div>
         </div>
+
+        <!-- Tab Unfocused Pause Overlay -->
+        <div id="pause-overlay" class="pause-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+          <div class="pause-card">
+            <span class="hud-eyebrow">TAB UNFOCUSED</span>
+            <h2 id="pause-title">GAME PAUSED</h2>
+            <p class="pause-sub">
+              Timers, movement, and the baby&rsquo;s wake window are frozen while this tab is in the background.
+            </p>
+            <button id="resume-game-btn" class="btn-primary-gta" type="button">
+              <span>RESUME STROLL</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 4-Star Meltdown Game Over Modal -->
+        <div id="gameover-modal" class="modal-overlay gameover-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
+          <div class="modal-card gameover-card">
+            <div class="gameover-header">
+              <span class="hud-eyebrow gameover-eyebrow">4&#9733; BABY MELTDOWN &middot; RUN OVER</span>
+              <h2 id="gameover-title">MELTDOWN</h2>
+              <p id="gameover-subtitle" class="gameover-subtitle">Brooklyn Heights &middot; Vista V3</p>
+            </div>
+
+            <div class="gameover-body">
+              <div class="gameover-score-band">
+                <div class="go-score-col">
+                  <span class="hud-eyebrow">FINAL RUN SCORE</span>
+                  <div id="go-run-score" class="go-score-value">0</div>
+                </div>
+                <div class="go-score-col right">
+                  <div class="go-best-label-row">
+                    <span class="hud-eyebrow">YOUR HIGH SCORE</span>
+                    <span id="go-best-badge" class="go-best-badge hidden">NEW BEST!</span>
+                  </div>
+                  <div id="go-high-score" class="go-score-value best">0</div>
+                </div>
+              </div>
+
+              <div class="gameover-standing">
+                <div class="go-standing-top">
+                  <span id="go-rank-pill" class="go-rank-pill">RANK #1 OF 1</span>
+                  <span id="go-percentile-pill" class="go-percentile-pill">TOP 100%</span>
+                </div>
+                <p id="go-standing-callout" class="go-standing-callout">Calculating Brooklyn standings&hellip;</p>
+                <div class="go-rel-bar-wrap">
+                  <div class="go-rel-bar-track">
+                    <div id="go-rel-bar-fill" class="go-rel-bar-fill"></div>
+                    <div id="go-rel-avg-mark" class="go-rel-avg-mark hidden" title="Average other player"></div>
+                  </div>
+                  <div class="go-rel-bar-legend">
+                    <span id="go-rel-avg-label">AVG: &mdash;</span>
+                    <span id="go-rel-leader-label">LEADER: &mdash;</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="go-stats-grid">
+                <div class="go-stat-tile">
+                  <span class="go-stat-label">TIME SURVIVED</span>
+                  <strong id="go-stat-time">0:00</strong>
+                </div>
+                <div class="go-stat-tile">
+                  <span class="go-stat-label">ERRANDS</span>
+                  <strong id="go-stat-errands">0</strong>
+                  <small id="go-stat-lists">0 lists cleared</small>
+                </div>
+                <div class="go-stat-tile">
+                  <span class="go-stat-label">VENUES</span>
+                  <strong id="go-stat-venues">0</strong>
+                  <small id="go-stat-playdates">0 playdates</small>
+                </div>
+                <div class="go-stat-tile">
+                  <span class="go-stat-label">BABY CARE</span>
+                  <strong id="go-stat-care">0</strong>
+                  <small id="go-stat-care-detail">0 feeds &bull; 0 burps</small>
+                </div>
+                <div class="go-stat-tile">
+                  <span class="go-stat-label">GOLDEN NAPS</span>
+                  <strong id="go-stat-naps">0</strong>
+                </div>
+                <div class="go-stat-tile">
+                  <span class="go-stat-label">DISTANCE</span>
+                  <strong id="go-stat-distance">0m</strong>
+                  <small id="go-stat-combo">Peak &times;1.00</small>
+                </div>
+              </div>
+
+              <div class="go-standings-section">
+                <div class="go-standings-head">
+                  <span class="hud-eyebrow">BROOKLYN STANDINGS</span>
+                  <span id="go-sync-status" class="mono-dim">Syncing&hellip;</span>
+                </div>
+                <div id="go-leaderboard-rows" class="lb-rows go-lb-rows"></div>
+              </div>
+
+              <div class="gameover-actions">
+                <button id="play-again-btn" class="btn-primary-gta go-play-again-btn" type="button">
+                  <span>PLAY AGAIN</span>
+                  <span class="go-reset-tag">RESET SCORE TO 0</span>
+                </button>
+                <button id="gameover-splash-btn" class="btn-secondary-gta" type="button">
+                  CHANGE RIDE / HANDLE
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </main>
 

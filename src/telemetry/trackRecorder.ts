@@ -78,27 +78,50 @@ export class TrackRecorder {
   private latestNeighborhood: NeighborhoodId = 'brooklyn-heights';
   private latestGearId: GearId = 'uppababy';
   private lastWallBumpEventPerf = 0;
+  private pausedAtPerfMs: number | null = null;
 
   public start(neighborhood: NeighborhoodId, gearId: GearId): void {
     this.segmentNeighborhood = neighborhood;
     this.segmentGearId = gearId;
     this.latestNeighborhood = neighborhood;
     this.latestGearId = gearId;
+    this.pausedAtPerfMs = null;
     this.resetSegment(performance.now());
     this.running = true;
     this.bindLifecycleListeners();
+  }
+
+  public pause(nowPerfMs = performance.now()): void {
+    if (this.running && this.pausedAtPerfMs === null) {
+      this.pausedAtPerfMs = nowPerfMs;
+    }
+  }
+
+  public resume(nowPerfMs = performance.now()): void {
+    if (this.pausedAtPerfMs !== null) {
+      const delta = Math.max(0, nowPerfMs - this.pausedAtPerfMs);
+      this.startPerfMs += delta;
+      if (Number.isFinite(this.lastSamplePerfMs)) {
+        this.lastSamplePerfMs += delta;
+      }
+      this.pausedAtPerfMs = null;
+    }
   }
 
   public stop(reason: TrackEndReason = 'manual'): void {
     if (!this.running) return;
     this.flush(reason, true);
     this.running = false;
+    this.pausedAtPerfMs = null;
     this.unbindLifecycleListeners();
   }
 
   private resetSegment(nowPerfMs: number): void {
     this.startPerfMs = nowPerfMs;
     this.lastSamplePerfMs = -Infinity;
+    if (this.pausedAtPerfMs !== null) {
+      this.pausedAtPerfMs = nowPerfMs;
+    }
     this.segmentNeighborhood = this.latestNeighborhood;
     this.segmentGearId = this.latestGearId;
     this.frames = [];
@@ -129,7 +152,7 @@ export class TrackRecorder {
   }
 
   public maybeSample(input: SampleFrameInput, nowPerfMs = performance.now()): void {
-    if (!this.running) return;
+    if (!this.running || this.pausedAtPerfMs !== null) return;
     this.latestNeighborhood = input.neighborhood;
     this.latestGearId = input.gearId;
 
