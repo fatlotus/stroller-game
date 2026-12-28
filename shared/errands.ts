@@ -1,12 +1,16 @@
 import { VENUES } from './brooklynData';
 import type { ErrandItem, ErrandListState, NeighborhoodId, Venue, VenueCategory } from './types';
 
+export const JOG_WORKOUT_TARGET_SEC = 15;
+export const JOG_WORKOUT_MIN_SPEED_MPS = 8;
+
 export const ERRAND_CATEGORIES: ReadonlySet<VenueCategory> = new Set<VenueCategory>([
   'grocery',
   'post_office',
   'barber',
   'pharmacy',
   'cleaners',
+  'gym',
 ]);
 
 const LIST_TITLES = [
@@ -43,6 +47,12 @@ const TASK_LABELS_BY_CATEGORY: Record<VenueCategory, string[]> = {
     'Pick up dry cleaning',
     'Drop off coats at cleaners',
     'Grab pressed shirts & tailoring',
+  ],
+  gym: [
+    'Squeeze in a workout',
+    'Get a quick gym session in',
+    'Fit in a neighborhood workout',
+    'Break a sweat & work out',
   ],
   library: [
     'Return overdue library books',
@@ -104,7 +114,7 @@ function makeErrandItem(
 
 /**
  * Generates a curated 4-errand To-Do List for the given neighborhood.
- * List #1 prioritizes iconic everyday errands (Groceries, Post Office, Barber Shop, Pharmacy/Cleaners).
+ * List #1 prioritizes iconic everyday errands (Groceries, Post Office, Workout/Gym, and Barber/Pharmacy/Cleaners).
  * Subsequent lists mix core errands with an occasional Brooklyn neighborhood bonus stop while avoiding
  * immediate repeats of previous venues where possible.
  */
@@ -130,9 +140,9 @@ export function generateErrandList(
   };
 
   if (listNumber === 1) {
-    // Signature opening checklist: Groceries, Post Office, Barber Shop, and Pharmacy or Dry Cleaners
-    const fourthCore: VenueCategory = Math.random() < 0.55 ? 'pharmacy' : 'cleaners';
-    const openingOrder: VenueCategory[] = ['grocery', 'post_office', 'barber', fourthCore];
+    // Signature opening checklist: Groceries, Post Office, Workout (Gym), and Barber/Pharmacy/Cleaners
+    const fourthCore = pickRandom<VenueCategory>(['barber', 'pharmacy', 'cleaners']);
+    const openingOrder: VenueCategory[] = ['grocery', 'post_office', 'gym', fourthCore];
     for (const cat of openingOrder) {
       const v = pickByCategory(cat);
       if (v) chosenVenues.push(v);
@@ -145,6 +155,7 @@ export function generateErrandList(
       'barber',
       'pharmacy',
       'cleaners',
+      'gym',
     ]);
     for (let i = 0; i < 3; i++) {
       const v = pickByCategory(coreCats[i]);

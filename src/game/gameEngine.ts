@@ -9,7 +9,11 @@ import {
   getNearestNeighborhood,
   pickRandomSpawnPoint,
 } from '../../shared/brooklynData';
-import { generateErrandList } from '../../shared/errands';
+import {
+  JOG_WORKOUT_MIN_SPEED_MPS,
+  JOG_WORKOUT_TARGET_SEC,
+  generateErrandList,
+} from '../../shared/errands';
 import { GEAR_BY_ID } from '../../shared/gear';
 import type {
   ErrandItem,
@@ -96,6 +100,8 @@ export interface HudSnapshot {
   energy: number; // 0..100
   jogging: boolean;
   outOfCoffee: boolean;
+  jogWorkoutSec: number;
+  jogWorkoutTargetSec: number;
   speedMph: number;
   onlineCount: number;
   wsConnected: boolean;
@@ -431,6 +437,8 @@ export class GameEngine {
   private nextListTimer: number | null = null;
   private nextListDueAt = 0;
   private nextListRemainingMs = 0;
+  private jogWorkoutSec = 0;
+  private lastJogHalfwayToast = false;
 
   private static readonly PERSONAL_BEST_KEY = 'gts_personal_best_v1';
 
@@ -878,6 +886,7 @@ export class GameEngine {
 
     this.errandList = generateErrandList(neighborhood, 1, 0, 0);
     this.recentErrandVenues.clear();
+    this.resetJogWorkoutProgress();
     this.syncErrandVenueIdSet();
 
     this.sound.setPaused(false);
@@ -1309,6 +1318,11 @@ export class GameEngine {
     this.pushHud();
   }
 
+  private resetJogWorkoutProgress(): void {
+    this.jogWorkoutSec = 0;
+    this.lastJogHalfwayToast = false;
+  }
+
   public refreshErrandListForCurrentNeighborhood(): void {
     if (this.nextListTimer !== null) {
       window.clearTimeout(this.nextListTimer);
@@ -1322,6 +1336,7 @@ export class GameEngine {
       this.errandList.totalErrandsDone,
       this.recentErrandVenues,
     );
+    this.resetJogWorkoutProgress();
     this.syncErrandVenueIdSet();
     this.pickNearestTrackedErrand();
     this.sound.tick();
@@ -1332,7 +1347,13 @@ export class GameEngine {
   private completeErrandAtVenue(venue: Venue): { item: ErrandItem; listCleared: boolean } | null {
     const item = this.errandList.items.find((i) => !i.completed && i.venueId === venue.id);
     if (!item) return null;
+    return this.completeErrandItem(item, { kind: 'venue', venue });
+  }
 
+  private completeErrandItem(
+    item: ErrandItem,
+    source: { kind: 'venue'; venue: Venue } | { kind: 'jogger' },
+  ): { item: ErrandItem; listCleared: boolean } {
     item.completed = true;
     this.errandList.completedCount = this.errandList.items.filter((i) => i.completed).length;
     this.errandList.totalErrandsDone += 1;
@@ -1342,9 +1363,19 @@ export class GameEngine {
       if (oldest) this.recentErrandVenues.delete(oldest);
     }
 
+    if (item.category === 'gym') {
+      this.resetJogWorkoutProgress();
+    }
+
     this.addScore(item.rewardPts);
     this.syncErrandVenueIdSet();
-    this.recorder.recordEvent('errand_done', this.lng, this.lat, { venueId: venue.id });
+    this.recorder.recordEvent('errand_done', this.lng, this.lat, {
+      venueId: source.kind === 'venue' ? source.venue.id : 'jogger-run',
+    });
+
+    if (source.kind === 'jogger') {
+      this.adjustAngry(-0.35);
+    }
 
     const listCleared = this.errandList.completedCount >= this.errandList.totalCount;
     if (listCleared) {
@@ -1369,7 +1400,7 @@ export class GameEngine {
       this.mp.sendActionEvent(
         'errand',
         `${this.playerName} cleared ${this.errandList.listTitle} (+${bonus} bonus)!`,
-        venue.id,
+        source.kind === 'venue' ? source.venue.id : null,
       );
 
       this.scheduleNextErrandList(3100);
@@ -1378,15 +1409,27 @@ export class GameEngine {
         this.pickNearestTrackedErrand();
       }
       this.sound.errandComplete();
-      this.ui.onToast(
-        `✓ ERRAND DONE: ${item.taskLabel} (+${item.rewardPts} bonus · ${this.errandList.completedCount}/${this.errandList.totalCount})`,
-        'sage',
-      );
-      this.mp.sendActionEvent(
-        'errand',
-        `${this.playerName} checked off "${item.taskLabel}" at ${venue.name}!`,
-        venue.id,
-      );
+      if (source.kind === 'jogger') {
+        this.ui.onToast(
+          `✓ WORKOUT DONE: ${JOG_WORKOUT_TARGET_SEC}s Urban Glide run cleared "${item.taskLabel}" (+${item.rewardPts} bonus · ${this.errandList.completedCount}/${this.errandList.totalCount})`,
+          'sage',
+        );
+        this.mp.sendActionEvent(
+          'errand',
+          `${this.playerName} knocked out a stroller run workout (${item.taskLabel})!`,
+          null,
+        );
+      } else {
+        this.ui.onToast(
+          `✓ ERRAND DONE: ${item.taskLabel} (+${item.rewardPts} bonus · ${this.errandList.completedCount}/${this.errandList.totalCount})`,
+          'sage',
+        );
+        this.mp.sendActionEvent(
+          'errand',
+          `${this.playerName} checked off "${item.taskLabel}" at ${source.venue.name}!`,
+          source.venue.id,
+        );
+      }
     }
 
     return { item, listCleared };
@@ -1409,6 +1452,7 @@ export class GameEngine {
         this.errandList.totalErrandsDone,
         this.recentErrandVenues,
       );
+      this.resetJogWorkoutProgress();
       this.syncErrandVenueIdSet();
       this.pickNearestTrackedErrand();
       this.sound.venueChime();
@@ -2566,9 +2610,35 @@ export class GameEngine {
         this.recorder.recordEvent('wall_bump', resolvedLng, resolvedLat, { kind: 'water' });
       }
 
-      this.distanceWalkedM += distanceMeters(this.lng, this.lat, resolvedLng, resolvedLat);
+      const movedMeters = distanceMeters(this.lng, this.lat, resolvedLng, resolvedLat);
+      this.distanceWalkedM += movedMeters;
       this.lng = resolvedLng;
       this.lat = resolvedLat;
+      if (
+        isJoggerGear &&
+        this.isJogging &&
+        !this.outOfCoffee &&
+        movedMeters / dt >= JOG_WORKOUT_MIN_SPEED_MPS
+      ) {
+        const gymErrand = this.errandList.items.find(
+          (i) => !i.completed && i.category === 'gym',
+        );
+        if (gymErrand) {
+          this.jogWorkoutSec = Math.min(JOG_WORKOUT_TARGET_SEC, this.jogWorkoutSec + dt);
+          if (!this.lastJogHalfwayToast && this.jogWorkoutSec >= JOG_WORKOUT_TARGET_SEC * 0.5) {
+            this.lastJogHalfwayToast = true;
+            this.ui.onToast(
+              `Urban Glide workout halfway (${Math.ceil(JOG_WORKOUT_TARGET_SEC * 0.5)}/${JOG_WORKOUT_TARGET_SEC}s) — keep running!`,
+              'sage',
+            );
+          }
+          if (this.jogWorkoutSec >= JOG_WORKOUT_TARGET_SEC) {
+            this.completeErrandItem(gymErrand, { kind: 'jogger' });
+            this.submitScoreSnapshot();
+            this.pushHud();
+          }
+        }
+      }
 
       const hitWall = col.collided || bqeCol.collided || customCol.collided;
       const wallNx = customCol.collided
@@ -2953,6 +3023,8 @@ export class GameEngine {
       energy: this.energy,
       jogging: this.isJogging,
       outOfCoffee: this.outOfCoffee,
+      jogWorkoutSec: this.jogWorkoutSec,
+      jogWorkoutTargetSec: JOG_WORKOUT_TARGET_SEC,
       speedMph: Math.round(Math.abs(this.speed) * 0.72),
       onlineCount: this.remotes.size + 1,
       wsConnected: this.wsConnected,

@@ -101,7 +101,7 @@ export const GEAR_MODELS: GearModel[] = [
     tagline: 'Pneumatic three-wheel jogging stroller. Blazing fast while caffeinated—don’t run dry!',
     type: 'jogger',
     modeLabel: 'JOGGING STROLLER',
-    perkSummary: 'Blazing jog speed · Crushes hills',
+    perkSummary: 'Blazing jog speed · Crushes hills · 15s run clears workout errands',
     tradeoffSummary: 'Constantly burns coffee · Bonks at 0% · No stairs',
     msrp: '$699',
     neighborhoodTag: 'Prospect Park Sprinter',

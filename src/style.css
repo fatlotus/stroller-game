@@ -799,6 +799,26 @@ kbd {
   text-overflow: ellipsis;
 }
 
+.todo-jog-bar {
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin-top: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.todo-jog-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #B6D93B;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 0.1s linear;
+}
+
 .todo-item-right {
   display: inline-flex;
   align-items: center;

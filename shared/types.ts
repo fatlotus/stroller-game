@@ -10,7 +10,8 @@ export type VenueCategory =
   | 'post_office'
   | 'barber'
   | 'pharmacy'
-  | 'cleaners';
+  | 'cleaners'
+  | 'gym';
 
 export type GearId =
   | 'uppababy'

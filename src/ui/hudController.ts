@@ -1111,6 +1111,12 @@ export class HudController {
       this.setText('todoSwitchTxt', this.todoSwitchHoodBtn, `NEW (${curHoodShort})`);
     }
 
+    const isJogger = GEAR_BY_ID[snap.gearId]?.type === 'jogger';
+    const hasJogProg = snap.jogWorkoutSec > 0.05;
+    const jogSecFloor = Math.floor(snap.jogWorkoutSec);
+    const jogTarget = snap.jogWorkoutTargetSec;
+    const jogRatio = jogTarget > 0 ? Math.max(0, Math.min(1, snap.jogWorkoutSec / jogTarget)) : 0;
+
     // Tracked item for collapsed summary bar
     const tracked =
       list.items.find((i) => i.id === list.trackedItemId && !i.completed) ??
@@ -1119,15 +1125,19 @@ export class HudController {
     const arrowTransform = `rotate(${(snap.trackedErrandArrowDeg - 90).toFixed(1)}deg)`;
     if (tracked) {
       this.setText('todoColTask', this.todoCollapsedTask, tracked.taskLabel);
-      this.setText('todoColDist', this.todoCollapsedDist, `${snap.trackedErrandDistMeters}m`);
+      const colDistText =
+        tracked.category === 'gym' && snap.jogging && hasJogProg
+          ? `${jogSecFloor}/${jogTarget}s`
+          : `${snap.trackedErrandDistMeters}m`;
+      this.setText('todoColDist', this.todoCollapsedDist, colDistText);
       this.setTransform('todoColArrow', this.todoCollapsedArrow, arrowTransform);
     } else {
       this.setText('todoColTask', this.todoCollapsedTask, 'All errands cleared!');
       this.setText('todoColDist', this.todoCollapsedDist, '✓');
     }
 
-    // Rebuild list rows only when structural state changes (new list, completion, or tracked selection)
-    const sig = `${list.listNumber}|${list.neighborhood}|${list.trackedItemId ?? ''}|${list.items
+    // Rebuild list rows only when structural state changes (new list, completion, tracked selection, jogger toggle/progress start)
+    const sig = `${list.listNumber}|${list.neighborhood}|${list.trackedItemId ?? ''}|${isJogger ? 1 : 0}|${hasJogProg ? 1 : 0}|${list.items
       .map((i) => `${i.id}:${i.completed ? 1 : 0}`)
       .join(',')}`;
     if (sig !== this.lastTodoRenderSig) {
@@ -1135,7 +1145,15 @@ export class HudController {
       this.todoListItems.innerHTML = '';
       for (const item of list.items) {
         const isTracked = !item.completed && item.id === tracked?.id;
+        const isGymOpen = !item.completed && item.category === 'gym';
         const meta = VENUE_CATEGORY_META[item.category];
+        const venueSub = isGymOpen
+          ? `${item.venueName} · ${isJogger ? `or run ${jogSecFloor}/${jogTarget}s` : `or jog ${jogTarget}s [G]`}`
+          : item.venueName;
+        const jogBarHtml =
+          isGymOpen && hasJogProg
+            ? `<span class="todo-jog-bar"><span class="todo-jog-fill" style="transform:scaleX(${jogRatio.toFixed(3)})"></span></span>`
+            : '';
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `todo-item${item.completed ? ' done' : ''}${isTracked ? ' tracked' : ''}`;
@@ -1143,12 +1161,15 @@ export class HudController {
         btn.disabled = item.completed;
         btn.title = item.completed
           ? `Completed at ${item.venueName}`
-          : `Click to track ${item.venueName} on radar & compass`;
+          : isGymOpen
+            ? `Click to track ${item.venueName}, or run ${jogTarget}s with the Urban Glide jogger [G]`
+            : `Click to track ${item.venueName} on radar & compass`;
         btn.innerHTML = `
           <span class="todo-check" style="${item.completed ? '' : `border-color:${meta.color}`}">${item.completed ? '✓' : ''}</span>
           <span class="todo-item-copy">
             <span class="todo-task">${escapeHtml(item.taskLabel)}</span>
-            <span class="todo-venue">${escapeHtml(item.venueName)}</span>
+            <span class="todo-venue">${escapeHtml(venueSub)}</span>
+            ${jogBarHtml}
           </span>
           <span class="todo-item-right">
             ${isTracked ? `<span class="todo-arrow todo-row-arrow" aria-hidden="true">&#10148;</span>` : ''}
@@ -1169,7 +1190,7 @@ export class HudController {
       }
     }
 
-    // Live-update distances and tracked compass arrow without DOM rebuild
+    // Live-update distances, jogger progress, and tracked compass arrow without DOM rebuild
     for (const item of list.items) {
       if (item.completed) continue;
       const row = this.todoListItems.querySelector<HTMLElement>(`[data-errand-id="${item.id}"]`);
@@ -1177,6 +1198,26 @@ export class HudController {
       const distNode = row.querySelector<HTMLElement>('.todo-dist');
       if (distNode) {
         this.setText(`todoRow:dist:${item.id}`, distNode, `${snap.errandDistances[item.id] ?? 0}m`);
+      }
+      if (item.category === 'gym') {
+        if (isJogger) {
+          const venueNode = row.querySelector<HTMLElement>('.todo-venue');
+          if (venueNode) {
+            this.setText(
+              `todoRow:venue:${item.id}`,
+              venueNode,
+              `${item.venueName} · or run ${jogSecFloor}/${jogTarget}s`,
+            );
+          }
+        }
+        const fillNode = row.querySelector<HTMLElement>('.todo-jog-fill');
+        if (fillNode) {
+          this.setTransform(
+            `todoRow:jog:${item.id}`,
+            fillNode,
+            `scaleX(${jogRatio.toFixed(3)})`,
+          );
+        }
       }
       if (item.id === tracked?.id) {
         const arrowNode = row.querySelector<HTMLElement>('.todo-row-arrow');
