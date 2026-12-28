@@ -1798,19 +1798,26 @@ function makePolygonSamplePoints(
   poly: ReadonlyArray<readonly [number, number]>,
 ): Array<readonly [number, number]> {
   const pts: Array<readonly [number, number]> = [];
+  if (poly.length === 0) return pts;
   let sumLng = 0;
   let sumLat = 0;
   for (let i = 0; i < poly.length; i++) {
+    sumLng += poly[i][0];
+    sumLat += poly[i][1];
+  }
+  const cLng = sumLng / poly.length;
+  const cLat = sumLat / poly.length;
+  const inset = (lng: number, lat: number): readonly [number, number] => [
+    lng + (cLng - lng) * 0.25,
+    lat + (cLat - lat) * 0.25,
+  ];
+  for (let i = 0; i < poly.length; i++) {
     const a = poly[i];
     const b = poly[(i + 1) % poly.length];
-    pts.push(a);
-    pts.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
-    sumLng += a[0];
-    sumLat += a[1];
+    pts.push(inset(a[0], a[1]));
+    pts.push(inset((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5));
   }
-  if (poly.length > 0) {
-    pts.push([sumLng / poly.length, sumLat / poly.length]);
-  }
+  pts.push([cLng, cLat]);
   return pts;
 }
 
@@ -1935,30 +1942,34 @@ export function createBrooklynWaterfront(): BrooklynWaterfrontHandle {
   const g3 = new THREE.Group();
   g3.name = 'waterfront-piers-4-6';
 
+  const p5BoatsAcc = makeAccum();
+  const p6BoatsAcc = makeAccum();
+
   g3.add(
     buildPierZoneGroup(6, (sec) => buildPier4AndBirdIsland(sec)),
-    buildPierZoneGroup(7, (sec, extras) => {
-      const p5BoatsAcc = makeAccum();
+    buildPierZoneGroup(7, (sec) => {
       buildPier5AndMarina(sec, p5BoatsAcc);
-      const p5Boats = makeMesh(p5BoatsAcc, mats.steel, 'waterfront-pier5-boats');
-      if (p5Boats) {
-        extras.add(p5Boats);
-        bobbingMeshes.push(p5Boats);
-      }
     }),
-    buildPierZoneGroup(8, (sec, extras) => {
-      const p6BoatsAcc = makeAccum();
+    buildPierZoneGroup(8, (sec) => {
       buildPier6(sec, p6BoatsAcc);
-      const p6Boats = makeMesh(p6BoatsAcc, mats.steel, 'waterfront-pier6-boats');
-      if (p6Boats) {
-        extras.add(p6Boats);
-        bobbingMeshes.push(p6Boats);
-      }
     }),
     buildLandBuildingGroup('one-bbp', buildOneBrooklynBridgePark, makeBuildingSamplePoints(-74.00015, 40.69351, 0.00038, 0.00032), 8.5),
     buildLandBuildingGroup('quay-tower', buildQuayTower, makeBuildingSamplePoints(-74.00068, 40.69284, 0.00015, 0.00010), 8.5),
     buildLandBuildingGroup('the-landing', buildTheLanding, makeBuildingSamplePoints(-74.00016, 40.69241, 0.00012, 0.00012), 8.5),
   );
+
+  // Keep bobbing marina sailboats & Pilot Oyster Bar schooner at sea level (y = 0)
+  // so they always sit flush on the East River surface regardless of pier elevation.
+  const p5Boats = makeMesh(p5BoatsAcc, mats.steel, 'waterfront-pier5-boats');
+  if (p5Boats) {
+    g3.add(p5Boats);
+    bobbingMeshes.push(p5Boats);
+  }
+  const p6Boats = makeMesh(p6BoatsAcc, mats.steel, 'waterfront-pier6-boats');
+  if (p6Boats) {
+    g3.add(p6Boats);
+    bobbingMeshes.push(p6Boats);
+  }
 
   root.add(g1, g2, g3);
 
@@ -1973,7 +1984,7 @@ export function createBrooklynWaterfront(): BrooklynWaterfrontHandle {
           maxTerrainY = y;
         }
       }
-      const targetY = Math.min(8.5, Math.max(rt.baseDeckY, maxTerrainY + 0.35));
+      const targetY = Math.min(3.5, Math.max(rt.baseDeckY, maxTerrainY + 0.25));
       rt.group.position.y = targetY - rt.baseDeckY;
       rt.zone.deckY = targetY;
     }

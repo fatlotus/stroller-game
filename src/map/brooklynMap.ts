@@ -9,6 +9,7 @@ import type { NeighborhoodId } from '../../shared/types';
 import { lngLatToLocal, type BuildingStore } from '../game/buildingStore';
 import { TERRAIN_EXAGGERATION } from '../game/elevationField';
 import type { Brooklyn3DLayer } from './brooklyn3DLayer';
+import { registerBrooklynDemProtocol } from './demProtocol';
 
 export type CameraMode = 'third-person' | 'chase' | 'overhead';
 export type LookAngle = 'forward' | 'down';
@@ -143,13 +144,12 @@ function createBrooklynStyle(): StyleSpecification {
       },
       'brooklyn-dem': {
         type: 'raster-dem',
-        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+        tiles: ['brooklyn-dem://{z}/{x}/{y}'],
         tileSize: 256,
-        // Match openmaptiles maxzoom (14) so overscaled vector tiles never trigger
-        // MapLibre's "elevation maxzoom > source.maxzoom" warning.
+        minzoom: 12,
         maxzoom: 14,
         encoding: 'terrarium',
-        attribution: 'Terrain &copy; AWS Open Data',
+        attribution: 'Terrain &copy; USGS 3DEP',
       },
     },
     terrain: {
@@ -780,6 +780,8 @@ export class BrooklynMap {
     this.currentLookAheadM = target.lookAheadM;
     this.layer3D = layer3D;
     this.cachedCanvasH = container.clientHeight || window.innerHeight || 720;
+
+    registerBrooklynDemProtocol();
 
     this.map = new maplibregl.Map({
       container,

@@ -612,7 +612,7 @@ async function bakeNeighborhood(nb) {
         const rawElev = Number(props.ground_elevation);
         const groundElev =
           Number.isFinite(rawElev) && rawElev > 0
-            ? Math.max(0, Math.min(80, +(rawElev * 0.3048).toFixed(2)))
+            ? Math.max(0, Math.min(66, +(rawElev * 0.3048).toFixed(2)))
             : undefined;
 
         seenIds.add(id);

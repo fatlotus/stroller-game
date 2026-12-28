@@ -10,7 +10,8 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit && tsc -p worker/tsconfig.json --noEmit",
     "deploy": "npm run build && npx wrangler deploy",
-    "audit:tracks": "node scripts/scan-tracks.mjs"
+    "audit:tracks": "node scripts/scan-tracks.mjs",
+    "bake:dem": "python3 scripts/bake-dem.py"
   },
   "dependencies": {
     "maplibre-gl": "^5.1.0",

@@ -233,7 +233,7 @@ async function fetchNycBuildings(
       : 12;
     const rawElev = Number(props.ground_elevation);
     const groundElev = Number.isFinite(rawElev) && rawElev > 0
-      ? Math.max(0, Math.min(80, +(rawElev * 0.3048).toFixed(2)))
+      ? Math.max(0, Math.min(66, +(rawElev * 0.3048).toFixed(2)))
       : undefined;
     const rawYear = parseInt(String(props.construction_year ?? ''), 10);
     const year = Number.isFinite(rawYear) && rawYear > 1700 ? rawYear : 0;

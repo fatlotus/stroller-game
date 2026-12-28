@@ -1304,7 +1304,17 @@ if (uCanopyFadeOn > 0.5) {
       let usedBakedElev = false;
       if (typeof b.groundElev === 'number' && Number.isFinite(b.groundElev)) {
         baseY = Math.max(0, b.groundElev * TERRAIN_EXAGGERATION);
-        usedBakedElev = true;
+        if (this.elevationField) {
+          const liveY = this.elevationField.getTerrainY(cLng, cLat);
+          if (Math.abs(baseY - liveY) > 12.0) {
+            baseY = liveY;
+            usedBakedElev = false;
+          } else {
+            usedBakedElev = true;
+          }
+        } else {
+          usedBakedElev = true;
+        }
       } else if (this.elevationField) {
         baseY = this.elevationField.getTerrainY(cLng, cLat);
       }
@@ -2079,7 +2089,10 @@ if (uCanopyFadeOn > 0.5) {
     // 4. Re-ground Domino Park bespoke waterfront if DEM terrain settled
     this.checkRegroundDomino();
 
-    // 5. Re-ground Fort Greene Park if DEM terrain settled
+    // 5. Re-ground Grand Army Plaza / Prospect Park if DEM terrain settled
+    this.checkRegroundGrandArmy();
+
+    // 6. Re-ground Fort Greene Park if DEM terrain settled
     this.checkRegroundFortGreene();
 
     // 6. Re-ground Brooklyn neighborhood playgrounds if DEM terrain settled
